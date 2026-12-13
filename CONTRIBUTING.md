@@ -8,6 +8,8 @@ contract.
 ## The short version
 
 - Branch + PR, squash-merge. No direct pushes to `main`.
+- Every contributor — human or agent — is expected to follow the
+  [Code of Conduct](CODE_OF_CONDUCT.md) in all project spaces.
 - Commits carry the repo's identity and no `Co-authored-by`
   trailer (the squash folds the PR body into the commit).
 - The PR body ends with a `Scope:` line — the path globs the change

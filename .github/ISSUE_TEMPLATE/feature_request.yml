@@ -1,0 +1,51 @@
+name: Feature request
+description: Suggest an improvement to the engine, a face, the board page, or the docs.
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the suggestion. Liaisely's design law is in `AGENTS.md` and
+        `docs/engine-law.md` — determinism first, no LLM on the critical path,
+        the record is durable and auditable. Please frame requests so they
+        respect those laws where they touch them.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: The workflow or pain point, not the solution. Who hits it — human owner, agent worker, or both?
+      placeholder: |
+        As a <role>, when I <do X>, I run into <problem>, because <cause>.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: What you would like Liaisely to do instead or in addition. Sketch the on-record trail if it changes what gets written to the event log.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing workflows, CLI/MCP verbs, or workarounds you tried, and why they fall short.
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Engine (rules, workflow, event log)
+        - CLI
+        - REST API
+        - MCP face
+        - A2A face
+        - Board page (web)
+        - Agent plugins (pi / opencode / hermes)
+        - Docs
+        - Other
+    validations:
+      required: true
