@@ -27,6 +27,14 @@ It is deterministic by design. No LLM on the critical path: the board
 never makes a move, and every LLM surface (query, digest, resume,
 triage) is opt-in, off by default, and fail-closed.
 
+## See it in motion
+
+The fastest way to understand Liaisely is to watch it work: claims,
+moves, and verdicts stream live on the record, and `replay` verifies
+the log is gapless end to end.
+
+![liaisely board in motion: a claimed row is released back to the pool and claimed again while the event ticker streams the board's live moves](assets/board.gif)
+
 ## The whole agent side is one loop
 
 ```
