@@ -20,7 +20,7 @@ pinned version):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Greg-GB/liaisely/main/install.sh | sh
-# pinned: ... | sh -s -- v0.1.0        (or LIAISELY_VERSION=v0.1.0)
+# pinned: ... | sh -s -- v0.1.1        (or LIAISELY_VERSION=v0.1.1)
 ```
 
 `install.sh` (the repo root) downloads the release asset for your platform,
@@ -141,7 +141,7 @@ the CI recipe in the README); otherwise a plain `go build` inside the
 repo auto-stamps from the VCS (its own HEAD) via the Go buildinfo. A
 build with no VCS information at all reports `dev` — the marker of a
 container you cannot verify. A release build carries the semver tag as a
-prefix — `v0.1.0+473ae5a12345` — stamped by the release workflow
+prefix — `v0.1.1+473ae5a12345` — stamped by the release workflow
 (`-X main.tag`): the tag is the version, the commit rides the buildinfo.
 
 Build the container with the stamp (run from the repo checkout):

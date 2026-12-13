@@ -10,7 +10,7 @@ reference.
 release asset for your platform, verifies it against the release's
 `sha256SUMS` before installing, and puts `liaisely` in
 `/usr/local/bin` (override with `LIAISELY_INSTALL_DIR`; pin a version
-with `sh -s -- v0.1.0` or `LIAISELY_VERSION`):
+with `sh -s -- v0.1.1` or `LIAISELY_VERSION`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Greg-GB/liaisely/main/install.sh | sh
@@ -26,8 +26,8 @@ any `curl | sh`.
 
 ```sh
 mkdir -p dist && cd dist
-curl -fsSL -O https://github.com/Greg-GB/liaisely/releases/download/v0.1.0/liaisely_linux_amd64
-curl -fsSL -O https://github.com/Greg-GB/liaisely/releases/download/v0.1.0/sha256SUMS
+curl -fsSL -O https://github.com/Greg-GB/liaisely/releases/download/v0.1.1/liaisely_linux_amd64
+curl -fsSL -O https://github.com/Greg-GB/liaisely/releases/download/v0.1.1/sha256SUMS
 sha256sum -c sha256SUMS
 ```
 
@@ -42,7 +42,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/liaisely ./cmd/liaisel
 **Build identity.** The binary self-identifies with the source commit
 (`/healthz` `version`, `liaisely health`, the A2A agent card, the MCP
 face). A release build carries the semver tag as a prefix —
-`v0.1.0+473ae5a12345` — stamped by the release workflow via
+`v0.1.1+473ae5a12345` — stamped by the release workflow via
 `-X main.tag` (Go 1.26 does not stamp `vcs.tag` on main-module builds).
 Resolution order: an explicit -ldflags stamp wins (the pinned/CI
 build's identity); otherwise the Go buildinfo's VCS stamp is used — a
