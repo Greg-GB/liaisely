@@ -1,11 +1,11 @@
-# Release — cut a release from a tag (LIA-302).
+# Release — cut a release from a tag.
 #
 # The tag is the version (semver). Pushing v* builds the binary for the release's
 # platforms and attaches it — with sha256SUMS — to a GitHub release, so
 # users download a binary instead of building from source.
 #
 # The tag is stamped into the build identity via -X main.tag
-# (cmd/liaisely/main.go, LIA-296): Go 1.26 does not stamp vcs.tag on
+# (cmd/liaisely/main.go): Go 1.26 does not stamp vcs.tag on
 # main-module builds, so the release's identity — v0.1.0+<12-char sha> —
 # comes from the stamp; the commit rides the buildinfo's vcs.revision
 # (the checkout is a clean VCS tree).
@@ -34,8 +34,8 @@ jobs:
         with:
           # Pinned like ci.yml: the release binary is a supply-chain
           # artifact, built on the same known-safe stdlib release as the
-          # standing bar (1.26.11, LIA-257).
-          go-version: '1.26.11'
+          # standing bar (1.26.12).
+          go-version: '1.26.12'
 
       - name: Cross-compile (linux/darwin/windows x amd64/arm64)
         run: |

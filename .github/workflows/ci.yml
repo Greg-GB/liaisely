@@ -144,15 +144,16 @@ jobs:
       # from go.mod: the supply-chain gate below must run on
       # a standard library with no published CVE, and go.mod's `go`
       # minimum (1.26.0 — frozen by the no-new-deps law) sits below
-      # the first clean release. 1.26.11 is the oldest 1.26.x with a
-      # clean stdlib under the current vuln DB (GO-2026-6859, fixed in
-      # 1.26.11): a patch bump above the go.mod minimum, backward
+      # the first clean release. 1.26.12 is the current clean 1.26.x
+      # under the vuln DB (the net/http advisories GO-2026-7049, -7051
+      # and -7052 are fixed there; govulncheck reports the module
+      # clean): a patch bump above the go.mod minimum, backward
       # compatible. The language minimum stays in go.mod; the safe
       # toolchain lives here, and bumping it is a deliberate workflow
       # edit (the gate must stay green on a known-safe release).
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
 
       - name: go build
         run: go build ./...
@@ -457,7 +458,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
 
       - name: go build -tags dispatch (the whole tagged tree compiles)
         run: go build -tags dispatch ./...

@@ -25,7 +25,7 @@ rotation, the failure ladder).
 
 ## Supported version
 
-The latest release (the current v0.1.0). Older releases are not
+The latest release (the current v0.1.1). Older releases are not
 supported.
 
 ## Reporting a vulnerability
