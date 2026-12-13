@@ -15,9 +15,10 @@ contract.
 - The PR body ends with a `Scope:` line — the path globs the change
   may touch, or an empty `Scope:` for the default scope (AGENTS.md,
   "How changes ship").
-- Work done by this repo's agents also carries its board task: the
-  PR body cites the LIA key and the task's artifact records the PR.
-  External contributors skip that — a well-scoped PR is enough.
+- Work driven from a board task keeps the link on the board: the
+  task's `kind=pr` artifact records the PR. PR bodies carry no task
+  keys — the repo is public, and a key is unresolvable outside the
+  board that issued it.
 
 ## The gates
 

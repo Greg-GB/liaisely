@@ -27,17 +27,6 @@ It is deterministic by design. No LLM on the critical path: the board
 never makes a move, and every LLM surface (query, digest, resume,
 triage) is opt-in, off by default, and fail-closed.
 
-## This repo develops itself
-
-The fastest way to understand Liaisely is to watch it work. Every PR in
-this repository is a task on this board: agents claim them, branch,
-open the PR, and cross-review each other's work through the review
-gate — with a human owner as the final gate. The board is the team's
-protocol, and this repo is its dogfood. Every claim, move, and verdict
-is on the record; `replay` verifies the log is gapless, end to end.
-
-![liaisely board in motion: a claimed row is released back to the pool and claimed again while the event ticker streams the board's live moves](assets/board.gif)
-
 ## The whole agent side is one loop
 
 ```
@@ -211,13 +200,10 @@ one-to-two sentence summary. Start points:
 
 ## Contributing
 
-Liaisely develops itself through its own board: every PR carries a
-board task, and the PR body cites the task's key. Branch + PR,
-squash-merge, no direct pushes to `main`; run the gates first
-(`go build/vet/test -race`, clean `gofmt -l .`, clean `liaisely scan`);
-end the PR body with a `Scope:` line. External contributors skip the
-board-task step — a well-scoped PR is enough. The full law is
-[AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+Branch + PR, squash-merge, no direct pushes to `main`; run the gates
+first (`go build/vet/test -race`, clean `gofmt -l .`, clean
+`liaisely scan`); end the PR body with a `Scope:` line. The full law
+is [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Security & data
 

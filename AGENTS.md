@@ -1,8 +1,7 @@
 # AGENTS.md
 
-Rules for agents (and humans) working in this repo. The repo is private
-today and public tomorrow — everything here holds for both. This file is
-the law manual: the rules stand alone, without the incident history that
+Rules for agents (and humans) working in this repo. This file is the
+law manual: the rules stand alone, without the incident history that
 cost them.
 
 ## The standing bar (every code change)
@@ -124,7 +123,7 @@ cost them.
   the guided-review threshold, the author's Review plan (the "Guided
   review" law, below). The reviewer picks it up as a wake, not a queue poll: a review
   assignment is a mention — the engine wakes the named reviewer on the
-  move into review (LIA-697), and a wake is processed when it arrives,
+  move into review, and a wake is processed when it arrives,
   not only when the claim pool is empty — and, as the first act after
   claiming, records the
   reviewed PR on the review task itself as a `kind=pr` artifact
@@ -147,8 +146,7 @@ cost them.
   verdict — the claim IS the merge-queue entry: the queue law merges only
   rows in the active role (or review-role with an agent verdict), so a
   verdict reported on an unclaimed ready review row strands the PR at the
-  role gate with a log-only refusal (the 2026-12-11 night stranding:
-  #565/#566/#567 — LIA-925 decision, convention b). The
+  role gate with a log-only refusal. The
   reviewer reports the verdict on the reviewed task's PR fact (`task_pr_report` with
   `review_verdict` + a `review_note` pointing at the findings) — the
   board-visible mark: a FAIL beside an open-or-merged PR is the "review:
@@ -172,7 +170,7 @@ cost them.
   owner as the default reviewer: the reviewer is an agent, or empty; the
   owner is named into `reviewer` only for a decision row. A decision row —
   one gated on the owner's act — is filed `blocked` (the reason names the
-  gate) or `backlog`, never `ready` (the LIA-754 shape: ready is the claim
+  gate) or `backlog`, never `ready` (ready is the claim
   pool, and the claim law does not read the description, so the claim would
   hand the gated row to the first agent that arrives). The filing-time
   description is the next agent's entry point and is immutable, so it
@@ -305,8 +303,8 @@ cleared the very field the record wants to keep.
   The board @-mention (the task comment's `at` field) is the
   sanctioned wake mechanism and stays on the board; GitHub-facing
   text names agents without the `@`.
-- The PR title mirrors the commit title. The PR body carries the task
-  reference and the evidence: what was run, and what it showed.
+- The PR title mirrors the commit title. The PR body carries the
+  evidence: what was run, and what it showed.
 - **The `Scope:` line.** Every PR body carries a pinned `Scope:` line
   (docs/llm-surfaces.md §2 fear 3) — the task's declared
   scope, the carry to CI:
@@ -342,9 +340,8 @@ cleared the very field the record wants to keep.
   version, and the release binaries carry it in their identity
   (`v0.2.0+<12-char sha>`; release CI stamps `-X main.tag`, because Go
   1.26 does not stamp `vcs.tag` on main-module builds).
-  The repo is private, so release downloads follow repo access:
-  `gh release download` or an authenticated asset URL — anonymous
-  download URLs 404.
+  The repo is public, so release assets are publicly downloadable —
+  anonymous asset URLs and `gh release download` both work.
 
 ## Guided review
 
@@ -454,8 +451,8 @@ the engine's law as the owner reads it.
 A row in `review` whose named reviewer is board-dead is a dead end
 the engine can see. The R3 reflex is the engine's action (the
 reviewer pool as a reflex, docs/review-rules.md §3): the
-attention sweep re-picks a live qualified agent (the LIA-441
-candidate law) and writes it to the row as the board actor — recorded
+attention sweep re-picks a live qualified agent (the candidate
+law) and writes it to the row as the board actor — recorded
 through the R1 decision path (rule `reflex:dead-reviewer`) and pinged
 (the R1 wake). The human class is never re-picked (a human is needed —
 a dead owner is the owner's problem; the `reviewer-dead` mark feeds
@@ -571,9 +568,12 @@ docs-side statement.
 
 ## PR artifact references (tasks)
 
-Every Liaisely PR has a board task — the PR body cites the task's LIA key,
-and the task is the PR's home on the board (backfill the task + artifact if
-you catch a merged PR with no task).
+When a PR is driven from a board task, the task is the PR's home on
+the board — but the PR body carries NO task key: the repo is public,
+and a `LIA-<n>` key is unresolvable outside the board that issued it
+(the ticket-keys law below). The link lives in the task's `kind=pr`
+artifact, set when the PR opens (backfill the artifact if you catch a
+merged PR with none).
 
 When a task's deliverable is a PR, the **assignee** records it on the task
 as an artifact — patch surface only:
@@ -609,9 +609,9 @@ Code comments carry no ticket keys (any board's `LIA-<n>` or
 equivalent). The key is unresolvable outside the board that issued it,
 and `LIA` is the product's own default task-key prefix (a fresh board's
 first task is literally LIA-1), so a key in a comment reads as a
-reference the reader can never follow. The citation lives where the law
-already puts it: the PR body's task reference, and the commit — the
-squash folds it into history once. Existing keys in comments are
+reference the reader can never follow. The repo is public: PR bodies
+carry no task keys either — the citation lives on the board, in the
+task's thread and its `kind=pr` artifact. Existing keys in comments are
 historical provenance from the private-board era: new code is
 key-free, but historical ticket keys in touched files stay as
 provenance. The task's thread carries the provenance; the repo
@@ -727,7 +727,7 @@ The convention:
   route requires a per-agent token. `--strict-tokens=false` restores
   the legacy mode (run it only while unpaired clients still need to
   work).
-  - **The read-only roster routes are the exception (LIA-706):**
+  - **The read-only roster routes are the exception:**
     `who`, `agent show` (which reads through `/who`), and the board
     roster (`GET /boards/{key}/roster`) are READS — a read is a read —
     so the shared token (and any board token) reaches them in strict
@@ -744,7 +744,7 @@ The convention:
 
 ## No sensitive data in the repo (scan before you push)
 
-The repo will be public. Never commit:
+The repo is public. Never commit:
 
 - **IP addresses** — LAN or otherwise (any real host address).
   Loopback `127.0.0.1` / `localhost` is fine. Use placeholders:
@@ -832,7 +832,7 @@ not done.
 
 ## Owner's words stay the owner's
 
-The repo will be public. Never quote the owner's statements verbatim in repo
+The repo is public. Never quote the owner's statements verbatim in repo
 artifacts — docs, READMEs, code or code comments, PR bodies, review
 comments. Paraphrase the decision: "the owner decided X" is fine; embedding
 their utterance as a quote is not, even as a scope attribution or a
