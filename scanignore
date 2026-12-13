@@ -1,0 +1,23 @@
+# scanignore — the recorded decisions for the high-entropy class.
+#
+# The high-entropy class is the judgment class: a hit is a candidate,
+# not a verdict (the AGENTS.md recipe: judge hits, do not auto-fail on
+# a pattern alone). This manifest is that judgment, made once and
+# applied to everything — the gate fails on any NEW high-entropy hit
+# not covered here, and a new entry is a reviewable diff.
+#
+# Format: one entry per line — <pattern> # <reason>. The pattern
+# carries the .gitignore subset semantics (base name at any depth, a
+# leading / anchors, a trailing / a directory, the last match wins).
+# The reason is mandatory: an entry without a decision is a hit
+# nobody judged.
+#
+# The key-shape table (private-key, aws-access-key, jwt) takes NO
+# exemptions from this manifest: a real key shape is a leak wherever
+# it is not fixture content (testdata/ or a _test.go file).
+go.sum  # Go module checksums: machine-generated integrity hashes, high-entropy by design
+opencode-plugin/package-lock.json  # npm integrity hashes (sha512-…): machine-generated
+web/package-lock.json  # npm integrity hashes (sha512-…): machine-generated
+pi/package-lock.json  # npm integrity hashes (sha512-…): machine-generated
+web/tests/remember.test.ts  # a pinned AES-GCM ciphertext (deterministic test vector, not a credential)
+docs/rulebook-classification.md  # cites the in-tree test name TestLIA531_KindlessMintPreservesKind — a high-entropy code identifier, not a credential

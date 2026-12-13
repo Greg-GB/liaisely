@@ -1,0 +1,168 @@
+#!/bin/sh
+# .git/hooks/pre-push — the standing bar at push time
+# (extended from the scan-only gate to the full local bar).
+#
+# A gate is a program: the standing bar re-runs here, whether or not
+# the agent remembers. It is the agent-host half of the rule "a local
+# change still runs the full bar before its PR" (AGENTS.md "How
+# changes ship"); the CI bar is the remote half — it runs on the push
+# to main, AFTER the merge, so while a PR trigger is off this hook is
+# the only machine gate between the agent and main.
+#
+# The bar (over the tree being pushed, at the repo root):
+#   gofmt -l .          must print nothing
+#   go build ./...
+#   go vet ./...
+#   go mod verify
+#   go test -race ./...
+#   liaisely scan       the credential-leak gate, over the push surface
+# The govulncheck half stays CI-only (the tool installs per run and
+# never enters the repo — the no-new-deps law is untouched).
+#
+# Install once per clone per docs/operations.md §9:
+#
+#     cp docs/pre-push-hook .git/hooks/pre-push && chmod +x .git/hooks/pre-push
+#
+# The push surface (the scan half; one line per ref on stdin: local
+# ref, local sha, remote ref, remote sha — this recipe reads the first
+# ref; the repo pushes one branch at a time):
+#   - a new remote branch (remote sha all zeros) exposes the whole
+#     tree → the default selection (tracked + untracked non-ignored,
+#     the same surface CI scans — the conservative one);
+#   - an update exposes the changed set → git diff --name-only
+#     between the remote tip and the push, filtered to files that
+#     still exist (a deletion removes a file, it does not expose
+#     one);
+#   - a deletion push (local sha all zeros) exposes nothing → 0.
+#
+# The gate binary is built from the pushed code, not the installed
+# one (which may be stale — operations §1): the gate always matches
+# what is about to leave.
+#
+# Fail closed: no go toolchain, a failed gate build, or any red bar
+# step refuses the push — the bar is the standard, not a hint. The
+# emergency escape (documented in AGENTS.md "How changes ship"):
+# LIAISELY_SKIP_PUSH_BAR=1 skips the Go bar half and proceeds LOUDLY;
+# the credential-leak scan still runs whenever the toolchain is
+# present (an escape never skips a gate that can run), and CI is the
+# remote half either way. It exists for the toolchain-less emergency,
+# not for impatience: the announcement names the flag, so a skipped
+# push is legible in the push transcript.
+#
+# Exit law (grep's law): 0 clean, 1 findings/bar red, 2 operational
+# error. Findings, red steps and errors fail the push; a green step
+# prints one line. A red step's full output is also saved to
+# $GIT_DIR/pre-push-red.log: the push transcript can be lost to a pipe
+# (a `tail` on the push output), but the file is not — a red that names
+# nothing cannot be root-caused, so the evidence outlives the
+# transcript.
+#
+# Known limit: a file name containing a comma would break the
+# --paths comma split (pathological; Go-style names are the norm).
+
+set -u
+
+read -r local_ref local_sha remote_ref remote_sha
+[ -n "${local_sha:-}" ] || exit 0   # no ref announced: nothing to gate
+
+is_zero() { [ "$(printf '%s' "$1" | tr -d '0')" = "" ]; }
+
+is_zero "$local_sha" && exit 0      # a deletion push exposes nothing
+
+SKIP=${LIAISELY_SKIP_PUSH_BAR:-0}
+if ! command -v go >/dev/null 2>&1; then
+  if [ "$SKIP" = "1" ]; then
+    echo "pre-push: EMERGENCY ESCAPE — LIAISELY_SKIP_PUSH_BAR=1: no go toolchain, the local standing bar is skipped, the push proceeds. CI is the remote half and still runs on main (AGENTS.md 'How changes ship')." >&2
+    exit 0
+  fi
+  echo "pre-push: no go toolchain; the standing bar cannot run (exit 2)" >&2
+  echo "pre-push: emergency escape: LIAISELY_SKIP_PUSH_BAR=1 — loud, documented, CI still gates main (AGENTS.md 'How changes ship')" >&2
+  exit 2
+fi
+
+ROOT=$(git rev-parse --show-toplevel) || exit 2
+cd "$ROOT" || exit 2
+
+if [ "$SKIP" != "1" ]; then
+  # gofmt: -l lists, so the step is red iff it prints anything.
+  echo "pre-push: bar: gofmt -l ."
+  if out=$(gofmt -l . 2>&1); then
+    if [ -n "$out" ]; then
+      echo "pre-push: bar RED at gofmt (exit 1) — unformatted files:" >&2
+      printf '%s\n' "$out" >&2
+      exit 1
+    fi
+  else
+    echo "pre-push: bar: gofmt failed (exit 2)" >&2
+    exit 2
+  fi
+  step() {
+    name=$1
+    shift
+    echo "pre-push: bar: $name"
+    # The step's output is captured, not streamed: a green step prints
+    # exactly one line (the exit law); a red step keeps its full output
+    # in the git dir (the evidence a flake's root cause is built from)
+    # and re-prints it here for the transcript.
+    OUT=$(mktemp "${TMPDIR:-/tmp}/prepush-step.XXXXXX")
+    if "$@" >"$OUT" 2>&1; then
+      rm -f "$OUT"
+      echo "pre-push: bar: $name (ok)"
+    else
+      GD=${GIT_DIR:-.git}
+      if [ -d "$GD" ]; then
+        cp "$OUT" "$GD/pre-push-red.log"
+        echo "pre-push: bar RED at: $name (exit 1) — full output: $GD/pre-push-red.log" >&2
+      else
+        echo "pre-push: bar RED at: $name (exit 1)" >&2
+      fi
+      cat "$OUT" >&2
+      rm -f "$OUT"
+      exit 1
+    fi
+  }
+  step "go build ./..." go build ./...
+  step "go vet ./..." go vet ./...
+  step "go mod verify" go mod verify
+  step "go test -race ./..." go test -race ./...
+else
+  echo "pre-push: EMERGENCY ESCAPE — LIAISELY_SKIP_PUSH_BAR=1: the Go standing bar is SKIPPED on this push (the scan still runs; CI is the remote half). AGENTS.md 'How changes ship'." >&2
+fi
+
+# --- the credential-leak scan (the pushed surface) --------------------
+
+BIN=$(mktemp "${TMPDIR:-/tmp}/prepush-liaisely.XXXXXX")
+if ! go build -o "$BIN" ./cmd/liaisely 2>/dev/null; then
+  echo "pre-push: the gate build failed; cannot pass silently (exit 2)" >&2
+  rm -f "$BIN"
+  exit 2
+fi
+
+# A tree that predates the scan gate (cut before the gate's PR merged)
+# has no gate to enforce — its bar did not include the scanner. Say so
+# and pass; the moment the gate lands on main, every branch from it
+# is gated for good.
+if ! "$BIN" scan --help >/dev/null 2>&1; then
+  echo "pre-push: the pushed tree has no scan gate (pre-gate note)" >&2
+  exit 0
+fi
+
+# A new remote branch: the push exposes the whole tree.
+if is_zero "$remote_sha"; then
+  "$BIN" scan --root .
+  exit $?
+fi
+
+# An update: the changed set, filtered to files that still exist.
+paths=$(
+  git diff --name-only "$remote_sha" "$local_sha" |
+    while IFS= read -r f; do
+      [ -f "$f" ] && printf '%s,' "$f"
+    done
+)
+paths=${paths%,}
+if [ -n "$paths" ]; then
+  "$BIN" scan --root . --paths "$paths"
+  exit $?
+fi
+exit 0   # nothing about to be exposed

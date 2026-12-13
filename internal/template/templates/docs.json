@@ -1,0 +1,5 @@
+{
+  "title": "docs: <what changes>",
+  "description": "Context: <the doc gap or the drift found>\n\nBuild: <which doc(s), which section>\n\nAcceptance:\n- the doc states the current behavior (no code/doc drift)\n- docs/INDEX.md carries the row (a new doc only)\n\nDocs: n/a — this task is the docs",
+  "labels": ["docs"]
+}

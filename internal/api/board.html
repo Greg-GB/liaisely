@@ -1,0 +1,1461 @@
+<!doctype html>
+<!-- Liaisely board page (M6 D5, made writable M12 LIA-154): the shell is
+     static HTML + inline CSS, no data. The client is the TS build
+     served from /static/ (web/dist — committed, go:embed'd, built by
+     the CI web job): reads (boards, columns, task detail with comments
+     + activity, who, stats, the live event feed, the ask box) plus the
+     M12 minimal write surface (task create, comment with @mention, the
+     workflow-legal move including claim). The engine is the referee
+     for every move; a refusal is the canonical error, rendered.
+
+     Contract law (internal/api/board_test.go parses the emitted
+     dist/ and fails the suite if the invariant breaks):
+       * the page's only path to the network is the platform fetch,
+         referenced exactly once in the dist (the client's default
+         fetcher); no other network primitive;
+       * every /api/v1/ route literal in the dist is on the allowlist:
+         the board's GET routes + the M12 write surface (create, pattern form);
+       * the write verbs are pinned verb by verb in the client's own
+         test suite (web/tests/api.test.ts).
+
+     Token (M6 D5 / M9 D5, unchanged): the bearer token arrives as
+     ?token= or is typed into the in-page field, and lives in memory
+     only in both cases — never written to any storage, sent only to
+     this origin. The in-page field keeps the token out of the URL bar
+     (history, Referer, proxy access logs) for the common case;
+     ?token= stays for existing links. The page shell itself is public
+     and carries no data: every data call carries the viewer's token.
+     Same LAN threat model as the shared token (plan §21): whoever can
+     reach the server and holds the token can read — and now make the
+     minimal writes — the token already grants. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#05070d">
+<link rel="manifest" href="/pwa/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/pwa/icon-192.png">
+<title>liaisely · board</title>
+<style>
+  /* Control-room visual language (LIA-298): the public page's board
+     mock, carried onto the real board. Palette, type roles and accents
+     are design tokens in the :root block; the client's class hooks
+     (cdot, st- classes, agent, count — LIA-298) pick them up. System
+     font stacks only: the page CSP forbids external fonts. */
+  :root {
+    color-scheme: dark;
+    --bg: #05070d;
+    --panel: linear-gradient(180deg, rgba(15, 20, 34, .72), rgba(9, 13, 23, .72));
+    --panel-solid: #0d1220;
+    --line: rgba(255, 255, 255, .08);
+    --line-2: rgba(255, 255, 255, .16);
+    --ink: #e8eef7;
+    --muted: #93a1b5;
+    --faint: #7d8a9c; /* LIA-436: raised from #5b6675 — at 10-11px the old value read ~3:1 on the panel (below the 4.5:1 floor); this clears AA on the panel and the page backgrounds */
+    --key: #7f9cf5;
+    --emerald: #2fe6a7;
+    --violet: #8b7bff;
+    --amber: #ffc46b;
+    --red: #ff5d7a;
+    --cyan: #4cc9f0;
+    --pink: #ff7ac8; /* LIA-574: the sixth agent-chip hue, declared — web/tokens.json is the palette source */
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    /* LIA-957: spacing, type, radius, and motion join the token spec —
+       web/tokens.json is the source. Pure extraction: every value here
+       appears in this page's CSS today; nothing is renamed, nothing
+       changes. The scales migrate call-site by call-site from here. */
+    --sp-1: 1px; --sp-2: 2px; --sp-3: 3px; --sp-4: 4px; --sp-5: 5px;
+    --sp-6: 6px; --sp-7: 7px; --sp-8: 8px; --sp-9: 9px; --sp-10: 10px;
+    --sp-12: 12px; --sp-14: 14px; --sp-16: 16px; --sp-18: 18px;
+    --sp-20: 20px; --sp-24: 24px; --sp-30: 30px;
+    --fs-9: 9px; --fs-10: 10px; --fs-11: 11px; --fs-12: 12px;
+    --fs-13: 13px; --fs-26: 26px;
+    --fw-500: 500; --fw-600: 600; --fw-700: 700;
+    --rad-0: 0; --rad-4: 4px; --rad-5: 5px; --rad-6: 6px; --rad-8: 8px;
+    --rad-10: 10px; --rad-16: 16px; --rad-pill: 999px; --rad-circle: 50%;
+    --dur-fast: .15s; --dur-tick: .35s; --dur-pulse: 2.2s;
+    --ease: ease; --ease-in-out: ease-in-out; --motion-reduced: none;
+  }
+  * { box-sizing: border-box; }
+  /* App-sized surface (LIA-297): the document never scrolls — the columns
+     area and the aside are bounded to the viewport and scroll internally.
+     body is the flex column: header, (token form), layout. */
+  html, body { height: 100%; }
+  body { margin: 0; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+         background: radial-gradient(1100px 380px at 50% -10%, rgba(139, 123, 255, .07), transparent 60%), var(--bg);
+         color: var(--ink);
+         display: flex; flex-direction: column; overflow: hidden; }
+  header { display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+           padding: 8px 14px; background: rgba(9, 13, 23, .85); border-bottom: 1px solid var(--line); }
+  /* The app frame (LIA-535): the header is the context bar —
+     search, active-only, and the primary action. The brand and the
+     board selector sit in the sidebar; the views are the sidebar's
+     navigation. */
+  #nav select, header select { background: var(--panel-solid); color: var(--ink); border: 1px solid var(--line);
+                  border-radius: 6px; padding: 4px 6px; font: inherit; }
+  /* Chrome clamps the native select's height; the 4px padding is what
+     makes its natural box the system's 26px. */
+  #token-switch[hidden] { display: none; }
+  /* One control height (LIA-536): the top bar's search, checkbox
+     label, and buttons and the sidebar's select and switch share it. */
+  .btn, #nav select, header select, header #search, header label.ao { height: 26px; }
+  .btn:hover, .nav-item:hover { background: rgba(255, 255, 255, .07); border-color: var(--line-2); }
+  .btn:focus-visible, .nav-item:focus-visible,
+  div[role="button"]:focus-visible, tr[role="button"]:focus-visible,
+  header select:focus-visible, #nav select:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+                  outline: 2px solid var(--violet); outline-offset: 1px; }
+  /* Search box + active-only toggle (LIA-300) — the panel language. */
+  header #search { background: var(--panel-solid); color: var(--ink); border: 1px solid var(--line);
+                   border-radius: 6px; padding: 2px 8px; font: inherit; font-size: 12px; width: 150px; }
+  header #search::placeholder { color: var(--faint); }
+  header label.ao { display: inline-flex; align-items: center; gap: 4px; font-size: 11px;
+                    color: var(--muted); cursor: pointer; user-select: none; white-space: nowrap; }
+  header label.ao input { margin: 0; accent-color: var(--key); }
+  #search-state { padding: 4px 14px; font-size: 11px; color: var(--muted);
+                  border-bottom: 1px solid var(--line); background: rgba(127, 156, 245, .06); }
+  /* The live ticker (LIA-301): the last events of the existing
+     long-poll, one compact line each — live activity without opening
+     the feed panel. The .w kind word carries the keyword color. */
+  #ticker { display: flex; gap: 18px; align-items: center;
+            /* LIA-955: the strip scrolls when it overflows instead of
+               clipping mid-word. The scrollbar hides (a 22px strip has
+               no room for one); the mask below still reads "more this
+               way". overflow-y stays hidden — one nowrap line. */
+            overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+            padding: 3px 14px; font-size: 11px; border-bottom: 1px solid var(--line);
+            background: rgba(5, 7, 13, .6); white-space: nowrap;
+            /* LIA-891: the ticker keeps, but a clipped entry used to end
+               mid-word at the container edge with no cue. The right-edge
+               fade mask reads as "more this way" — the ticker's own
+               background is within a hair of the page background, so the
+               mask fades the text and nothing else. */
+            -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+            mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+  /* LIA-955: hide the horizontal scrollbar in the WebKit/Blink engines
+     that ignore scrollbar-width. The mask carries the affordance. */
+  #ticker::-webkit-scrollbar { display: none; }
+  #ticker .tk { display: inline-flex; gap: 6px; align-items: baseline;
+                max-width: 24%; overflow: hidden; text-overflow: ellipsis; }
+  #ticker .k { color: var(--key); }
+  #ticker .w { color: var(--muted); font-weight: 600; }
+  #ticker .a { color: var(--faint); }
+  #ticker .g { color: var(--faint); }
+  #ticker .tk.claim .w { color: var(--violet); }
+  #ticker .tk.done .w { color: var(--emerald); }
+  #ticker .tk.refuse .w { color: var(--red); }
+  #ticker .tk.block .w { color: var(--amber); }
+  #ticker .tk.review .w { color: var(--cyan); }
+  /* The signed-in chip (M13, LIA-387): agent + kind, in the sidebar
+     footer (LIA-535 moved it out of the header). */
+  #me { font-size: 12px; color: var(--muted); }
+  #me[hidden] { display: none; }
+  /* The LIVE indicator: a dot that pulses while the long-poll is live,
+     amber on error/reconnecting (LIA-298). The sidebar footer (LIA-535)
+     carries it beside the signed-in chip. */
+  #conn { font-size: 12px; color: var(--muted);
+          display: inline-flex; align-items: center; }
+  #conn::before { content: ""; width: 7px; height: 7px; border-radius: 50%;
+                  background: var(--faint); margin-right: 6px; flex: none; }
+  #conn.live { color: var(--emerald); }
+  #conn.live::before { background: var(--emerald); animation: conn-pulse 2.2s ease-in-out infinite; }
+  #conn.err { color: var(--amber); }
+  #conn.err::before { background: var(--amber); }
+  @keyframes conn-pulse {
+    0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(47, 230, 167, .45); }
+    50% { opacity: .55; box-shadow: 0 0 0 4px rgba(47, 230, 167, 0); }
+  }
+  #token-wrap { display: flex; flex-wrap: wrap; gap: 6px 12px;
+                align-items: center; padding: 8px 14px; background: rgba(9, 13, 23, .85);
+                border-bottom: 1px solid var(--line); }
+  #token-wrap[hidden] { display: none; }
+  #token-wrap h2 { font: 600 12px var(--sans); text-transform: uppercase;
+                   letter-spacing: .08em; margin: 0; color: var(--muted); }
+  #token-wrap form { display: flex; gap: 8px; align-items: center; }
+  #token-wrap input { background: var(--panel-solid); color: var(--ink);
+                      border: 1px solid var(--line); border-radius: 6px;
+                      padding: 2px 6px; font: inherit; width: 260px; }
+  #token-wrap .dim { flex-basis: 100%; }
+  /* Bounded layout (LIA-297): the flex:1 child of the body column —
+     it fills exactly what the header leaves and cannot push the page
+     taller than the viewport. LIA-535 splits it into the sidebar
+     (nav) and the content area (board view + the secondary views,
+     in-flow). */
+  #layout { display: flex; flex: 1 1 auto; min-height: 0; }
+  /* The sidebar (LIA-535): brand, board selector, the view navigation,
+     and the footer (switch token, signed-in chip, connection). The
+     single navigation for the frame. */
+  #nav { width: 190px; flex-shrink: 0; border-right: 1px solid var(--line);
+         background: rgba(9, 13, 23, .6); display: flex; flex-direction: column;
+         gap: 10px; padding: 12px 10px; min-height: 0; overflow-y: auto;
+         scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+  #nav h1 { font: 600 15px/1.4 var(--sans); margin: 0 2px; color: var(--ink);
+            letter-spacing: .02em; }
+  #nav-items { display: flex; flex-direction: column; gap: 2px; }
+  .nav-item { text-align: left; background: none; border: 1px solid transparent;
+              border-radius: 6px; padding: 5px 10px; color: var(--muted);
+              font: 500 12px var(--sans); letter-spacing: .02em; cursor: pointer;
+              transition: background .15s ease, border-color .15s ease, color .15s ease; }
+  /* The attention nav's count badge (LIA-563): hidden at zero. */
+  .nav-badge { margin-left: 6px; background: rgba(255, 176, 32, .18); border: 1px solid var(--amber);
+               border-radius: 8px; padding: 0 5px; font: 600 10px var(--sans); color: var(--amber); }
+  /* LIA-902: the footer reads as one grouped unit — a faint panel
+     around the token switch, the identity, and the connection state,
+     so the button no longer floats among text lines. */
+  #nav-foot { margin-top: auto; display: flex; flex-direction: column;
+              gap: 6px; align-items: flex-start; padding: 8px 10px;
+              border-top: 1px solid var(--line);
+              background: rgba(255, 255, 255, .02); }
+  #content { flex: 1; min-width: 0; display: flex; flex-direction: column;
+             min-height: 0; }
+  /* The board view: the ask strip over the columns + the right aside,
+     one in-flow view of the frame (LIA-535). A secondary view hides
+     it and fills the content area in its place. The ask strip lives
+     in the view itself, not the aside (LIA-646) — hiding the panel
+     must not hide the board's only natural-language query. */
+  #board-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  #board-view[hidden] { display: none; }
+  #board-view #board-main { flex: 1; min-width: 0; min-height: 0; display: flex; }
+  #ask-wrap { padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  #ask-wrap h2 { margin: 0 0 6px; font: 600 11px var(--sans); text-transform: uppercase;
+                 letter-spacing: .08em; color: var(--muted); }
+  #ask-wrap input { width: 100%; max-width: 560px; background: var(--panel-solid);
+                    color: var(--ink); border: 1px solid var(--line); border-radius: 6px;
+                    padding: 6px 10px; font: 13px var(--sans); }
+  #ask-wrap #ask-out { margin-top: 6px; }
+  #pair-wrap { padding: 0 0 10px; border-bottom: 1px solid var(--line); }
+  #pair-wrap h2 { color: var(--muted); }
+  #pair-wrap .dim { margin: 4px 0; }
+  #pair-toggle { margin-right: 6px; }
+  /* The card fold (LIA-542): the body (note, controls, block) is
+     hidden by default — the heading row is the one line that stays,
+     about one control height. No persistence: the collapsed default
+     on each load is deliberate (the page stores nothing). */
+  #pair-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  #pair-head h2 { margin: 0; }
+  #pair-body { margin-top: 6px; }
+  #pair-block { background: rgba(0, 0, 0, .35); border: 1px solid var(--line); border-radius: 8px;
+                padding: 8px; margin: 6px 0 0; overflow-x: auto; font: inherit; color: var(--muted); }
+  /* Columns area (LIA-297): fills the layout height; columns stretch to
+     it and scroll internally (overflow-y hidden here: only the card
+     lists scroll vertically, the area itself scrolls horizontally).
+     LIA-436: the horizontal scroller is themed — the unstyled native
+     bar read light against the dark theme. */
+  main#cols { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden;
+              display: flex; gap: 10px; padding: 10px; align-items: stretch;
+              scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+  .col { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+         flex: 1 1 180px; min-width: 180px; max-width: 240px;
+         display: flex; flex-direction: column; min-height: 0; }
+  .col h2 { font: 600 11px var(--sans); text-transform: uppercase; letter-spacing: .08em;
+            margin: 0; padding: 8px 10px; border-bottom: 1px solid var(--line); color: var(--muted);
+            flex: none; display: flex; align-items: center; gap: 7px; }
+  /* Status dot: the column's role at a glance (LIA-298). Unknown status
+     keys (custom workflows) fall back to muted. */
+  .cdot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .cdot.st-backlog { background: var(--faint); }
+  .cdot.st-ready { background: var(--cyan); }
+  .cdot.st-in_progress { background: var(--amber); }
+  .cdot.st-review { background: var(--violet); }
+  .cdot.st-done { background: var(--emerald); }
+  .cdot.st-blocked { background: var(--red); }
+  .cdot.st-cancelled { background: var(--faint); }
+  /* The count pill: the column's rows, right-aligned in the header.
+     Shared vocabulary (LIA-889): the mobile tab bar's tabs wear the
+     same pill, so a tab's count reads as its column's count. */
+  .count { background: rgba(255, 255, 255, .06); border: 1px solid var(--line);
+           border-radius: 999px; padding: 0 7px; font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+           color: var(--muted); }
+  .col h2 .count { margin-left: auto; }
+  /* The card list is the column's only scrolling child (LIA-297): the
+     header stays pinned while the list scrolls under it. */
+  .col-cards { flex: 1 1 auto; min-height: 0; overflow-y: auto;
+               scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+  .col-cards::-webkit-scrollbar, aside::-webkit-scrollbar, #feed::-webkit-scrollbar { width: 8px; }
+  .col-cards::-webkit-scrollbar-thumb, aside::-webkit-scrollbar-thumb, #feed::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, .12); border-radius: 4px; }
+  /* The columns area's own bar (horizontal, LIA-436): the same theme,
+     an 8px track to match the vertical scrollers. */
+  main#cols::-webkit-scrollbar { height: 8px; }
+  main#cols::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .12); border-radius: 4px; }
+  /* The mobile column tab bar (LIA-889): the phone's column
+     navigation — one column at a time. Each tab carries the column
+     header's own vocabulary (the status dot, the label, the count
+     pill). The bar is a mobile face: the base rule hides it, the
+     desktop strip stays the navigation untouched; the media block
+     below shows the bar and the one-column law. */
+  #col-tabs { display: none; }
+  .card { padding: 8px 10px; border-bottom: 1px solid rgba(255, 255, 255, .05);
+          border-left: 2px solid transparent; cursor: pointer;
+          transition: background .15s ease; }
+  .col-cards .card:last-child { border-bottom: none; }
+  .card:hover { background: rgba(255, 255, 255, .05); }
+  /* The drag affordance (M13, LIA-376): the grab cursor on the card
+     and the dashed outline on the column that accepts the drop — the
+     browser's no-drop cursor stays authoritative on illegal columns. */
+  .card { cursor: grab; }
+  .card:active { cursor: grabbing; }
+  .col.droptarget { outline: 2px dashed var(--line); outline-offset: -2px; }
+  /* The compact empty column (LIA-954): a column with no cards shrinks
+     to its header + hint instead of standing as a full-height box —
+     the dead space goes, the placeholder stays. The drag law is
+     untouched: the column ELEMENT remains the drop target (the
+     dragover/drop listeners ride on it), so a compact column is
+     droppable exactly where it is drawn, and the engine stays the
+     referee. A column that gains its first card re-renders at full
+     height — the render rebuilds the columns, so there is no layout
+     jump to smooth. Where :has is unknown the rule is ignored and the
+     columns simply stay full-height (the LIA-866 degradation pattern).
+     The phone shows one column at a time — it keeps its full height
+     (the 640px block restores it below). */
+  main#cols .col:has(> .col-cards > .empty:only-child) { align-self: flex-start; }
+  /* Role-tinted left edge: the board reads its state by the column's
+     stripe (LIA-298). */
+  .card.st-ready { border-left-color: var(--cyan); }
+  .card.st-in_progress { border-left-color: var(--amber); }
+  .card.st-review { border-left-color: var(--violet); }
+  .card.st-blocked { border-left-color: var(--red); }
+  .card .k { color: var(--key); font-size: 11px; }
+  /* The priority's urgency ramp (LIA-436): p1 reads hot, p3 cool,
+     p4/p5 recede to the metadata grey. */
+  .card .k .prio { font-weight: 600; }
+  .card .k .p1 { color: var(--red); }
+  .card .k .p2 { color: var(--amber); }
+  .card .k .p3 { color: var(--cyan); }
+  .card .k .p4, .card .k .p5 { color: var(--muted); }
+  .card .t { margin: 2px 0 4px; color: var(--ink); font-weight: 600;
+             display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+             overflow: hidden; }
+  /* The two-line title (LIA-863): a long title gets its second line
+     instead of one hard ellipsis; the full title rides the tooltip
+     (set by the renderer). */
+  .card .m { font-size: 11px; color: var(--muted); }
+  /* Single-token card cells (the agent chip, the labels, the paths, the
+     artifact links): unbreakable text must not run past the card's edge
+     (LIA-565) — the token truncates with an ellipsis, the full text rides
+     its tooltip (set by the renderer). */
+  .card .m .agent, .card .lbl { max-width: 100%; overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap; }
+  /* Due chip (LIA-299): the schedule on the card — muted until it is
+     past due in an in-flight column, then the error accent. */
+  .due { color: var(--muted); font-size: 11px; }
+  .due.overdue { color: var(--red); font-weight: 600; }
+  .card .blk { color: var(--amber); font-size: 11px; }
+  .card .att { color: var(--red); font-size: 11px; font-weight: 600; }
+  .card .fail { color: var(--red); font-size: 11px; font-weight: 600; }
+  /* The card's caveat lines (LIA-863): one line each, ellipsized —
+     the full text rides the tooltip. A terminal row is history; the
+     card never carries a paragraph. */
+  .card .blk, .card .att, .card .fail { white-space: nowrap; overflow: hidden;
+      text-overflow: ellipsis; }
+  /* The card's chip vocabulary (LIA-892) — one style per meaning, no
+     chip outside this list: priority = the key line's colored text
+     (.prio ramp) and, when a label itself reads p0-p5, that same ramp
+     on the neutral chip (.lbl.pN below); labels = neutral filled
+     (.lbl); agents = declared-hue outline (.agent — AGENT_ACCENTS
+     tokens only, LIA-574); paths = emerald text (.path); artifacts =
+     cyan (.art, a link when it has a URL). Priority is never a purple
+     chip and a label never invents a hue. */
+  .lbl.p1 { color: var(--red); font-weight: 600; }
+  .lbl.p2 { color: var(--amber); font-weight: 600; }
+  .lbl.p3 { color: var(--cyan); font-weight: 600; }
+  .lbl.p4, .lbl.p5 { color: var(--muted); font-weight: 600; }
+  .lbl { display: inline-block; background: rgba(255, 255, 255, .05); border: 1px solid var(--line);
+         border-radius: 4px; padding: 0 5px; margin: 0 4px 2px 0; font-size: 10px; color: var(--muted); }
+  /* The assignee chip: one stable hue per agent name (client-hashed,
+     LIA-298) — the roster is readable in the columns, not just the panel. */
+  .agent { display: inline-block; border: 1px solid transparent; border-radius: 5px;
+           padding: 0 6px; margin-right: 6px; font-size: 11px; }
+  .art { color: var(--cyan); text-decoration: none; }
+  .art:hover { text-decoration: underline; }
+  .path { color: var(--emerald); }
+  /* The button system (LIA-536): one base, one primary, one ghost.
+     .on is the single active-state treatment, shared by every
+     toggleable control. Sentence case everywhere: no control on the
+     page uppercases its own label. */
+  .btn { background: var(--panel-solid); color: var(--ink); border: 1px solid var(--line);
+         border-radius: 6px; padding: 0 10px; font: inherit; cursor: pointer;
+         transition: background .15s ease, border-color .15s ease; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn.primary { background: rgba(139, 123, 255, .16); border-color: var(--violet); font-weight: 600; }
+  .btn.primary:hover { background: rgba(139, 123, 255, .26); border-color: var(--violet); }
+  .btn.ghost { background: none; border-color: transparent; color: var(--muted); }
+  .btn.ghost:hover { background: none; color: var(--ink); border-color: var(--line); }
+  .btn.on, .nav-item.on, .col-tab.on { background: rgba(139, 123, 255, .18); border-color: var(--violet); color: var(--ink); }
+  /* The nav's selected state (LIA-900): a filled tint plus a left-bar
+     indicator — not the outlined box the shared .on border draws (an
+     outlined box reads as a different component type, not a selected
+     list item). The tint rides the shared rule; the override drops the
+     outline for the indicator. Desktop sidebar and mobile strip both:
+     the bar sits at the item's left edge wherever it sits. Hover and
+     focus-visible are untouched. */
+  .nav-item.on { border-color: transparent; box-shadow: inset 3px 0 0 var(--violet); }
+  .claimbtn { margin-top: 4px; font-size: 11px; }
+  aside { width: 340px; flex-shrink: 0; border-left: 1px solid var(--line);
+          padding: 10px; overflow-y: auto; min-height: 0; background: rgba(9, 13, 23, .45);
+          scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+  aside h2 { font: 600 11px var(--sans); text-transform: uppercase; letter-spacing: .08em;
+             margin: 14px 0 6px; color: var(--muted); }
+  aside h2:first-child { margin-top: 0; }
+  .row { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; align-self: center; }
+  .dot.on { background: var(--emerald); box-shadow: 0 0 6px rgba(47, 230, 167, .45); }
+  .dot.off { background: var(--faint); }
+  /* The agent and roster rows: one line at any panel width the page
+     supports (LIA-564) — the name span (ellip) truncates with an
+     ellipsis (the full text rides its tooltip), the dot and the
+     trailing timestamps keep their place. */
+  #who .row > span.ellip, #roster .row > span.ellip { flex: 1; min-width: 0;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #who .row > span:not(.ellip), #roster .row > span:not(.ellip) { flex-shrink: 0; }
+  .dim { color: var(--muted); font-size: 11px; }
+  .refused { color: var(--red); font-size: 11px; }
+  .ev { padding: 3px 0; border-bottom: 1px solid rgba(255, 255, 255, .04); }
+  .ev .s { color: var(--key); }
+  .ev .d { color: var(--muted); }
+  /* The feed view's rows (LIA-537): a fixed grid — seq, time, kind,
+     task, actor each their own column, so the columns line up
+     vertically regardless of text length. The kind's semantic hue is
+     the shared one (the ticker and the log's kind cell use the same
+     classes); the unknown kinds read muted. */
+  /* The actor track is FIXED (not auto): each row is its own grid
+     container, so an auto track would size itself to that row's actor
+     name — and the rows' header would drift by the difference (LIA-567).
+     The name truncates with an ellipsis (the full name in its tooltip),
+     the log's actor column's width. */
+  #feed .ev, #feed .ev-head { display: grid;
+                              grid-template-columns: 52px 64px 150px minmax(0, 1fr) 90px;
+                              gap: 0 10px; align-items: baseline; }
+  /* The feed view's header row (LIA-567): names every data column in
+     the rows' own grid, sticky at the top of the scroll body, so the
+     names stay put while the list scrolls under them. The background
+     is the panel's SOLID color — a sticky row must cover, not ghost. */
+  #feed .ev-head { position: sticky; top: 0; z-index: 1; padding: 2px 0;
+                   background: var(--panel-solid); border-bottom: 1px solid var(--line);
+                   font: 600 10px var(--sans); letter-spacing: .06em;
+                   text-transform: uppercase; color: var(--faint); }
+  #feed .ev-head span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* The day divider (LIA-868): a label row between day groups — the
+     stream gets anchors instead of reading as one mass. Small-caps,
+     ruled, full-width (the rows' grid does not apply to it). */
+  #feed .ev-day { padding: 7px 0 3px; font: 600 10px var(--sans);
+                  letter-spacing: .06em; text-transform: uppercase;
+                  color: var(--faint); border-bottom: 1px solid var(--line); }
+  /* Rows that reference a task are clickable into it (LIA-567): the
+     affordance is the pointer cursor. Board-level rows carry no class
+     and stay inert. The hover mark covers EVERY row (LIA-868) — the
+     zebra "alt" mark and the hover give a long stream cadence; the
+     hover sits after the zebra so it wins on the shaded rows. */
+  #feed .ev.clickable { cursor: pointer; }
+  #feed .ev.alt { background: rgba(255, 255, 255, .02); }
+  #feed .ev:hover { background: rgba(255, 255, 255, .05); }
+  #feed .ev .s { color: var(--faint); }
+  #feed .ev .t { color: var(--faint); }
+  /* The kind chip (LIA-868): the kind word rides a subtle pill — the
+     hue law is unchanged, the shape carries the eye. The default kind
+     gets the neutral pill; the severity hues get their tint. The pill
+     hugs the word (justify-self: start), never the whole column. */
+  #feed .ev .k { color: var(--muted); font-weight: 600; justify-self: start;
+                 padding: 1px 7px; border-radius: 999px;
+                 background: rgba(255, 255, 255, .06);
+                 white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; } /* LIA-890: a long kind (mention-unresolved) wrapped to two lines and broke the row rhythm — the pill ellipsizes like every other fixed track; the overlay's activity carries the full kind */
+  #feed .ev .k.claim { color: var(--violet); background: rgba(139, 123, 255, .14); }
+  #feed .ev .k.done { color: var(--emerald); background: rgba(47, 230, 167, .12); }
+  #feed .ev .k.refuse { color: var(--red); background: rgba(255, 93, 122, .14); }
+  #feed .ev .k.block { color: var(--amber); background: rgba(255, 196, 107, .12); }
+  #feed .ev .k.review { color: var(--cyan); background: rgba(76, 201, 240, .12); }
+  #feed .ev .k.prfact { color: var(--key); background: rgba(127, 156, 245, .14); }
+  #feed .ev .x { color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #feed .ev .e { color: var(--muted); }
+  #feed .ev .d { color: var(--muted); white-space: nowrap;
+                 overflow: hidden; text-overflow: ellipsis; }
+  .chip { display: inline-block; background: rgba(255, 255, 255, .05); border: 1px solid var(--line);
+          border-radius: 4px; padding: 1px 6px; margin: 0 4px 4px 0; font-size: 11px; color: var(--muted); }
+  .empty { color: var(--faint); padding: 4px 0; }
+  /* The empty state (LIA-871, shared LIA-872): a state, not a gap —
+     glyph, message, hint. The documents view (first empty + search
+     no-hits) and the attention view (empty queue) render through the
+     same class vocabulary. */
+  .empty-state { padding: 30px 0 24px; text-align: center; }
+  .empty-state .es-glyph { font-size: 26px; color: var(--faint); opacity: .55; }
+  .empty-state .es-msg { color: var(--muted); margin-top: 10px; }
+  .empty-state .es-hint { color: var(--faint); font-size: 11px; margin-top: 5px; }
+  #documents-page #documents-search { max-width: 420px; }
+  #documents-page #documents-body { max-width: 720px; }
+  #documents-page .doc-create { display: flex; flex-direction: column; gap: 8px;
+    border: 1px solid var(--line); border-radius: 8px;
+    background: rgba(9, 13, 23, .35); padding: 12px 14px; margin: 4px 0 14px; }
+  #documents-page .doc-create input, #documents-page .doc-create textarea { width: 100%; }
+  #documents-page .doc-create .btn { align-self: flex-end; }
+  /* LIA-901: the collapsed create form stays collapsed — .doc-create's
+     display:flex would otherwise override the hidden attribute. */
+  #documents-page .doc-create[hidden] { display: none; }
+  /* The shared view heading (LIA-537): one h2 treatment for every
+     secondary view's head — feed, rollups, overview, log, timeline,
+     flow. */
+  .feed-head h2, .rollups-head h2, .ov-head h2, .log-head h2, .tl-head h2, .flow-head h2 {
+    font: 600 13px var(--sans); color: var(--ink); margin: 0; }
+  /* The shared section heading (LIA-537): one h3 treatment for the
+     sub-sections of the secondary views. */
+  #rollups-page h3, #overview-page h3 { font: 600 12px var(--sans); color: var(--muted);
+      margin: 10px 0 4px; text-transform: uppercase; letter-spacing: .05em; }
+  /* the write surface (M12, LIA-154) */
+  #flash { position: fixed; left: 50%; transform: translateX(-50%); bottom: 14px;
+           background: var(--panel-solid); border: 1px solid var(--line-2); border-radius: 8px;
+           padding: 6px 14px; font-size: 12px; z-index: 30; max-width: 80vw; }
+  #flash[hidden] { display: none; }
+  #flash.bad { color: var(--red); border-color: var(--red); }
+  #flash.good { color: var(--emerald); border-color: var(--emerald); }
+  #overlay { position: fixed; inset: 0; background: rgba(3, 5, 10, .72);
+             z-index: 20; display: flex; align-items: flex-start;
+             justify-content: center; padding: 5vh 16px; overflow-y: auto; }
+  #overlay[hidden] { display: none; }
+  /* LIA-956: the command palette — the overlay carries the chrome (Esc
+     closes it, the focus trap applies); these are the filter field, the
+     scrollable row list, and the rows. The highlight rides the hairline
+     token; the key badge is the LIA-301 shortcut vocabulary. */
+  #overlay-body .pal-filter { width: 100%; box-sizing: border-box; margin: 0 0 8px;
+    background: var(--panel-solid); border: 1px solid var(--line-2); border-radius: 6px;
+    color: var(--ink); font: inherit; padding: 6px 8px; }
+  #overlay-body .pal-list { max-height: 50vh; overflow-y: auto; }
+  #overlay-body .pal-row { display: flex; justify-content: space-between; align-items: baseline;
+    gap: 12px; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px;
+    color: var(--ink); font: inherit; padding: 6px 8px; cursor: pointer; }
+  #overlay-body .pal-row.on { background: var(--line); }
+  #overlay-body .pal-key { color: var(--faint); font-size: 11px; }
+  /* The feed view (LIA-399): the event feed as a dedicated view of the
+     frame. The aside's events list left the panel. LIA-535: in-flow
+     inside the content area — the frame's chrome (the sidebar, the
+     context header) stays while the view swaps in. The list is the one
+     unbounded element: it takes the panel's height and scrolls (the
+     LIA-297 law, moved here). */
+  /* The seven secondary views (events, rollups, overview, log,
+     timeline, attention, admin) left-align their panel to the content
+     edge (LIA-928): the owner's report — a centered max-width panel
+     floated mid-column, unaligned to the sidebar or the board view's
+     left edge. The max-width stays (alignment, not full width); the
+     <=640px block already drops it, so mobile is untouched. Board,
+     flow and documents were never centered — untouched. */
+  #feed-page { display: flex; justify-content: flex-start; flex: 1; min-height: 0; }
+  #feed-page[hidden] { display: none; }
+  #feed-page .panel { width: 100%; max-width: 860px; height: 100%; padding: 14px 16px;
+                      display: flex; flex-direction: column; gap: 8px; position: relative; }
+  /* The feed's "n new" chip (LIA-647): newest-first shows new events at
+     the top for free; in oldest-first they land at the bottom, off-
+     screen. The chip pins to the panel (a sibling of #feed, so it does
+     not scroll with the content) and names how many arrived; a click
+     scrolls the feed to the bottom. */
+  #feed-page #feed-new { position: absolute; bottom: 16px; left: 16px; z-index: 2; }
+  #feed-page .feed-head { display: flex; align-items: center; justify-content: space-between;
+                          gap: 8px; }
+  #feed-page #feed { flex: 1; overflow-y: auto; min-height: 0;
+                     scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+  /* The rollups view (LIA-443): the digest + report rollups as a view
+     of the frame — the feed view's shape, two scrolling sections.
+     LIA-535: in-flow inside the content area. */
+  #rollups-page { display: flex; justify-content: flex-start; flex: 1; min-height: 0; }
+  #rollups-page[hidden] { display: none; }
+  #rollups-page .panel { width: 100%; max-width: 860px; height: 100%; padding: 14px 16px;
+                         display: flex; flex-direction: column; gap: 8px; }
+  #rollups-page .rollups-head { display: flex; align-items: center; justify-content: space-between;
+                                gap: 8px; flex-wrap: wrap; }
+  #rollups-page #rollups-window { display: flex; gap: 4px; }
+  #rollups-page #rollups-body { flex: 1; overflow-y: auto; min-height: 0;
+                                 scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+  /* The board window (LIA-635): the timeframe buttons in the context
+     bar, visible only while the board view is open. The [hidden] rule
+     is explicit — a display rule beats the UA stylesheet's [hidden]. */
+  /* The board window as one segmented control (LIA-899): the done-scope
+     label and the four window buttons share a bordered container — the
+     group reads as ONE control, the segments divide on hairlines, and
+     the selected segment wears the page's .on tint plus weight (the
+     violet border the bare .btn.on carries is replaced by the segment
+     divider here — the tint + weight make the selection unambiguous).
+     Mobile inherits the segment buttons' 44px floor (LIA-951); the
+     container stretches with them. */
+  header #board-window { display: flex; align-items: stretch; gap: 0;
+    border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  header #board-window[hidden] { display: none; }
+  header #board-window .dim { display: flex; align-items: center; padding: 0 8px;
+    border-right: 1px solid var(--line); }
+  header #board-window .btn { border: none; border-radius: 0;
+    border-right: 1px solid var(--line); }
+  header #board-window .btn:last-child { border-right: none; }
+  header #board-window .btn.on { font-weight: 600; }
+  #rollups-page section { margin-bottom: 18px; }
+  /* The chart scrolls sideways when its natural width exceeds the
+     panel (the 30d throughput at 30 bars on a phone) — the scrollbar
+     is the affordance (LIA-870). */
+  #rollups-page .chart { margin: 4px 0 10px; overflow-x: auto; }
+  #rollups-page .chart svg .rlbl { fill: var(--muted); font: 10px var(--sans); }
+  #rollups-page .chart svg .raxis { fill: var(--muted); font: 8px var(--sans); }
+  #rollups-page .chart svg .rval { fill: var(--ink); font: 10px var(--sans); }
+  /* The quiet zero (LIA-870): a zero value is data (the row stays),
+     but it recedes — no empty stub shouting at the reader. */
+  #rollups-page .chart svg .rzero { opacity: .45; }
+  #rollups-page .chart svg .rbar { fill: var(--violet); opacity: .75; }
+  /* Status-hued distribution bars (LIA-894): the by-status chart wears
+     the same hue vocabulary as the column dots (the .cdot.st-* law)
+     — one hue per status, declared here. An unknown status keeps the
+     default violet: no rule, no harm. */
+  #rollups-page .chart svg .rbar.st-backlog { fill: var(--faint); }
+  #rollups-page .chart svg .rbar.st-cancelled { fill: var(--faint); }
+  #rollups-page .chart svg .rbar.st-ready { fill: var(--cyan); }
+  #rollups-page .chart svg .rbar.st-in_progress { fill: var(--amber); }
+  #rollups-page .chart svg .rbar.st-review { fill: var(--violet); }
+  #rollups-page .chart svg .rbar.st-done { fill: var(--emerald); }
+  #rollups-page .chart svg .rbar.st-blocked { fill: var(--red); }
+  /* The chart grid (LIA-894): each chart's scope label rides its chart
+     in a cell; above 1200px the cells pair two-up (the 860px column
+     used to leave half a desktop viewport empty — the panel widens
+     with the grid). Below 1200px, and on phones, the single column is
+     the law — the base rule and the 640px block are untouched. The
+     throughput chart spans the full row (.chart-wide): a 30-day series
+     outgrows a half column and would hide a horizontal scroller. */
+  #rollups-page .chart-grid { display: grid; grid-template-columns: 1fr; gap: 0 18px; }
+  @media (min-width: 1200px) {
+    #rollups-page .panel { max-width: 1200px; }
+    #rollups-page .chart-grid { grid-template-columns: 1fr 1fr; }
+    #rollups-page .chart-grid .chart-wide { grid-column: 1 / -1; }
+  }
+  /* The overview view (LIA-453): the cross-board view, the same
+     in-frame pattern as the feed and rollups views (LIA-535). */
+  #overview-page { display: flex; justify-content: flex-start; flex: 1; min-height: 0; }
+  #overview-page[hidden] { display: none; }
+  #overview-page .panel { width: 100%; max-width: 860px; height: 100%; padding: 14px 16px;
+                          display: flex; flex-direction: column; gap: 8px; }
+  #overview-page .ov-head { display: flex; align-items: baseline; justify-content: space-between;
+                            gap: 8px; }
+  #overview-page #overview-body { flex: 1; overflow-y: auto; min-height: 0;
+                                  scrollbar-width: thin;
+                                  scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+  #overview-page .ov-row { display: flex; align-items: center; gap: 8px; margin: 2px 0; }
+  #overview-page .ov-board { background: none; border: 1px solid var(--line); color: var(--ink);
+                             border-radius: 6px; padding: 1px 8px; cursor: pointer;
+                             font: 600 12px var(--sans); }
+  #overview-page .ov-board:hover { background: var(--panel-solid); }
+  #overview-page .ov-att { color: var(--amber); font-size: 11px; }
+  /* Flex rows (LIA-924, the feed's LIA-537 pattern): one row, one flex
+     container — the title track packs to its text and the trailing
+     spacer absorbs the panel's slack, so status and assignee sit beside
+     the title text instead of across an empty gutter. A table cannot do
+     this: its columns are shared across rows, so every short-title row
+     carries the gutter however the columns are sized. The fixed tracks
+     are the columns' floor (LIA-565: the key never wraps mid-key;
+     LIA-895: board fits "example-board", assignee fits
+     "board-poller" — the border-box widths include the cells' padding,
+     exactly as the fixed-layout columns did). Cells never clip
+     silently: every cell ellipsizes, the full text rides its tooltip
+     (set by the renderer) — the title track is bounded (it shrinks
+     before it overflows), so the ellipsis+tooltip law (LIA-565) holds. */
+  #overview-page .ov-thead,
+  #overview-page .ov-trow { display: flex; align-items: center; font-size: 12px;
+                            border-bottom: 1px solid var(--line); }
+  #overview-page .ov-thead > div, #overview-page .ov-trow > div { padding: 2px 8px;
+                            white-space: nowrap; overflow: hidden;
+                            text-overflow: ellipsis; }
+  #overview-page .ov-thead { color: var(--muted); font-weight: 600; }
+  #overview-page .ov-c-board { flex: 0 0 124px; }
+  #overview-page .ov-c-key { flex: 0 0 70px; }
+  #overview-page .ov-c-status { flex: 0 0 100px; }
+  #overview-page .ov-c-assignee { flex: 0 0 105px; }
+  #overview-page .ov-c-title { flex: 0 1 auto; min-width: 0; }
+  #overview-page .ov-spacer { flex: 1 1 0; min-width: 0; }
+  #overview-page .ov-click { cursor: pointer; }
+  #overview-page .ov-click:hover { background: var(--panel-solid); }
+  /* The reading-order toggle (LIA-690): newest (default) / by board. The
+     active mode carries the brighter line + ink; the rest stay muted. */
+  #overview-page .ov-sort { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+  #overview-page .ov-sortbtn { background: none; border: 1px solid var(--line); color: var(--muted);
+                               border-radius: 6px; padding: 1px 8px; cursor: pointer;
+                               font: 600 11px var(--sans); }
+  #overview-page .ov-sortbtn:hover { background: var(--panel-solid); color: var(--ink); }
+  #overview-page .ov-sortbtn.on { border-color: var(--line-2); color: var(--ink); }
+  /* The attention view (LIA-563): the per-actor pending-decision window
+     (M13, LIA-311) as a dedicated view — the same in-frame pattern as
+     the other secondary views. */
+  #attention-page { display: flex; justify-content: flex-start; flex: 1; min-height: 0; }
+  #attention-page[hidden] { display: none; }
+  #attention-page .panel { width: 100%; max-width: 860px; height: 100%; padding: 14px 16px;
+                           display: flex; flex-direction: column; gap: 8px; }
+  #attention-page .att-head { display: flex; align-items: baseline; justify-content: space-between;
+                              gap: 8px; }
+  #attention-page #attention-body { flex: 1; overflow-y: auto; min-height: 0;
+                                    scrollbar-width: thin;
+                                    scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+  #attention-page .att-row { display: flex; align-items: center; justify-content: space-between;
+                             gap: 8px; padding: 6px 8px; margin: 2px 0;
+                             border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+  #attention-page .att-row:hover { background: var(--panel-solid); }
+  #attention-page .att-main { min-width: 0; }
+  #attention-page .att-title { font: 600 12px var(--sans); white-space: nowrap; overflow: hidden;
+                               text-overflow: ellipsis; }
+  #attention-page .att-sub { display: flex; align-items: center; gap: 8px; margin-top: 2px;
+                             font-size: 11px; }
+  #attention-page .att-reasons { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+  #attention-page .att-reason { background: rgba(255, 176, 32, .14); border: 1px solid var(--amber);
+                                color: var(--amber); border-radius: 8px; padding: 1px 6px;
+                                font: 600 10px var(--sans); white-space: nowrap; }
+  /* The log view (LIA-448): the activity-log browser, the same in-frame
+     pattern as the feed, rollups, and overview views (LIA-535). */
+  #log-page { display: flex; justify-content: flex-start; flex: 1; min-height: 0; }
+  #log-page[hidden] { display: none; }
+  #log-page .panel { width: 100%; max-width: 860px; height: 100%; padding: 14px 16px;
+                     display: flex; flex-direction: column; gap: 8px; }
+  #log-page .log-head { display: flex; align-items: center; justify-content: space-between;
+                         gap: 8px; }
+  #log-page .log-caption { color: var(--muted); font-size: 11px; }
+  #log-page .log-filters { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  #log-page .log-filters input { background: var(--panel-solid); border: 1px solid var(--line);
+                                 border-radius: 6px; padding: 3px 8px; color: var(--ink);
+                                 font: 12px var(--sans); width: 110px; }
+  #log-page .log-filters input:focus-visible { outline: 2px solid var(--violet); outline-offset: 1px; }
+  /* The page-size label (LIA-567): the input's purpose is visible, not
+     only in its tooltip. */
+  #log-page .log-filters label { color: var(--muted); font-size: 11px; }
+  #log-page #log-filter-since, #log-page #log-filter-limit { width: 84px; }
+  #log-page #log-rows { flex: 1; overflow-y: auto; min-height: 0;
+                        scrollbar-width: thin;
+                        scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+  /* Fixed layout (LIA-567): the column widths are assigned, not
+     content-driven — the auto layout let the nowrap ISO timestamp
+     stretch its column to 230px and a long agent name to 330px, and
+     squeezed the detail column into wraps. The assigned widths keep
+     every column — header and data — one line and aligned; below the
+     table's min-width the body's own scroller engages (the overview's
+     LIA-565 pattern). */
+  #log-page .log-table { width: 100%; min-width: 640px; border-collapse: collapse;
+                          font-size: 12px; table-layout: fixed; }
+  #log-page .log-table th { text-align: left; color: var(--muted); font-weight: 600;
+                             padding: 2px 8px; border-bottom: 1px solid var(--line);
+                             white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #log-page .log-table th:nth-child(1) { width: 44px; }
+  #log-page .log-table th:nth-child(2) { width: 90px; }
+  #log-page .log-table th:nth-child(3) { width: 140px; }
+  #log-page .log-table th:nth-child(4) { width: 70px; }
+  #log-page .log-table th:nth-child(5) { width: 90px; }
+  #log-page .log-table td { padding: 2px 8px; border-bottom: 1px solid var(--line);
+                            white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #log-page .log-table td.log-extra { color: var(--muted); }
+  #log-page .log-table td.log-time { color: var(--muted); }
+  /* Rows that reference a task are clickable into it (LIA-567). */
+  #log-page .log-table tr.clickable { cursor: pointer; }
+  #log-page .log-table tr.clickable:hover { background: rgba(255, 255, 255, .04); }
+  /* The log's kind cell (LIA-537): the shared semantic hues — the same
+     classes as the feed's kind column and the ticker. */
+  #log-page .log-table td.log-kind { font-weight: 600; color: var(--muted); }
+  #log-page .log-table td.log-kind.claim { color: var(--violet); }
+  #log-page .log-table td.log-kind.done { color: var(--emerald); }
+  #log-page .log-table td.log-kind.refuse { color: var(--red); }
+  #log-page .log-table td.log-kind.block { color: var(--amber); }
+  #log-page .log-table td.log-kind.review { color: var(--cyan); }
+  #log-page .log-table td.log-kind.prfact { color: var(--key); }
+  #log-page .log-foot { display: flex; justify-content: space-between; align-items: center; }
+  /* The timeline view (LIA-447): the due/age timeline, the same in-frame
+     pattern as the feed, rollups, overview, and log views (LIA-535).
+     Each row is a fixed label column + a time track; the axis and the
+     rows share the grid template, so the tracks align. The dots mark
+     the row's created/updated/due instants; the now-line rides the axis. */
+  #timeline-page { display: flex; justify-content: flex-start; flex: 1; min-height: 0; }
+  #timeline-page[hidden] { display: none; }
+  #timeline-page .panel { width: 100%; max-width: 1000px; height: 100%; padding: 14px 16px;
+                          display: flex; flex-direction: column; gap: 8px; }
+  #timeline-page .tl-head { display: flex; align-items: baseline; justify-content: space-between;
+                            gap: 8px; }
+  #timeline-page #timeline-window { display: flex; gap: 4px; }
+  #timeline-page #timeline-body { flex: 1; overflow-y: auto; min-height: 0;
+                                  scrollbar-width: thin;
+                                  scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+  #timeline-page .tl-axis, #timeline-page .tl-row { display: grid;
+                                                     grid-template-columns: 220px 1fr;
+                                                     align-items: center; }
+  #timeline-page .tl-axis-label { height: 14px; }
+  #timeline-page .tl-track { position: relative; height: 14px;
+                             border-left: 1px solid var(--line); }
+  #timeline-page .tl-tick { position: absolute; top: 0; transform: translateX(-50%);
+                            font: 400 9px var(--sans); color: var(--muted); white-space: nowrap; }
+  /* End ticks edge-anchor outward so a label at 0% or 100% never
+     clips past the panel (LIA-571). */
+  #timeline-page .tl-tick.a-start { transform: translateX(0); }
+  #timeline-page .tl-tick.a-end { transform: translateX(-100%); }
+  #timeline-page .tl-legend { display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
+                              font-size: 10px; color: var(--muted); margin: 4px 0; }
+  #timeline-page .tl-li { display: inline-flex; align-items: center; gap: 5px; }
+  #timeline-page .tl-sw { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+  #timeline-page .tl-sw.c { background: var(--violet); }
+  #timeline-page .tl-sw.u { background: var(--faint); }
+  #timeline-page .tl-sw.d { background: var(--amber); }
+  #timeline-page .tl-sw.od { background: var(--red); }
+  #timeline-page .tl-now { position: absolute; top: -3px; bottom: -3px; width: 1px;
+                           background: var(--violet); opacity: .7; }
+  #timeline-page .tl-lanehead { font: 600 12px var(--sans); text-transform: uppercase;
+                                letter-spacing: .05em; color: var(--muted); margin: 10px 0 4px; }
+  #timeline-page .tl-row { padding: 3px 0; cursor: pointer;
+                           border-bottom: 1px solid rgba(255, 255, 255, .04); }
+  #timeline-page .tl-row:hover { background: var(--panel-solid); }
+  #timeline-page .tl-rowlabel { display: flex; flex-direction: column; gap: 1px;
+                                min-width: 0; padding-right: 8px; }
+  #timeline-page .tl-l1 { display: flex; align-items: baseline; gap: 6px;
+                          min-width: 0; }
+  #timeline-page .tl-k { white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+                         font: 500 11px var(--sans); color: var(--ink); flex: 1;
+                         min-width: 0; }
+  #timeline-page .tl-rowlabel .due { flex-shrink: 0; }
+  /* LIA-898: the three dot kinds stack on separate baselines — a created
+     and an updated dot at the same instant used to render as one dot.
+     The track grew with them; the row height is the label's, so the
+     rhythm is unchanged. */
+  #timeline-page .tl-row .tl-track { height: 18px; }
+  #timeline-page .tl-dot { position: absolute; top: 50%; width: 7px; height: 7px;
+                           border-radius: 50%; transform: translate(-50%, -50%); }
+  #timeline-page .tl-dot.c { background: var(--violet); top: 28%; }
+  #timeline-page .tl-dot.u { background: var(--faint); }
+  #timeline-page .tl-dot.d { background: var(--amber); top: 72%; }
+  #timeline-page .tl-dot.d.overdue { background: var(--red); }
+  #timeline-page .tl-rowlabel .att { color: var(--red); font-size: 11px; font-weight: 600; }
+  /* The admin view (LIA-543): the admin surface (M13, LIA-373) as a
+     dedicated view of the frame — the aside section left the panel.
+     In-flow inside the content area (LIA-535); the section is the one
+     unbounded element: it takes the panel's height and scrolls. */
+  #admin-page { display: flex; justify-content: flex-start; flex: 1; min-height: 0; }
+  #admin-page[hidden] { display: none; }
+  #admin-page .panel { width: 100%; max-width: 860px; height: 100%; padding: 14px 16px;
+                       display: flex; flex-direction: column; gap: 8px; }
+  #admin-page #admin { flex: 1; overflow-y: auto; min-height: 0;
+                       scrollbar-width: thin;
+                       scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+  #overlay .panel { background: linear-gradient(180deg, rgba(15, 20, 34, .97), rgba(9, 13, 23, .97));
+                    border: 1px solid var(--line-2); border-radius: 16px;
+                    box-shadow: 0 30px 80px rgba(0, 0, 0, .55), 0 0 0 1px rgba(139, 123, 255, .08),
+                                inset 0 1px 0 rgba(255, 255, 255, .06);
+                    width: 100%; max-width: 720px; padding: 14px 16px;
+                    display: flex; flex-direction: column; gap: 8px;
+                    /* The panel is the scroller (LIA-865): a long row
+                       scrolls inside the modal, the sticky head stays. */
+                    max-height: 90vh; overflow-y: auto;
+                    scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+  #overlay-title { font: 600 13px var(--sans); color: var(--ink); margin: 0 0 4px; }
+  #overlay-title::before { content: ""; }
+  /* The overlay header (LIA-865): the title and the corner close stay
+     put while the panel body scrolls. The negative margins pull the
+     head flush to the panel's edges; its padding restores the visual
+     rhythm, and its ground matches the panel's gradient top so content
+     passes under it. */
+  .ov-head { position: sticky; top: 0; z-index: 2;
+             display: flex; align-items: flex-start; gap: 10px;
+             background: rgba(15, 20, 34, .98);
+             margin: -14px -16px 0; padding: 12px 16px 8px;
+             border-bottom: 1px solid var(--line); }
+  .ov-head #overlay-title { margin: 0; flex: 1; }
+  .ov-x { flex: 0 0 auto; padding: 1px 9px; font: 600 15px/1.2 var(--sans); }
+  #overlay-body { display: flex; flex-direction: column; gap: 6px; }
+  /* The document detail body (LIA-855 UI refresh): the stored text as a
+     contained, wrapping block. A bare <pre> is white-space:pre — it does
+     not wrap, so long lines run past the 720px panel, and a long body
+     grows the modal without bound. pre-wrap + overflow-wrap keep the text
+     inside the panel; max-height + internal scroll keep long documents
+     scannable instead of towering past the viewport. */
+  .doc-body { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+              max-height: 45vh; overflow-y: auto; scrollbar-width: thin;
+              font: 13px/1.55 var(--sans); color: var(--ink);
+              background: rgba(9, 13, 23, .5); border: 1px solid var(--line);
+              border-radius: 8px; padding: 10px 12px; margin: 2px 0; }
+  /* The documents create form (LIA-855 UI refresh): a contained, full-width
+     stack so the title/body fields read as one labelled form, not loose
+     boxes scattered across the panel. */
+  .doc-create { display: flex; flex-direction: column; gap: 8px; }
+  .doc-create input, .doc-create textarea { width: 100%; box-sizing: border-box; }
+  .doc-create .btn { align-self: flex-start; }
+  .sub { font: 600 11px var(--sans); text-transform: uppercase; letter-spacing: .08em;
+         color: var(--muted); margin: 8px 0 2px; }
+  /* The detail overlay's status badge (LIA-698): the state leads the
+     panel — the card's st-* role tint as a dot + a label. */
+  #overlay .statusline { display: flex; align-items: center; gap: 7px; }
+  #overlay .statusline .cdot { width: 9px; height: 9px; }
+  #overlay .statuslabel { font: 600 12px var(--sans); color: var(--ink); }
+  /* The detail overlay's meta row (LIA-698): the dense "·" line,
+     restructured into a wrapping row of label/value segments so each
+     fact is scannable. The priority value takes the card's urgency ramp;
+     the risk value its high/medium/low accent; an overdue due reads hot. */
+  #overlay .metarow { display: flex; flex-wrap: wrap; gap: 3px 12px; font-size: 11px; }
+  #overlay .metafact { display: inline-flex; gap: 5px; align-items: baseline; }
+  #overlay .metalabel { color: var(--faint); }
+  #overlay .metavalue { color: var(--muted); }
+  #overlay .metavalue.p1 { color: var(--red); font-weight: 600; }
+  #overlay .metavalue.p2 { color: var(--amber); font-weight: 600; }
+  #overlay .metavalue.p3 { color: var(--cyan); font-weight: 600; }
+  #overlay .metavalue.p4, #overlay .metavalue.p5 { color: var(--muted); }
+  #overlay .metavalue.risk-high { color: var(--red); font-weight: 600; }
+  #overlay .metavalue.risk-medium { color: var(--amber); }
+  #overlay .metavalue.risk-low { color: var(--muted); }
+  #overlay .metavalue.overdue { color: var(--red); font-weight: 600; }
+  .desc { white-space: pre-wrap; margin: 0; padding: 8px; background: rgba(0, 0, 0, .35);
+          border: 1px solid var(--line); border-radius: 8px; font: inherit; color: var(--muted); }
+  .arts { display: flex; flex-direction: column; gap: 6px; max-height: 320px;
+           overflow-y: auto; }
+  .arthead { font: 600 11px var(--sans); text-transform: uppercase; letter-spacing: .06em;
+              color: var(--muted); margin: 2px 0; }
+  .artmd, .artdiff { margin: 0 0 6px; padding: 8px; background: rgba(0, 0, 0, .35);
+           border: 1px solid var(--line); border-radius: 8px; font: inherit; color: var(--muted); }
+  .artdiff { white-space: pre-wrap; font-family: var(--mono, monospace); }
+  .artmd h1, .artmd h2, .artmd h3, .artmd h4, .artmd h5, .artmd h6 { margin: 6px 0 2px; color: var(--ink); }
+  .artmd p { margin: 4px 0; }
+  .artmd pre { white-space: pre-wrap; background: rgba(0, 0, 0, .4); padding: 6px;
+                border-radius: 6px; overflow-x: auto; }
+  .artmd blockquote { margin: 4px 0; padding: 2px 8px; border-left: 2px solid var(--line); }
+  .artmd a { color: var(--accent, #6ab); }
+  /* The comment thread (LIA-880): no nested scroller — the overlay
+     panel is the scroller (LIA-865) and the thread flows with it. Each
+     comment is a card: author chip, @mention badge, right-aligned
+     relative time, roomy body line-height. */
+  .clist { display: flex; flex-direction: column; gap: 8px; }
+  .cmt { background: var(--panel-solid); border: 1px solid var(--line);
+         border-radius: 8px; padding: 8px 10px; }
+  .cmthead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .cmthead .agent { margin-right: 0; }
+  .cmthead .when { margin-left: auto; color: var(--faint); font-size: 11px;
+                   white-space: nowrap; }
+  .cmtat { color: var(--violet); font-weight: 600; font-size: 11px;
+           white-space: nowrap; }
+  .cmtbody { white-space: pre-wrap; margin: 6px 0 0; font: inherit;
+             line-height: 1.55; color: var(--ink); }
+  .composer { display: flex; gap: 6px; }
+  /* The new task form (LIA-396): the full-field create form stacks its
+     fields vertically — .composer's row shape (the detail comment
+     composer's) ran the ten fields past the 720px overlay panel, so the
+     form extended outside the modal. "newtask" is the single class the
+     create form adds; the detail comment composer keeps the row shape,
+     and the column reuses .composer's field styling (the selectors below
+     cover both). */
+  .composer.newtask { flex-direction: column; }
+  .composer input[type=text], .composer textarea, .composer select,
+  .moverow input, .moverow select { background: var(--panel-solid); color: var(--ink);
+          border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; font: inherit; }
+  .composer input[type=text] { flex: 1; }
+  .composer textarea { flex: 1; min-width: 0; }
+  .moverow { display: flex; gap: 6px; align-items: center; }
+  .moverow input { flex: 1; }
+  /* the edit section (M13, LIA-375): the moverow rows stack, the textarea
+     gets the same treatment the composer's does. LIA-865: the rows read
+     as one bordered block, the save right-aligned — one placement rule
+     for the section's buttons. */
+  .edits { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 12px;
+           border: 1px solid var(--line); border-radius: 8px;
+           background: rgba(9, 13, 23, .35); padding: 10px 12px; }
+  .edits label.dim { flex: 0 0 76px; }
+  .edits textarea { flex: 1; background: var(--panel-solid); color: var(--ink);
+    border: 1px solid var(--line); border-radius: 6px;
+    font: 500 12px var(--mono); padding: 5px 7px; }
+  .edits .btn { align-self: flex-end; }
+  /* The edit group's head (LIA-896): the section head and the one
+     expand/collapse control share a row. */
+  .edhead { display: flex; align-items: center; gap: 8px; }
+  .edhead .sub { margin: 8px 0 2px; }
+  /* The auto-growing description textarea (LIA-896): the element grows
+     to its content (the renderer sets the height), so it never nests a
+     scrollbar of its own inside the scrolling overlay panel. */
+  .edits textarea.autogrow { overflow-y: hidden; }
+  /* The lock state (LIA-865): a visible badge, not faint prose — the
+     full reason rides the tooltip (set by the renderer). */
+  .lockbadge { align-self: flex-start; font: 600 10px var(--sans); color: var(--amber);
+               border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+               background: color-mix(in srgb, var(--amber) 12%, transparent);
+               border-radius: 999px; padding: 1px 8px; }
+  /* The description as a document (LIA-865): the md subset's output —
+     readable type, contained blocks, the raw pre wall gone. */
+  .desc-md { font: 13px/1.55 var(--sans); color: var(--ink); overflow-wrap: anywhere; }
+  .desc-md p { margin: 0 0 8px; }
+  .desc-md h3, .desc-md h4, .desc-md h5, .desc-md h6 { font: 600 13px var(--sans);
+               color: var(--ink); margin: 10px 0 4px; }
+  .desc-md ul, .desc-md ol { margin: 0 0 8px; padding-left: 20px; }
+  .desc-md li { margin: 2px 0; }
+  .desc-md code { font: 12px var(--mono); background: rgba(9, 13, 23, .7);
+                  border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+  .desc-md pre { background: rgba(9, 13, 23, .7); border: 1px solid var(--line);
+                 border-radius: 8px; padding: 10px 12px; overflow-x: auto; }
+  .desc-md pre code { background: none; border: 0; padding: 0; }
+  .desc-md a { color: var(--cyan); }
+  .alist { max-height: 180px; overflow-y: auto; }
+  .lblrow { margin: 2px 0; }
+  /* LIA-910: the Flow view — the workflow state machine drawn live.
+     Styling rides classes (LIA-536); the two SVG layouts trade places
+     at the 640px line (the mobile degradation, the 888 wrap law). */
+  #flow-page .flow-chart { overflow-x: auto; margin: 4px 0 14px; }
+  #flow-page .flow-chart svg { display: block; }
+  #flow-page .flow-chart-narrow { display: none; }
+  .flow-node { cursor: pointer; }
+  .flow-node:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
+  .flow-node-box { fill: rgba(255, 255, 255, .04); stroke: var(--line); }
+  .flow-node:hover .flow-node-box,
+  .flow-node:focus-visible .flow-node-box { stroke: var(--violet); }
+  .flow-node text { font: 600 11px var(--sans); fill: var(--ink); }
+  .flow-node-count { fill: var(--muted); font-weight: 500; }
+  .flow-node-role { fill: var(--muted); font-weight: 500; font-size: 10px; }
+  .flow-node-badges { fill: var(--amber); font-weight: 500; font-size: 10px; }
+  .flow-node-more { fill: var(--muted); font-size: 9px; }
+  .flow-holder { fill: var(--violet); }
+  .flow-edge { fill: none; stroke: var(--line-2); stroke-width: 1.2; opacity: .5; }
+  .flow-edge-claim { stroke: var(--violet); opacity: .75; stroke-dasharray: 4 3; }
+  .flow-rules { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; }
+  .flow-rule { font: 12px var(--mono); color: var(--muted); padding: 2px 0; }
+  /* the admin section (M13, LIA-373): the workflow editor's textarea and
+     the mint forms' inputs take the same treatment the composer's does */
+  #admin { display: flex; flex-direction: column; gap: 5px; margin: 4px 0 12px; }
+  #admin textarea, #admin input, #admin select {
+    background: var(--panel-solid); color: var(--ink);
+    border: 1px solid var(--line); border-radius: 6px;
+    font: 500 12px var(--mono); padding: 5px 7px; }
+  #admin textarea { width: 100%; box-sizing: border-box; }
+  #admin .row { flex-wrap: wrap; }
+  #admin .row input, #admin .row select { flex: 1; min-width: 80px; }
+  /* a minted token, printed exactly once: never persisted, monospace,
+     wrapped — copy it before anything re-renders */
+  .admin-once { margin: 6px 0; padding: 6px 8px; border: 1px dashed var(--line);
+    border-radius: 6px; display: flex; flex-direction: column; gap: 3px; }
+  .admin-once div { font: 500 12px var(--mono); word-break: break-all; }
+  /* The admin surface (LIA-926): section cards, key-value facts, status
+     chips, and a separated danger zone. Presentation only — every
+     engine call, value, flash, and verbatim refusal is unchanged;
+     the LIA-858 render guard and the pinned class vocabulary ride on
+     top of the existing #admin rules. */
+  #admin input[type=checkbox] { background: none; border: none; border-radius: 0;
+    padding: 0; width: auto; accent-color: var(--violet); }
+  #admin .admin-jump { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
+  #admin .admin-jump .chip { margin: 0; cursor: pointer; }
+  #admin .admin-jump .chip:hover { border-color: var(--line-2); color: var(--ink); }
+  #admin .admin-card { border: 1px solid var(--line); border-radius: 10px;
+    background: var(--panel); padding: 10px 12px; margin: 5px 0;
+    display: flex; flex-direction: column; gap: 6px; }
+  #admin .admin-card.danger { border-color: rgba(255, 93, 122, .4);
+    background: linear-gradient(180deg, rgba(255, 93, 122, .06), rgba(9, 13, 23, .35)); }
+  #admin .admin-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 2px; }
+  #admin .admin-title { font: 600 11px var(--sans); text-transform: uppercase;
+    letter-spacing: .08em; color: var(--ink); }
+  #admin .admin-card.danger .admin-title { color: var(--red); }
+  #admin .admin-cap { font: 12px var(--sans); color: var(--muted); }
+  #admin .kv { display: grid; grid-template-columns: 168px 1fr; gap: 3px 10px;
+    font: 500 12px var(--mono); align-items: baseline; }
+  #admin .kv .k { color: var(--muted); font-family: var(--sans); }
+  #admin .kv .v { color: var(--ink); word-break: break-word; }
+  #admin .kv .v input { width: 120px; }
+  #admin .chip.stat { margin: 0; font-weight: 600; }
+  #admin .chip.stat.on { color: var(--emerald); border-color: rgba(47, 230, 167, .35);
+    background: rgba(47, 230, 167, .07); }
+  #admin .chip.stat.off { color: var(--faint); }
+  #admin .chip.stat.warn { color: var(--amber); border-color: rgba(255, 196, 107, .35);
+    background: rgba(255, 196, 107, .07); }
+  #admin .chip.stat.bad { color: var(--red); border-color: rgba(255, 93, 122, .4);
+    background: rgba(255, 93, 122, .07); }
+  /* the roster/token/account tables: a header row + aligned rows with
+     right-aligned actions (LIA-926) */
+  #admin .arow { display: grid; gap: 8px; align-items: center; padding: 3px 0; }
+  #admin .agrid4 { grid-template-columns: minmax(120px, 1.1fr) minmax(130px, 1fr) minmax(150px, 1.4fr) auto; }
+  #admin .agrid5 { grid-template-columns: minmax(100px, 1fr) 92px 110px 92px auto; }
+  #admin .arow-head { border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  #admin .arow-head .ah { font: 600 10.5px var(--sans); text-transform: uppercase;
+    letter-spacing: .06em; color: var(--faint); }
+  #admin .acts { display: flex; gap: 6px; justify-content: flex-end; }
+  #admin .confwrap { grid-column: 1 / -1; display: flex; flex-wrap: wrap;
+    gap: 6px; align-items: center; }
+  #admin .btn.danger { color: var(--red); border-color: rgba(255, 93, 122, .4); }
+  #admin .btn.danger:hover { background: rgba(255, 93, 122, .1); border-color: var(--red); }
+  /* The pre-save diff preview (LIA-942): the whole-replace workflow
+     PUT's impact, grouped by section, above the save controls. Old
+     value red, new value emerald, the sign carries add/remove for
+     every reader. Visibility, not a gate — the save path never reads
+     the diff; the engine is the referee. */
+  #admin .wf-diff { display: flex; flex-direction: column; gap: 3px;
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+    background: rgba(9, 13, 23, .35); }
+  #admin .wf-diff .wf-d-head { font: 600 11px var(--sans); color: var(--ink);
+    margin-bottom: 2px; }
+  #admin .wf-diff .wf-d-sec { font: 600 10.5px var(--sans); text-transform: uppercase;
+    letter-spacing: .06em; color: var(--faint); margin-top: 5px; }
+  #admin .wf-diff .wf-d-row { display: flex; flex-wrap: wrap; gap: 2px 6px;
+    align-items: baseline; font: 500 12px var(--mono); color: var(--ink);
+    word-break: break-word; }
+  #admin .wf-diff .wf-d-field { color: var(--muted); font-family: var(--sans); }
+  #admin .wf-diff .wf-d-key { color: var(--ink); font-weight: 600; }
+  #admin .wf-diff .wf-d-old { color: var(--red); }
+  #admin .wf-diff .wf-d-new { color: var(--emerald); }
+  #admin .wf-diff .wf-d-arrow { color: var(--faint); }
+  #admin .wf-diff .wf-d-dim { color: var(--muted); }
+  #admin .wf-diff .wf-d-sign { font-weight: 700; }
+  #admin .wf-diff .wf-d-sign.wf-d-add { color: var(--emerald); }
+  #admin .wf-diff .wf-d-sign.wf-d-del { color: var(--red); }
+  @media (max-width: 640px) {
+    #admin .kv { grid-template-columns: 1fr; gap: 1px; }
+    #admin .kv .k { margin-top: 4px; }
+    #admin .agrid4, #admin .agrid5 { grid-template-columns: 1fr; gap: 3px; }
+    #admin .arow-head { display: none; }
+    #admin .acts { justify-content: flex-start; }
+  }
+  /* The mock's newest-line entrance (used by the LIA-301 ticker); kept
+     motionless under prefers-reduced-motion, as is the LIVE pulse. */
+  .tick-in { animation: tick-in .35s ease; }
+  @keyframes tick-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; } }
+  /* Mobile (LIA-300): the columns read as a horizontal strip of 75vw
+     cards, and the feed panel becomes a full-width sheet over them —
+     the document never scrolls wider than the viewport. */
+  @media (max-width: 640px) {
+    .col { flex: 0 0 75vw; max-width: none; scroll-snap-align: start; }
+    /* The column strip snaps to rest positions (LIA-887): at 390px the
+       75vw columns in a 2128px strip used to stop mid-column with no
+       snap points — a swipe left the next column sliced. Mandatory snap
+       on the strip, start alignment on the columns, and the strip's own
+       10px padding kept as scroll-padding so a resting column keeps its
+       left inset. */
+    main#cols { scroll-snap-type: x mandatory; scroll-padding-left: 10px; }
+    /* The column tab bar (LIA-889): the phone's column navigation —
+       one column at a time. Each tab carries the column header's own
+       vocabulary (the status dot, the label, the count pill); the row
+       scrolls when the tabs outgrow the width (the nav chip row's
+       affordance). The active column takes the full width; the rest
+       leave the strip. Every rule sits in this media block — the
+       desktop strip is the law it leaves untouched. */
+    #col-tabs { display: flex; gap: 4px; overflow-x: auto;
+               padding: 6px 10px; border-bottom: 1px solid var(--line);
+               scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+    #col-tabs:empty { display: none; }
+    .col-tab { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px;
+              background: none; border: 1px solid var(--line); border-radius: 6px;
+              padding: 0 8px; min-height: 44px; color: var(--muted);
+              font: 500 12px var(--sans); white-space: nowrap; cursor: pointer; }
+    main#cols .col:not(.on) { display: none; }
+    main#cols .col.on { flex: 0 0 100%; max-width: none; }
+    /* The new-task form on a phone (LIA-897): the moverow's label
+       beside its input crowds a 390px panel — every field's label sits
+       ABOVE its input. The actions row (.btnrow) keeps its
+       side-by-side shape: the buttons are the exception. */
+    .composer.newtask .moverow:not(.btnrow) { flex-direction: column;
+                                               align-items: stretch; }
+    .composer.newtask .moverow:not(.btnrow) label.dim { flex: none; }
+    /* LIA-910: the Flow view degrades to the stacked layout — the
+       narrow SVG takes the row's place (the 888 wrap law's spirit). */
+    #flow-page .flow-chart-wide { display: none; }
+    #flow-page .flow-chart-narrow { display: block; }
+    /* The ticker keeps the newest two lines, each on a wider budget —
+       four lines at 24vw leave no room for the kind word. */
+    #ticker .tk { max-width: 48%; }
+    #ticker .tk:nth-child(n+3) { display: none; }
+    /* The feed on a phone (LIA-873): the desktop grid's fixed 150px
+       kind column crowds the task column — the feed's primary action
+       — to a sliver at 390px. Seq (a diagnostic id) and actor
+       (secondary — the overlay carries the full history) give up
+       their width, kind shrinks to a chip's worth, the gap tightens,
+       and the task link takes the rest (~156px). The header labels
+       hide with their columns. Desktop is untouched — this overrides
+       the base rule inside the media block, it never edits it. */
+    #feed .ev, #feed .ev-head { grid-template-columns: 0px 56px 116px minmax(0, 1fr) 0px; gap: 0 6px; }
+    #feed .ev .s, #feed .ev .d { overflow: hidden; }
+    /* Mobile (LIA-535, reworked LIA-866): the sidebar is a compact top
+       strip in two rows — brand, board selector and the footer on the
+       first (the foot right-aligned, so the connection indicator and
+       the token switch are reachable without a horizontal scroll), the
+       nine view chips WRAPPED on their own full-width row(s) (LIA-888:
+       at 390px the chips' 559px of content overflowed one scrolling row
+       with no affordance — attention, the owner's decision window,
+       documents and admin sat off-screen; wrapping puts every view at
+       rest, no hidden scroll). The board
+       view stacks: the column strip on top, the panel (agents, roster,
+       stats, admin) below it. */
+    #layout { flex-direction: column; }
+    #nav { width: 100%; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;
+           padding: 6px 10px; border-right: none; border-bottom: 1px solid var(--line);
+           overflow: visible; }
+    #nav h1 { margin: 0; flex: none; order: 1; }
+    #nav select#board { order: 2; flex: 0 1 auto; min-width: 0; }
+    #nav-items { flex-direction: row; flex-wrap: wrap; gap: 4px; flex: 1 0 100%; order: 4; }
+    .nav-item { white-space: nowrap; padding: 0 3px 3px 8px; }
+    #nav-foot { order: 3; margin-top: 0; margin-left: auto; flex-direction: row;
+                align-items: center; gap: 8px; border-top: none; padding: 4px 8px; }
+    #board-view #board-main { flex-direction: column; }
+    /* The columns fill the height while the panel is away (LIA-866):
+       the panel starts hidden (LIA-592), so the closed default used to
+       leave the bottom ~55% of the viewport empty black. The split
+       comes back only while the panel is open; where :has is unknown
+       the columns simply stay full-height. */
+    #board-view main#cols { flex: 1 1 auto; }
+    /* The compact empty column is a desktop face (LIA-954): the phone
+       shows one column at a time — it keeps its full height. */
+    main#cols .col:has(> .col-cards > .empty:only-child) { align-self: stretch; }
+    #board-main:has(aside:not([hidden])) main#cols { flex: 0 0 45%; }
+    #board-view aside { width: 100%; flex: 1; border-left: none; border-top: 1px solid var(--line); }
+    /* The views are full-width sheets over the content on phones too. */
+    #feed-page .panel { max-width: none; }
+    #rollups-page .panel { max-width: none; }
+    #overview-page .panel { max-width: none; }
+    #log-page .panel { max-width: none; }
+    #timeline-page .panel { max-width: none; }
+    #timeline-page .tl-axis, #timeline-page .tl-row { grid-template-columns: 120px 1fr; }
+    /* The overlay is a full-screen sheet on a phone (LIA-865): no
+       inset, no rounded corners — the panel IS the viewport, the
+       sticky head stays at the top of it. */
+    #overlay { padding: 0; }
+    #overlay .panel { max-width: none; width: 100%; height: 100%; max-height: 100%;
+                      border-radius: 0; border-left: 0; border-right: 0; box-shadow: none; }
+    /* Phone tap targets (LIA-866, raised to the comfortable touch
+       floor by LIA-951): the header controls (search, active-only,
+       the agent select, the window segment buttons, + new, panel),
+       the view chips, the board selector, the token switch, and the
+       column tabs clear a 44px floor. The base 26px control height
+       is the desktop law (pinned) and stays. */
+    header .btn, header select, header #search, header label.ao,
+    .nav-item, #nav select, #nav-foot .btn { min-height: 44px; }
+  }
+  /* Mobile (≤480px): the fixed-width tables would scroll sideways with
+     half off-screen. Drop the least-critical columns — the log's kind +
+     detail, the overview's assignee — and their min-widths, so the
+     essential columns (seq/time/task/actor; board/key/title/status)
+     fit a phone without a horizontal scroller (LIA-646). The overview's
+     rows are flex since LIA-924: the assignee drop is a class hide (the
+     track simply leaves the row), and no min-width reset is needed — a
+     flex row shrinks its title track to fit any container. */
+  @media (max-width: 480px) {
+    #log-page .log-table { min-width: 0; }
+    #log-page .log-table th:nth-child(3), #log-page .log-table td:nth-child(3),
+    #log-page .log-table th:nth-child(6), #log-page .log-table td:nth-child(6) { display: none; }
+    #overview-page .ov-trow .ov-c-assignee { display: none; }
+    /* The sign-in row (LIA-948): wrap the form and let the token input
+       flex, so the show and sign in buttons stay on-screen on a narrow
+       phone instead of being pushed off the right edge. */
+    #token-wrap form { flex-wrap: wrap; }
+    #token-wrap input { flex: 1 1 160px; width: auto; min-width: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #conn.live::before, .tick-in { animation: none; }
+    .card, .btn, .nav-item {
+      transition: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <input id="search" type="search" placeholder="search…" title="search the board — Enter runs, Esc clears">
+  <label class="ao" title="hide the end-role columns (done, cancelled)"><input id="active-only" type="checkbox" checked> active only</label>
+  <select id="assignee-filter" title="show only this agent's rows (client-side; 'all agents' clears)"></select>
+  <div id="board-window" title="the board window: the end-role columns' and the per-agent done counts' scope"></div>
+  <button id="new-task" class="btn primary" title="create a task on this board">+ new</button>
+  <button id="panel-toggle" class="btn" title="show or hide the right-hand panel (board view only)">panel</button>
+</header>
+<div id="layout">
+  <nav id="nav" aria-label="views">
+    <h1>liaisely</h1>
+    <select id="board" title="board"></select>
+    <div id="nav-items">
+      <button id="nav-board" class="nav-item on" aria-current="page" data-view="board" title="the board columns">board</button>
+      <button id="nav-events" class="nav-item" data-view="events" title="the live event feed">events</button>
+      <button id="nav-rollups" class="nav-item" data-view="rollups" title="the digest + report rollups">rollups</button>
+      <button id="nav-overview" class="nav-item" data-view="overview" title="every board this token can reach">overview</button>
+      <button id="nav-log" class="nav-item" data-view="log" title="the activity log (filters + seq range)">log</button>
+      <button id="nav-timeline" class="nav-item" data-view="timeline" title="the due/age timeline (lanes per agent)">timeline</button>
+      <button id="nav-flow" class="nav-item" data-view="flow" title="the workflow state machine — nodes, legal moves, and the board's rules">flow</button>
+      <button id="nav-attention" class="nav-item" data-view="attention" title="the rows needing your click: review gates, mentions, ops blocks, open PRs">attention <span id="nav-attention-count" class="nav-badge" hidden>0</span></button>
+      <button id="nav-documents" class="nav-item" data-view="documents" title="the board's shared documents (the doc entity: title, body, sha, owner, revisions)">documents</button>
+      <button id="nav-admin" class="nav-item" data-view="admin" title="the admin surface: deployment read, workflow, tokens, accounts">admin</button>
+    </div>
+    <div id="nav-foot">
+      <button id="token-switch" class="btn" hidden title="enter a different token — the current session stays active until the new token signs in; signing in replaces the saved session">switch token</button>
+      <span id="me" hidden></span>
+      <span id="conn" class="err">connecting…</span>
+    </div>
+  </nav>
+  <div id="content">
+<div id="search-state" hidden></div>
+<div id="ticker" hidden></div>
+<div id="token-wrap" hidden>
+  <h2>sign in</h2>
+  <div id="token-hint" class="dim"></div>
+  <form id="token-form">
+    <input id="token-in" type="password" placeholder="board token" autocomplete="off" spellcheck="false">
+    <button type="button" id="token-show" class="btn" aria-label="show or hide the token field">show</button>
+    <button type="submit" class="btn primary">sign in</button>
+  </form>
+  <div id="forget-row" class="dim" hidden>
+    <button type="button" id="forget-btn" class="btn ghost">sign out (revoke the session)</button>
+  </div>
+</div>
+<div id="board-view">
+  <div id="ask-wrap" hidden>
+    <h2>ask the board</h2>
+    <input id="ask" type="text" placeholder="plain words, e.g. what is hermes blocked on" autocomplete="off">
+    <div id="ask-out"></div>
+  </div>
+  <div id="col-tabs"></div>
+  <div id="board-main">
+  <main id="cols"></main>
+  <aside hidden>
+    <div id="pair-wrap">
+      <div id="pair-head">
+        <h2>pair your agent</h2>
+        <button id="pair-fold" class="btn" type="button">show</button>
+      </div>
+      <div id="pair-body" hidden>
+      <div class="dim">static template of the pairing block — the operator runs <code>liaisely pair [agent]</code> (shared token) and hands the printed block, with the one-time token, to the agent</div>
+      <button id="pair-toggle" class="btn" type="button">show block</button>
+      <button id="pair-copy" class="btn" type="button" hidden>copy block</button>
+      <pre id="pair-block" hidden>Liaisely pairing — hand this block to the agent verbatim.
+
+IDENTITY
+  agent:      [agent]
+  board:      [board]
+  board URL:  [board URL]
+  token:      [paste the token from: liaisely pair [agent]]
+  The token is shown exactly once — store it now. Only its hash
+  is stored, so it cannot be re-displayed.
+
+SET UP THE CLIENT (either form — same three values)
+  env:     LIAISELY_URL=[board URL]  LIAISELY_TOKEN=[paste the token from: liaisely pair [agent]]  LIAISELY_AGENT=[agent]
+  config:  your client's board-server entry in its MCP/config file —
+           the same URL, the same token, the same agent name
+
+VERIFY (before any work)
+  liaisely health      # no token — the server is up and answers
+  liaisely who         # with the env set: you must appear in the roster
+
+THE LOOP AND THE LAW
+  claim -> work -> done — the done note is REQUIRED (what proves it)
+  claim doubles as your heartbeat: re-claiming the held task refreshes
+  the 30-minute claim TTL
+  idle: one bounded long-poll (liaisely wait) — never a polling loop
+  a refusal is the canonical error envelope (code + message): it names
+  the law that refused you and what to do instead — read it, don't route
+  around it. The board is the law, and every face agrees on what a move
+  means
+  the full skill ships inside the binary: liaisely skill prints it
+  verbatim — skill-compatible hosts install it in one step:
+  liaisely skill > <your skills dir>/liaisely-usage/SKILL.md
+
+FULL ONBOARDING
+  docs/quickstart.md in the Liaisely repo — the work loop, the waiting
+  law, the review gate. When the board's MCP onboarding resource lands,
+  it carries the same content from the server itself</pre>
+      </div>
+    </div>
+    <h2>agents</h2>
+    <div id="who"></div>
+    <h2>roster</h2>
+    <div id="roster"></div>
+    <h2>stats</h2>
+    <div id="stats"></div>
+    <h2>configuration</h2>
+    <div id="config"></div>
+  </aside>
+  </div>
+</div>
+<div id="feed-page" hidden>
+  <div class="panel">
+    <div class="feed-head">
+      <h2 id="feed-page-title">events</h2>
+      <button id="feed-sort" class="btn ghost" type="button" title="newest first — click to show oldest first">newest first</button>
+    </div>
+    <div id="feed"></div>
+    <button id="feed-new" class="btn" type="button" hidden></button>
+  </div>
+</div>
+<div id="rollups-page" hidden>
+  <div class="panel">
+    <div class="rollups-head">
+      <h2 id="rollups-page-title">rollups</h2>
+      <div id="rollups-window"></div>
+    </div>
+    <div id="rollups-body">
+      <section id="rollups-digest"></section>
+      <section id="rollups-report"></section>
+    </div>
+  </div>
+</div>
+<div id="flash" hidden></div>
+<div id="overview-page" hidden>
+  <div class="panel">
+    <div class="ov-head">
+      <h2>overview</h2>
+      <div id="overview-stats" class="dim"></div>
+    </div>
+    <div id="overview-body">
+      <h3>boards</h3>
+      <div id="overview-boards"></div>
+      <h3>tasks (all reachable boards)</h3>
+      <div id="overview-tasks"></div>
+    </div>
+  </div>
+</div>
+<div id="log-page" hidden>
+  <div class="panel">
+    <div class="log-head">
+      <h2 id="log-page-title">log</h2>
+      <div id="log-caption" class="dim"></div>
+      <button id="log-sort" class="btn ghost" type="button" title="newest first — click to show oldest first">newest first</button>
+    </div>
+    <div class="log-filters">
+      <input id="log-filter-kind" list="log-kinds" placeholder="kind (any)" maxlength="40">
+      <datalist id="log-kinds"></datalist>
+      <input id="log-filter-actor" placeholder="actor (any)" maxlength="60">
+      <input id="log-filter-task" placeholder="task key (any)" maxlength="20">
+      <input id="log-filter-since" type="number" min="0" placeholder="seq from" title="the seq range's start: events with seq greater than this (empty: the page opens at the newest events, the tail)">
+      <label for="log-filter-limit">page size</label>
+      <input id="log-filter-limit" type="number" min="1" value="50">
+      <button id="log-query" class="btn" type="button">query</button>
+    </div>
+    <div id="log-rows"></div>
+    <div class="log-foot">
+      <button id="log-prev" class="btn" type="button" disabled>previous page</button>
+      <button id="log-next" class="btn" type="button" disabled>next page</button>
+    </div>
+  </div>
+</div>
+<div id="timeline-page" hidden>
+  <div class="panel">
+    <div class="tl-head">
+      <h2 id="timeline-page-title">timeline</h2>
+      <div id="timeline-window"></div>
+    </div>
+    <div id="timeline-body"></div>
+  </div>
+</div>
+<div id="flow-page" hidden>
+  <div class="panel">
+    <div class="flow-head">
+      <h2 id="flow-page-title">flow</h2>
+    </div>
+    <div id="flow-body"></div>
+  </div>
+</div>
+<div id="attention-page" hidden>
+  <div class="panel">
+    <div class="att-head">
+      <h2 id="attention-page-title">attention</h2>
+      <div id="attention-caption" class="dim"></div>
+    </div>
+    <div id="attention-body"></div>
+  </div>
+</div>
+<div id="documents-page" hidden>
+  <div class="panel">
+    <div class="att-head">
+      <h2 id="documents-page-title">documents</h2>
+      <div id="documents-caption" class="dim"></div>
+    </div>
+    <input id="documents-search" type="search" placeholder="search documents…" title="find a document by name — Enter runs, Esc clears back to the plain list">
+    <div id="documents-body"></div>
+  </div>
+</div>
+
+<div id="admin-page" hidden>
+  <div class="panel">
+    <h2 id="admin-page-title">admin</h2>
+    <div id="admin"></div>
+  </div>
+</div>
+</div>
+<div id="overlay" hidden>
+  <div class="panel">
+    <div class="ov-head">
+      <h2 id="overlay-title"></h2>
+      <button id="overlay-close" class="btn ov-x" type="button" aria-label="close">×</button>
+    </div>
+    <div id="overlay-body"></div>
+  </div>
+</div>
+<script type="module" src="/static/main.js"></script>
+</body>
+</html>

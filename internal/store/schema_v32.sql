@@ -1,0 +1,11 @@
+-- schema v32: the per-board roster stale window (boards.stale_window,
+-- seconds): a roster row with no touch inside the window reads `stale`
+-- in who/roster — the aging reading, distinct from `dead` (the
+-- 5-minute liveness reading: no touch, recently). 0 = inherit the
+-- engine default (30 days), the same 0 = inherit pattern as
+-- boards.input_cap / boards.retention / the automerge bounds.
+--
+-- A pre-v32 DB opens clean on first serve: the column lands with the 0
+-- default, so every existing board reads inherit — byte-for-byte today
+-- until the operator sets a board's own window.
+ALTER TABLE boards ADD COLUMN stale_window INTEGER NOT NULL DEFAULT 0;

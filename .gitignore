@@ -1,0 +1,25 @@
+# Build artifacts
+/dist/
+/liaisely
+*.test
+*.out
+
+# Local state (the board DB is data, never code)
+*.db
+*.db-wal
+*.db-shm
+/data/
+
+# Editor / OS noise
+.vscode/
+.idea/
+.DS_Store
+__pycache__/
+*.pyc
+
+# Node dependency trees (the pi/ extension's npm install; the scan gate
+# walks .gitignore, so this keeps the tree out of the gate's view too)
+node_modules
+
+# Local scratch (untracked utility code, never ships)
+/tmpdbdump/

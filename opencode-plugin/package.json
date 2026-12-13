@@ -1,0 +1,20 @@
+{
+  "name": "liaisely-opencode-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --experimental-strip-types --test tests/index.test.ts tests/verbs.test.ts tests/watcher.test.ts"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "^2.1.4",
+    "@types/node": "^26.6.5",
+    "effect": "^4.0.1",
+    "typescript": "^7.0.2"
+  },
+  "peerDependencies": {
+    "effect": "^4.0.0"
+  }
+}

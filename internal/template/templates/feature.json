@@ -1,0 +1,5 @@
+{
+  "title": "<area>: <one line, imperative>",
+  "description": "Context: <the gap, why now>\n\nBuild: <what to build, and on which face>\n\nAcceptance:\n- <the behavior, pinned by a test>\n- the standing bar is green (build, vet, test -race, gofmt, scan)\n- openapi + docs parity in the same PR (when a face is touched)\n\nDocs: <which docs change, in the same PR>",
+  "labels": ["product"]
+}

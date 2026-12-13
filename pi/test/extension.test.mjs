@@ -1,0 +1,496 @@
+// The pi extension test suite — plain node, no framework.
+//
+// Three layers, mirroring the hermes suite's "real scratch board" pattern:
+//   1. the config resolver (pure): fail-closed per missing key, the config
+//      file, env-over-file precedence, bad JSON, unreadable token file
+//   2. tool registration: all 18 tools, render smoke
+//   3. the live work loop: a temp DB, `liaisely serve` on loopback with a
+//      throwaway token — single-board auto-resolve, create -> ready ->
+//      claim -> comment -> patch -> block -> unblock -> done -> verify,
+//      who/wait/attention/summary, board + workflow reads, and the
+//      multi-board ambiguity refusal
+//
+// Hygiene: loopback addresses and throwaway fixture values only.
+import { spawn, spawnSync, execSync } from "node:child_process";
+import { mkdtempSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createJiti } from "jiti";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(here, "../..");
+const BIN = path.join(repoRoot, "dist", "liaisely");
+
+let failures = 0;
+function check(name, cond, detail = "") {
+  if (cond) console.log(`ok   ${name}`);
+  else {
+    failures++;
+    console.error(`FAIL ${name}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+
+/** Run one extension tool in a child process with a controlled env. */
+function runDrive(env, tool, args) {
+  const r = spawnSync(
+    process.execPath,
+    [path.join(here, "drive.mjs"), tool, args ? JSON.stringify(args) : ""],
+    { env: { PATH: process.env.PATH, ...env }, encoding: "utf8", timeout: 60_000 },
+  );
+  let out = null;
+  try {
+    out = JSON.parse(r.stdout);
+  } catch {
+    /* fall through */
+  }
+  return { code: r.status, out, raw: (r.stdout || "") + (r.stderr || "") };
+}
+
+// ---------------------------------------------------------------------------
+// 1. The config resolver (pure)
+// ---------------------------------------------------------------------------
+const jiti = createJiti(import.meta.url);
+const { resolveConfig, parseWatchFlag } = jiti(path.resolve(here, "../config.ts"));
+
+{
+  let msg = "";
+  try {
+    resolveConfig({});
+  } catch (e) {
+    msg = e.message;
+  }
+  check("config: no env -> fail-closed naming LIAISELY_URL", msg.includes("LIAISELY_URL"), msg);
+}
+{
+  let msg = "";
+  try {
+    resolveConfig({ LIAISELY_URL: "http://127.0.0.1:8790" });
+  } catch (e) {
+    msg = e.message;
+  }
+  check("config: url without token -> fail-closed naming the token", /token/i.test(msg), msg);
+}
+{
+  const c = resolveConfig({ LIAISELY_URL: "http://127.0.0.1:8790///", LIAISELY_TOKEN: "test-token" });
+  check("config: url+token resolves, trailing slashes stripped", c.url === "http://127.0.0.1:8790" && c.token === "test-token", JSON.stringify(c));
+}
+{
+  const tmp = mkdtempSync(path.join(tmpdir(), "liaisely-cfg-"));
+  const tokenFile = path.join(tmp, "token");
+  writeFileSync(tokenFile, "file-token\n");
+  const cfgFile = path.join(tmp, "cfg.json");
+  writeFileSync(cfgFile, JSON.stringify({ url: "http://127.0.0.1:8790", tokenFile }));
+  const c = resolveConfig({ LIAISELY_CONFIG: cfgFile });
+  check("config: config file supplies url + tokenFile", c.url === "http://127.0.0.1:8790" && c.token === "file-token", JSON.stringify(c));
+  const c2 = resolveConfig({ LIAISELY_CONFIG: cfgFile, LIAISELY_URL: "http://127.0.0.1:9999" });
+  check("config: env wins over the config file", c2.url === "http://127.0.0.1:9999", c2.url);
+  writeFileSync(cfgFile, "{ not json");
+  let msg = "";
+  try {
+    resolveConfig({ LIAISELY_CONFIG: cfgFile });
+  } catch (e) {
+    msg = e.message;
+  }
+  check("config: invalid JSON -> named refusal", msg.includes("not valid JSON"), msg);
+  writeFileSync(cfgFile, JSON.stringify({ url: "http://127.0.0.1:8790", tokenFile: path.join(tmp, "missing") }));
+  msg = "";
+  try {
+    resolveConfig({ LIAISELY_CONFIG: cfgFile });
+  } catch (e) {
+    msg = e.message;
+  }
+  check("config: unreadable token file -> named refusal", msg.includes("LIAISELY_TOKEN_FILE"), msg);
+  rmSync(tmp, { recursive: true, force: true });
+}
+
+// --- the watch flag: opt-in, off by default (LIA-861) ------------------------
+// The resident watcher injects into the live session, so it runs only when
+// explicitly asked for. A configured agent with watch off runs context-only.
+// (The gate itself is `cfg.agent && cfg.watch` in liaisely.ts — the agent
+// identity stays a hard precondition: no target, no watcher.)
+{
+  const base = { LIAISELY_URL: "http://127.0.0.1:8790", LIAISELY_TOKEN: "t" };
+  const c = resolveConfig(base);
+  check("watch: default off (no env decision, no config)", c.watch === false, String(c.watch));
+}
+{
+  const base = { LIAISELY_URL: "http://127.0.0.1:8790", LIAISELY_TOKEN: "t" };
+  const on = (v) => resolveConfig({ ...base, LIAISELY_WATCH: v }).watch;
+  check("watch: env 1/true/on/yes opt in", on("1") === true && on("true") === true && on("on") === true && on("YES") === true, "truthy");
+  check("watch: env 0/false/off/no stay off", on("0") === false && on("false") === false && on("off") === false && on("no") === false, "falsy");
+  check("watch: an ambiguous env value is not a decision (falls to off)", on("banana") === false && on("") === false, "ambiguous");
+}
+{
+  check("watch: parseWatchFlag — undefined for unset/unrecognized, a decision otherwise",
+    parseWatchFlag(undefined) === undefined && parseWatchFlag("") === undefined && parseWatchFlag("banana") === undefined &&
+      parseWatchFlag("1") === true && parseWatchFlag("True") === true && parseWatchFlag("on") === true &&
+      parseWatchFlag("0") === false && parseWatchFlag("OFF") === false && parseWatchFlag("no") === false,
+    "parseWatchFlag");
+}
+{
+  const base = { LIAISELY_URL: "http://127.0.0.1:8790", LIAISELY_TOKEN: "t" };
+  const tmp = mkdtempSync(path.join(tmpdir(), "liaisely-watch-"));
+  const cfgFile = path.join(tmp, "cfg.json");
+  writeFileSync(cfgFile, JSON.stringify({ watch: true }));
+  check("watch: config file watch:true opts in", resolveConfig({ ...base, LIAISELY_CONFIG: cfgFile }).watch === true, "file on");
+  writeFileSync(cfgFile, JSON.stringify({ watch: false }));
+  check("watch: config file watch:false stays off", resolveConfig({ ...base, LIAISELY_CONFIG: cfgFile }).watch === false, "file off");
+  writeFileSync(cfgFile, JSON.stringify({ watch: true }));
+  check("watch: env 0 overrides a config watch:true (env precedence)", resolveConfig({ ...base, LIAISELY_CONFIG: cfgFile, LIAISELY_WATCH: "0" }).watch === false, "env wins");
+  rmSync(tmp, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------------------
+// 2. Tool registration
+// ---------------------------------------------------------------------------
+{
+  const r = runDrive({ LIAISELY_URL: "http://127.0.0.1:1", LIAISELY_TOKEN: "test-token" }, "__list");
+  const names = r.out?.tools ?? [];
+  const expected = [
+    "liaisely_claim", "liaisely_done", "liaisely_move", "liaisely_release",
+    "liaisely_patch", "liaisely_block", "liaisely_unblock",
+    "liaisely_approve", "liaisely_reject", "liaisely_task", "liaisely_comment",
+    "liaisely_wait", "liaisely_who", "liaisely_attention", "liaisely_summary",
+    "liaisely_board", "liaisely_workflow",
+    "liaisely_create",
+  ];
+  check(
+    `registration: all 18 tools (${names.length} found)`,
+    names.length === 18 && expected.every((n) => names.includes(n)),
+    names.join(","),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 3. The live work loop against a real scratch board
+// ---------------------------------------------------------------------------
+{
+  if (!existsSync(BIN)) {
+    try {
+      execSync("go build -trimpath -o dist/liaisely ./cmd/liaisely", { cwd: repoRoot, stdio: "pipe", timeout: 300_000 });
+    } catch (e) {
+      console.error(`FAIL build: the repo binary is required (go build ./cmd/liaisely): ${e.message}`);
+      process.exit(1);
+    }
+  }
+
+  const tmp = mkdtempSync(path.join(tmpdir(), "liaisely-pi-"));
+  const db = path.join(tmp, "liaisely.db");
+  const port = 20000 + Math.floor(Math.random() * 10000);
+  const url = `http://127.0.0.1:${port}`;
+  const shared = "test-token";
+  // The scratch board's init/serve must NOT inherit a developer's board
+  // environment (a set LIAISELY_URL makes `init` refuse: it is a local-mode
+  // command). A clean PATH-only env, the same the drive.mjs children get.
+  const env = { PATH: process.env.PATH };
+  execSync(`${BIN} init --db ${db}`, { stdio: "pipe", timeout: 60_000, env });
+
+  const serve = spawn(BIN, ["serve", "--db", db, "--listen", `127.0.0.1:${port}`, "--token", shared], {
+    stdio: "ignore",
+    detached: true,
+    env,
+  });
+  serve.unref();
+  let up = false;
+  for (let i = 0; i < 50 && !up; i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    try {
+      const res = await fetch(`${url}/healthz`);
+      up = res.ok;
+    } catch {
+      /* not up yet */
+    }
+  }
+  check("scratch board: serve is up on loopback", up);
+
+  let personal = "";
+  if (up) {
+    const mint = spawnSync(
+      BIN,
+      ["token", "add", "testagent"],
+      { env: { ...env, LIAISELY_URL: url, LIAISELY_TOKEN: shared }, encoding: "utf8", timeout: 30_000 },
+    );
+    try {
+      personal = JSON.parse(mint.stdout).token;
+    } catch {
+      /* fall through */
+    }
+    check("scratch board: personal token minted (strict mode)", Boolean(personal));
+  }
+
+  // The work env deliberately sets NO board and NO agent: single-board
+  // auto-resolve and the no-actor read paths are the behavior under test.
+  const work = { ...env, LIAISELY_URL: url, LIAISELY_TOKEN: personal };
+
+  let key = "", version = 0;
+  if (up && personal) {
+    const created = runDrive(work, "liaisely_create", {
+      title: "scratch: end-to-end extension test",
+      description: "A scratch task for the extension test suite. Acceptance: it reaches done.",
+    });
+    check("work loop: create", created.out?.ok === true, created.out?.error ?? created.raw);
+    key = created.out?.details?.task?.key ?? "";
+    version = created.out?.details?.task?.version ?? 0;
+
+    const moved = runDrive(work, "liaisely_move", { key, to: "ready", version });
+    check("work loop: move to ready (board auto-resolved)", moved.out?.ok === true, moved.out?.error ?? moved.raw);
+    version = moved.out?.details?.task?.version ?? version;
+
+    const claimed = runDrive(work, "liaisely_claim", {});
+    check(
+      "work loop: claim lands on the scratch task, assigned to the token's agent",
+      claimed.out?.ok === true && claimed.out?.details?.task?.key === key && claimed.out?.details?.task?.assignee === "testagent",
+      claimed.out?.error ?? JSON.stringify(claimed.out?.details),
+    );
+    version = claimed.out?.details?.task?.version ?? version;
+
+    const commented = runDrive(work, "liaisely_comment", { key, body: "working on it (test)" });
+    check("work loop: comment", commented.out?.ok === true, commented.out?.error ?? commented.raw);
+
+    // The patch surface: the review-submission shape (the kind-pr artifact
+    // wire + the label) lands as a wholesale field replace.
+    const patched = runDrive(work, "liaisely_patch", {
+      key,
+      version,
+      artifacts: [{ kind: "pr", ref: "1", url: "http://127.0.0.1/pull/1" }],
+      labels: ["scratch"],
+    });
+    check(
+      "work loop: patch (artifacts + labels, wholesale replace)",
+      patched.out?.ok === true,
+      patched.out?.error ?? patched.raw,
+    );
+    version = patched.out?.details?.task?.version ?? version;
+
+    const blocked = runDrive(work, "liaisely_block", {
+      key,
+      version,
+      reason: "test: waiting on a host-side action",
+    });
+    check(
+      "work loop: block (role-resolved status, reason rides the move)",
+      blocked.out?.ok === true && /\[blocked\]/.test(blocked.out?.text ?? ""),
+      blocked.out?.error ?? blocked.raw,
+    );
+    version = blocked.out?.details?.task?.version ?? version;
+
+    const unblocked = runDrive(work, "liaisely_unblock", { key, note: "test: the action completed" });
+    check(
+      "work loop: unblock (the engine returns the stored pre-block status)",
+      unblocked.out?.ok === true && /\[in_progress\]/.test(unblocked.out?.text ?? ""),
+      unblocked.out?.error ?? unblocked.raw,
+    );
+    version = unblocked.out?.details?.task?.version ?? version;
+
+    const readback = runDrive(work, "liaisely_task", { key });
+    check(
+      "work loop: read back after unblock (held, labeled, artifact wired)",
+      readback.out?.ok === true &&
+        /"status"\s*:\s*"in_progress"/.test(readback.out?.text ?? "") &&
+        /"scratch"/.test(readback.out?.text ?? "") &&
+        /"kind"\s*:\s*"pr"/.test(readback.out?.text ?? ""),
+      readback.out?.error ?? readback.out?.text,
+    );
+
+    const boardRead = runDrive(work, "liaisely_board", {});
+    check(
+      "reads: board (the workflow's statuses are in the object)",
+      boardRead.out?.ok === true && /"statuses"/.test(boardRead.out?.text ?? ""),
+      boardRead.out?.error ?? boardRead.out?.text,
+    );
+
+    const wfGet = runDrive(work, "liaisely_workflow", {});
+    const wf = wfGet.out?.details?.workflow;
+    check(
+      "reads: workflow get (statuses + roles)",
+      wfGet.out?.ok === true && Array.isArray(wf?.statuses) && wf.statuses.length > 0,
+      wfGet.out?.error ?? "",
+    );
+    const wfSet = runDrive(work, "liaisely_workflow", { workflow: JSON.stringify(wf) });
+    check(
+      "reads: workflow set (the identical replacement passes change-safety)",
+      wfSet.out?.ok === true,
+      wfSet.out?.error ?? wfSet.raw,
+    );
+
+    const done = runDrive(work, "liaisely_done", { key, note: "Evidence: the scratch task completed every step of the suite.", version });
+    check("work loop: done with evidence note", done.out?.ok === true, done.out?.error ?? done.raw);
+
+    const got = runDrive(work, "liaisely_task", { key });
+    check("work loop: read back shows done", got.out?.ok === true && /"status"\s*:\s*"done"/.test(got.out?.text ?? ""), got.out?.error ?? "");
+
+    const who = runDrive(work, "liaisely_who", {});
+    check("reads: who shows the test agent alive", who.out?.ok === true && /testagent: alive/.test(who.out?.text ?? ""), who.out?.error ?? who.out?.text);
+
+    const wait = runDrive(work, "liaisely_wait", { timeout_s: 1 });
+    check("reads: wait returns the event stream", wait.out?.ok === true && (wait.out?.details?.count ?? 0) > 0, wait.out?.error ?? "");
+
+    const attn = runDrive(work, "liaisely_attention", {});
+    check("reads: attention (no actor configured) is a clean read", attn.out?.ok === true, attn.out?.error ?? "");
+
+    const sum = runDrive(work, "liaisely_summary", {});
+    check("reads: summary is a clean read", sum.out?.ok === true, sum.out?.error ?? "");
+
+    // Multi-board ambiguity: a second board makes auto-resolve refuse loudly.
+    // Board creation is an operator-surface move; in strict mode the shared
+    // token is admin-only, so mint an operator-kind personal token for it.
+    const opMint = spawnSync(
+      BIN,
+      ["token", "add", "probeop", "--kind", "operator"],
+      { env: { ...env, LIAISELY_URL: url, LIAISELY_TOKEN: shared }, encoding: "utf8", timeout: 30_000 },
+    );
+    let opToken = "";
+    try {
+      opToken = JSON.parse(opMint.stdout).token;
+    } catch {
+      /* fall through */
+    }
+    const second = spawnSync(
+      BIN,
+      ["board", "create", "--name", "second", "--key", "second"],
+      { env: { ...env, LIAISELY_URL: url, LIAISELY_TOKEN: opToken }, encoding: "utf8", timeout: 30_000 },
+    );
+    const secondOk = second.status === 0;
+    check("multi-board: second board created (operator surface)", secondOk, second.stderr?.slice(0, 200) ?? "");
+    if (secondOk) {
+      const ambiguous = runDrive(work, "liaisely_claim", {});
+      check(
+        "multi-board: no LIAISELY_BOARD -> named refusal, no silent pick",
+        ambiguous.out?.ok === false && /Cannot pick a board/.test(ambiguous.out?.error ?? "") && /LIAISELY_BOARD/.test(ambiguous.out?.error ?? ""),
+        ambiguous.out?.error ?? ambiguous.raw,
+      );
+      const explicit = runDrive({ ...work, LIAISELY_BOARD: "default" }, "liaisely_claim", {});
+      check("multi-board: explicit LIAISELY_BOARD works", explicit.out?.ok === true, explicit.out?.error ?? "");
+    }
+
+    // --- bounded auto-retry (LIA-961), live wiring: the no-retry path -----
+    // The version bump here is written by the test agent's own token
+    // (actor "testagent", never "board"), so the retry law must NOT fire:
+    // the conflict envelope surfaces verbatim. (The board-authored retry
+    // path is covered by the scripted-fetch section below, which can
+    // simulate the reflex bump deterministically.)
+    {
+      const w = { ...work, LIAISELY_BOARD: "default" };
+      const c2 = runDrive(w, "liaisely_create", {
+        title: "scratch: conflict surface (LIA-961)",
+        description: "Acceptance: an agent-authored version conflict surfaces verbatim.",
+      });
+      const k2 = c2.out?.details?.task?.key ?? "";
+      let v2 = c2.out?.details?.task?.version ?? 0;
+      const m2 = runDrive(w, "liaisely_move", { key: k2, to: "ready", version: v2 });
+      v2 = m2.out?.details?.task?.version ?? v2;
+      const cl2 = runDrive(w, "liaisely_claim", {});
+      const held2 = cl2.out?.details?.task;
+      check(
+        "conflict: scratch row claimed for the live case",
+        held2?.key === k2 && held2?.assignee === "testagent",
+        cl2.out?.error ?? JSON.stringify(held2),
+      );
+      v2 = held2?.version ?? v2;
+      // The bump: a REST patch under the agent's token — the newest event
+      // naming the row carries the agent as actor, never "board".
+      const bump = await fetch(`${url}/api/v1/boards/default/tasks/${encodeURIComponent(k2)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${personal}` },
+        body: JSON.stringify({ labels: ["scratch", "race-test"], version: v2 }),
+      });
+      const bumped = bump.ok;
+      // done with the PRE-bump version: the conflict must surface verbatim.
+      const cf = runDrive(w, "liaisely_done", { key: k2, note: "Evidence: live conflict-surface case.", version: v2 });
+      check(
+        "conflict: agent-authored VERSION_CONFLICT surfaces verbatim (no retry)",
+        bumped && cf.out?.ok === false && /VERSION_CONFLICT/.test(cf.out?.error ?? "") && !/auto-retried/.test(cf.out?.text ?? ""),
+        cf.out?.error ?? cf.out?.text ?? "",
+      );
+    }
+  } else {
+    check("work loop: (skipped — server or token unavailable)", false);
+  }
+
+  try {
+    process.kill(-serve.pid, "SIGTERM");
+  } catch {
+    /* already gone */
+  }
+  rmSync(tmp, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------------------
+// 4. Bounded auto-retry on VERSION_CONFLICT (LIA-961) — scripted fetch
+// ---------------------------------------------------------------------------
+// The board's own actors (the routing reflex, the attention sweep, the
+// awaiting-merge marker) bump a row's version between an agent's read and
+// its write. The extension retries a board-authored bump — bounded, and
+// logged with the count and the final version — and surfaces a human's
+// (or another agent's) verbatim: a person may have changed the intent.
+// These cases drive liaisely_done with a scripted responder (drive.mjs's
+// LIAISELY_FETCH_SCRIPT): the concurrent version bump is simulated exactly,
+// with no board and no timing dependence.
+{
+  const tmp = mkdtempSync(path.join(tmpdir(), "liaisely-retry-"));
+  const conflict409 = { status: 409, body: { error: { code: "VERSION_CONFLICT", message: "the task version moved under this write", key: "LIA-9" } } };
+  const rowV7 = { status: 200, body: { key: "LIA-9", status: "in_progress", version: 7 } };
+  const rowTerminal = { status: 200, body: { key: "LIA-9", status: "done", version: 7 } };
+  const evBoard = { status: 200, body: { items: [{ task: "LIA-9", actor: "board", kind: "task-patched" }] } };
+  const evHuman = { status: 200, body: { items: [{ task: "LIA-9", actor: "greg-gb", kind: "task-patched" }] } };
+  const doneOk = { status: 200, body: { key: "LIA-9", status: "done", version: 8 } };
+  const args = { board: "mockboard", key: "LIA-9", note: "Evidence: scripted conflict case.", version: 6 };
+
+  const runScripted = (name, script) => {
+    const file = path.join(tmp, name + ".json");
+    writeFileSync(file, JSON.stringify(script));
+    return runDrive(
+      { LIAISELY_URL: "http://127.0.0.1:1", LIAISELY_TOKEN: "mock", LIAISELY_FETCH_SCRIPT: file },
+      "liaisely_done",
+      args,
+    );
+  };
+
+  // a board-authored bump: retry once, land on the fresh version, log it
+  {
+    const r = runScripted("retry", [conflict409, rowV7, evBoard, doneOk]);
+    check(
+      "retry: board-authored VERSION_CONFLICT retries and lands (count + version logged)",
+      r.out?.ok === true && r.out?.calls === 4 && r.out?.details?.retries === 1 && r.out?.details?.retriedVersion === 7 &&
+        /auto-retried 1×/.test(r.out?.text ?? "") && /final version 7/.test(r.out?.text ?? ""),
+      r.out?.error ?? JSON.stringify(r.out),
+    );
+  }
+  // a human-authored bump: surface verbatim, no retry
+  {
+    const r = runScripted("human", [conflict409, rowV7, evHuman]);
+    check(
+      "retry: human-authored conflict surfaces verbatim (no retry)",
+      r.out?.ok === false && r.out?.calls === 3 && /VERSION_CONFLICT/.test(r.out?.error ?? "") && !/auto-retried/.test(r.out?.text ?? ""),
+      r.out?.error ?? JSON.stringify(r.out),
+    );
+  }
+  // a terminal row: surface verbatim, no retry (the row's state is no longer legal)
+  {
+    const r = runScripted("terminal", [conflict409, rowTerminal, evBoard]);
+    check(
+      "retry: terminal row surfaces verbatim (no retry)",
+      r.out?.ok === false && r.out?.calls === 3 && /VERSION_CONFLICT/.test(r.out?.error ?? ""),
+      r.out?.error ?? JSON.stringify(r.out),
+    );
+  }
+  // retries exhaust (RETRY_MAX = 3): the last conflict envelope surfaces verbatim
+  {
+    const r = runScripted("exhaust", [
+      conflict409, rowV7, evBoard,
+      conflict409, rowV7, evBoard,
+      conflict409, rowV7, evBoard,
+      conflict409,
+    ]);
+    check(
+      "retry: exhaustion surfaces the last conflict envelope verbatim (bounded)",
+      r.out?.ok === false && r.out?.calls === 10 && /VERSION_CONFLICT/.test(r.out?.error ?? "") && !/auto-retried/.test(r.out?.text ?? ""),
+      r.out?.error ?? JSON.stringify(r.out),
+    );
+  }
+  rmSync(tmp, { recursive: true, force: true });
+}
+
+console.log(failures === 0 ? "\nall green" : `\n${failures} failure(s)`);
+process.exit(failures === 0 ? 0 : 1);

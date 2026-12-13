@@ -1,0 +1,149 @@
+// fake_gateway.go — scripted fake of the real Hermes tui_gateway stdio
+// server. It mirrors the REAL tui_gateway JSON-RPC wire (verified against the
+// real binary): every push is a single "event" method tagged by
+// params.type; the handshake is an "event" {type:"gateway.ready"};
+// session.create takes a title (no "board" field exists); prompt.background
+// acks {task_id}; there is NO turn_started event (background.complete fires
+// only after the whole turn).
+//
+// Modes (argv -mode):
+//
+//	start  — session.create ok, prompt.background acks {task_id} (delivered)
+//	queue  — prompt.background acks {} with no task_id (queued)
+//	refuse — session.create returns a JSON-RPC error (channel_down)
+//	die    — exits right after gateway.ready (transport error)
+//
+// -log PATH appends every received REQUEST frame VERBATIM (the raw line,
+// so the frame-shape gate sees exactly what the client put on the wire).
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"sync"
+)
+
+type msg struct {
+	JSONRPC string          `json:"jsonrpc,omitempty"`
+	ID      *uint64         `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+}
+
+func main() {
+	mode := flag.String("mode", "start", "start|queue|refuse|die")
+	logPath := flag.String("log", "", "append received request frames here")
+	flag.Parse()
+
+	var logMu sync.Mutex
+	logFrame := func(raw []byte) {
+		if *logPath == "" {
+			return
+		}
+		logMu.Lock()
+		defer logMu.Unlock()
+		f, err := os.OpenFile(*logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		f.Write(raw)
+	}
+
+	enc := json.NewEncoder(os.Stdout)
+	send := func(m msg) {
+		m.JSONRPC = "2.0"
+		_ = enc.Encode(m)
+	}
+	emitEvent := func(params map[string]any) {
+		b, _ := json.Marshal(params)
+		send(msg{Method: "event", Params: b})
+	}
+
+	// The handshake: the real gateway announces readiness as an "event"
+	// push tagged params.type=="gateway.ready".
+	emitEvent(map[string]any{"type": "gateway.ready", "version": "fake-gateway/1"})
+	if *mode == "die" {
+		return // exit immediately: mid-wake kill
+	}
+
+	type session struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	}
+	var sessions []session
+	next := 0
+
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for sc.Scan() {
+		raw := append([]byte{}, sc.Bytes()...)
+		var m msg
+		if err := json.Unmarshal(raw, &m); err != nil {
+			continue
+		}
+		if m.ID == nil || m.Method == "" {
+			continue // client notifications: none in this protocol
+		}
+		logFrame(append(raw, '\n'))
+		switch m.Method {
+		case "session.list":
+			// Real shape: {"sessions":[{"id","title",...}]}
+			b, _ := json.Marshal(map[string]any{"sessions": sessions})
+			send(msg{ID: m.ID, Result: b})
+		case "session.create":
+			if *mode == "refuse" {
+				send(msg{ID: m.ID, Error: &struct {
+					Code    int    `json:"code"`
+					Message string `json:"message"`
+				}{Code: -32000, Message: "session create refused (test)"}})
+				continue
+			}
+			var p struct {
+				Title string `json:"title"`
+			}
+			_ = json.Unmarshal(m.Params, &p)
+			next++
+			s := session{ID: fmt.Sprintf("sess-%d", next), Title: p.Title}
+			sessions = append(sessions, s)
+			b, _ := json.Marshal(map[string]any{"session_id": s.ID})
+			send(msg{ID: m.ID, Result: b})
+		case "session.activate":
+			b, _ := json.Marshal(map[string]any{"session_id": "sess-active"})
+			send(msg{ID: m.ID, Result: b})
+		case "prompt.background":
+			var p struct {
+				SessionID string `json:"session_id"`
+				Text      string `json:"text"`
+			}
+			_ = json.Unmarshal(m.Params, &p)
+			if *mode == "queue" {
+				// Ack with no task id (gateway accepted, no spawn confirm).
+				b, _ := json.Marshal(map[string]any{})
+				send(msg{ID: m.ID, Result: b})
+				continue
+			}
+			next++
+			task := fmt.Sprintf("bg-%s-%d", p.SessionID, next)
+			b, _ := json.Marshal(map[string]any{"task_id": task})
+			send(msg{ID: m.ID, Result: b})
+			// The real gateway emits background.complete only after the whole
+			// turn finishes; the client does not wait on it. Emit it here for
+			// wire fidelity (harmless — nobody is subscribed during Deliver).
+			emitEvent(map[string]any{"type": "background.complete", "task_id": task, "text": "done"})
+		default:
+			send(msg{ID: m.ID, Error: &struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			}{Code: -32601, Message: "unknown method " + m.Method}})
+		}
+	}
+}

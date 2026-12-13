@@ -1,0 +1,21 @@
+{
+  "name": "liaisely-pi",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Liaisely board as first-class pi coding-agent tools — env-only config, one extension",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/watcher.test.mjs && node test/extension.test.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "typebox": "^1.3.27"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-tui": "1.7.0",
+    "@types/node": "^24.0.0",
+    "jiti": "^2.7.0",
+    "typescript": "^5.5.0"
+  }
+}

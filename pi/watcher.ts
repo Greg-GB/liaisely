@@ -1,0 +1,803 @@
+/**
+ * liaisely — the resident watcher (the engagement model's pi half,
+ * docs/dispatcher-engagement.md §8).
+ *
+ * The two-line contract is the whole design: the watcher carries no board
+ * logic — no decision, no routing, no state beyond its cursor and its
+ * debug log. It does exactly two things:
+ *
+ *   1. **Hold the channel.** A long-poll to `GET /api/v1/events`
+ *      (board-scoped, `since` = the cursor) for the life of the pi
+ *      process — not the life of a turn. Bounded; on any failure it logs
+ *      and reconnects with backoff. A board outage is invisible to the
+ *      board, and nothing is lost: the durable log replays from the
+ *      cursor.
+ *   2. **Deliver the payload.** On a wake addressed to this agent (a
+ *      `wakes[seq]` briefing whose `target` is us), start an agent
+ *      session with the payload as its first message, through the host's
+ *      own session primitive (the injected deliverer). The delivery is
+ *      sequential — the poll loop awaits each one inline — so the
+ *      production deliverer (which resolves at session completion)
+ *      bounds concurrent wake sessions to ONE: a burst queues behind the
+ *      running session instead of stacking sessions on the local model
+ *      (the pileup law).
+ *
+ * The cursor law is the safety net (and the dedupe):
+ *   - the cursor advances ONLY after a batch is fully processed (every
+ *     delivery in it succeeded);
+ *   - a network failure never advances the cursor, so a reconnect
+ *     replays exactly the unprocessed tail — nothing lost, nothing
+ *     re-fetched;
+ *   - a burst of events for one row + one target collapses to ONE
+ *     session (the episode dedupe — in-batch, and across batches within
+ *     the episode window), using the newest briefing in the burst as
+ *     the payload.
+ *
+ * The restart law (the cursor is durable):
+ *   - the cursor persists in the state dir (one small JSON file); a
+ *     returning watcher resumes where the last process left off, so a
+ *     restart replays at most the gap since the last process, never the
+ *     whole log;
+ *   - a FRESH install (no persisted cursor) baselines on its first
+ *     successful poll: the cursor jumps to the feed head and nothing in
+ *     that batch is delivered — the board's history is not a wake source
+ *     (a cold replay of the whole log is the spawn storm).
+ *
+ * The episode window law (one session per episode, across batches):
+ *   - an episode is (target, row). A delivered episode stays STAMPED for
+ *     the window (default 15 min). A new event for a stamped episode
+ *     starts NO session — the agent is engaged with that row, and the
+ *     new event reaches it in the next turn's context hook (the
+ *     pull-side backstop). After the window the same episode may wake
+ *     again: a fresh trigger is a new episode, not a duplicate.
+ *   - the stamp is what makes "one session per wake episode" hold ACROSS
+ *     batch boundaries: a row's events split over two long-poll batches
+ *     (the board's cap lets them arrive in pieces) are one episode, not
+ *     two sessions. A FAILED delivery stamps too (no in-process
+ *     double-start, no partial-failure second session); the stamp
+ *     expires, and a later event for the row is the retry path.
+ *   - the stamp is process-local (like the cursor's in-batch window): a
+ *     restart re-reads the shared cursor, which already sits past the
+ *     stamped events — no cross-process duplication, no cross-process
+ *     state to corrupt.
+ *
+ * The fan-out law (one poller per state dir): the host loads this plugin
+ * once per project, and a project's config can be inherited from a parent
+ * directory — so N projects on one host run N watcher instances against
+ * one board, sharing one state dir (and one cursor file). The cursor law
+ * dedupes SEQUENTIALLY within one instance; it cannot dedupe N instances
+ * polling concurrently (they all read the same starting cursor before any
+ * writes — one delivered wake becomes N sessions, one per workspace, the
+ * 4× fan-out). So the poller is elected: exactly one instance
+ * holds a lock directory in the state dir and polls; the rest idle (their
+ * per-turn context hook is pull-side and unaffected — it is the backstop
+ * for the workspaces the leader does not serve). The lock is heartbeat-
+ * refreshed on its OWN interval for the life of the leadership — NOT
+ * only between loop iterations, because a delivery is a session running
+ * to completion (minutes), and a heartbeat tied to the loop freezes for
+ * the whole delivery: a delivery longer than the staleness bound reads
+ * as a dead leader, is stolen, and the stealer polls the same feed with
+ * its own in-memory cursor — two pollers, one feed, one episode
+ * delivered twice (the steal race). The beat revalidates ownership
+ * before each stamp, so a stolen-from leader stops beating the moment it
+ * sees the usurper (and never overwrites the usurper's owner file). A
+ * leader whose loop dies (a hot reload that orphans it) goes stale and is
+ * stolen by a follower, and a graceful stop releases it for an immediate
+ * handover. One wake stream per board, delivered in exactly one
+ * workspace — end to end.
+ *
+ * This module is framework-agnostic and fully injectable (fetch,
+ * deliver, sleep, now) so the test suite drives it against a stubbed
+ * board with no network and no real session host.
+ */
+
+import { mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+import os from "node:os";
+
+// Wire shapes (openapi.json, the board REST face) — the subset the
+// watcher reads. The briefing is the composed wake payload (§6); the
+// watcher hands it to a session verbatim (it is data, not prose the
+// watcher speaks — the standing anti-injection rule).
+export type WakeEvent = {
+  seq: number;
+  at?: string;
+  board?: string;
+  task?: string | null;
+  kind?: string;
+  actor?: string;
+  data?: Record<string, unknown>;
+};
+// A wake's dependency edge in one direction (a blocker or a blockee).
+export type WakeDep = { key?: string; status?: string; assignee?: string };
+// A related-work note (docs/engine-features.md): a row the pack's row relates to.
+export type WakeNote = { key?: string; task?: string; title?: string; body?: string };
+// The composed wake payload (the pack, §6). The engine composes the row's
+// full state, the trigger event, the dependency edges, the last-20 events,
+// the board's law, and related notes, then sheds the sheddable sections to
+// WakeBudget in §6 order (related work → events → dependencies → law) before
+// the wire — the row and the reason are never shed. renderWake renders what
+// survived; a shed section is simply absent here.
+export type WakeBriefing = {
+  target?: string;
+  task?: {
+    key?: string;
+    title?: string;
+    status?: string;
+    assignee?: string;
+    reviewer?: string;
+    version?: number;
+    priority?: number;
+    labels?: string[];
+    description?: string;
+    blocked_reason?: string;
+    blocked_by?: string[];
+  } & Record<string, unknown>;
+  // The triggering event itself — the pack's other never-shed core. For a
+  // mention this is {kind:mentioned, data:{at,comment_id}}: the comment is
+  // named by id; its body is NOT inline (the session fetches it if it needs
+  // the content).
+  reason?: WakeEvent | null;
+  // Sheddable sections (§6). Absent when the engine shed them to budget.
+  events?: WakeEvent[] | null;
+  blockers?: WakeDep[] | null;
+  blockees?: WakeDep[] | null;
+  law?: { claim?: Record<string, unknown>; review?: Record<string, unknown> } | null;
+  related_work?: WakeNote[] | null;
+  [k: string]: unknown;
+};
+export type WakeBatch = {
+  items?: WakeEvent[];
+  last_seq?: number;
+  wakes?: Record<string, WakeBriefing>;
+};
+
+// The host's session primitive: deliver the wake payload to the agent.
+// The real wiring (liaisely.ts) implements this with pi.sendUserMessage —
+// the wake is injected into the live pi session as a follow-up user
+// message and the agent acts on it in its next turn. pi is a single-session
+// host: the turn loop is the serialization point (wakes queue and are
+// processed one turn at a time), and the episode window is the dedupe — so
+// unlike the OpenCode service (which starts a NEW session per wake and
+// awaits its completion to bound concurrency), pi's deliverer resolves when
+// the message is queued. The tests inject a recorder or a gate; the watcher
+// still awaits each delivery inline (the poll loop is sequential).
+export type WakeDeliverer = (briefing: WakeBriefing, episodeKey: string, seq: number) => Promise<void> | void;
+
+export type WatcherOptions = {
+  url: string;
+  token: string;
+  agent: string;
+  board?: string;
+  /** injectable transport (tests stub the board). Defaults to global fetch. */
+  fetch?: typeof fetch;
+  /** the session-start seam (tests record; liaisely.ts wires pi.sendUserMessage). */
+  deliver?: WakeDeliverer;
+  /**
+   * the episode window (ms; default 900000 — 15 minutes). A delivered
+   * episode (target, row) stays stamped for this long: a new event for a
+   * stamped episode starts no session — the agent is engaged with that
+   * row, and the event reaches it in the next turn's context hook (the
+   * pull-side backstop). After the window the same episode may wake
+   * again: a fresh trigger is a new episode, not a duplicate. The stamp
+   * is what makes "one session per wake episode" hold across batch
+   * boundaries (a burst the board's cap splits over two long-polls is
+   * one episode, not two sessions).
+   */
+  episodeWindowMs?: number;
+  /** long-poll hold, ms (default 25000; sent as whole seconds, must be < the server's 55s cap). */
+  longPollMs?: number;
+  /** per-request abort, ms (default 30000; must exceed longPollMs so a healthy hold is not cut). */
+  timeoutMs?: number;
+  /** backoff base, ms (default 500). */
+  backoffBaseMs?: number;
+  /** backoff cap, ms (default 30000). */
+  backoffMaxMs?: number;
+  /**
+   * cursor persistence dir (default: the extension's shared state dir,
+   * `~/.local/share/liaisely-pi/<sha1(url)>`, parallel to the OpenCode
+   * plugin's convention). A missing cursor file is a fresh
+   * install: the watcher baselines to the feed head on its first
+   * successful poll (no history replay). The SAME dir is the lock's home
+   * (the fan-out law): one poller per state dir, whoever holds it.
+   */
+  stateDir?: string;
+  /**
+   * the poller lock's staleness bound (ms; default 180000). A lock whose
+   * dir mtime is older than this — with the worst-case loop iteration
+   * (poll timeout + backoff cap) at ~60s, that is 3 missed heartbeats —
+   * is a dead loop's leftover and is stolen by a follower. A lock whose
+   * owner pid is dead is stolen immediately, staleness aside.
+   */
+  lockStaleMs?: number;
+  /** how often a follower rechecks the lock (ms; default 30000). */
+  lockReacquireMs?: number;
+  /**
+   * the heartbeat interval (ms). The beat runs on its OWN clock, not the
+   * poll loop's: a delivery is a session running to completion (minutes),
+   * and a loop-tied heartbeat freezes for the whole delivery — a delivery
+   * longer than the staleness bound reads as a dead leader, is stolen,
+   * and the stealer polls the same feed (the steal race: two pollers, one
+   * feed, one episode delivered twice). Default: lockStaleMs / 12 —
+   * twelve missed beats before a live leader reads as dead.
+   */
+  beatMs?: number;
+  /**
+   * the pid-liveness probe (default: `process.kill(pid, 0)`). Injectable
+   * so the suite can pin the dead-owner steal without racing a real pid.
+   */
+  pidAlive?: (pid: number) => boolean;
+  /** debug sink (default: a no-op; liaisely.ts wires the extension debug log). */
+  debug?: (o: Record<string, unknown>) => void;
+  /** injectable clock (tests drive backoff deterministically). */
+  now?: () => number;
+  /** injectable sleep (tests skip the wall-clock backoff). */
+  sleep?: (ms: number) => Promise<void>;
+};
+
+export type Watcher = {
+  start(): void;
+  stop(): Promise<void>;
+  /** the current cursor (for tests / inspection). */
+  cursor(): number;
+  /** the number of sessions started so far (for tests / inspection). */
+  sessionsStarted(): number;
+  /** whether this instance holds the poller lock (the fan-out law). */
+  isLeader(): boolean;
+};
+
+// --- pure helpers (unit-tested) ---------------------------------------------------
+
+// The episode key: a burst is "one row, one target". The target is the
+// wake's addressee and the row is the briefing's task — together they name
+// the episode the payload refers to.
+export function episodeKey(target: string, taskKey: string): string {
+  return `${target}|${taskKey}`;
+}
+
+// The cursor law (shared with the per-turn hook): the cursor is the max of
+// its current value, the feed head, and every event seq seen. Grouping and
+// delivery happen AFTER this math, so they can never lose or double an
+// event.
+export function nextCursor(cursor: number, lastSeq: number | null | undefined, events: WakeEvent[]): number {
+  let last = cursor;
+  if (typeof lastSeq === "number" && lastSeq > last) last = lastSeq;
+  for (const e of events) if (typeof e.seq === "number" && e.seq > last) last = e.seq;
+  return last;
+}
+
+// The restart law, as file IO. Best-effort by design: the state dir is a
+// convenience, not a dependency — a failed write costs at worst one
+// replay of the gap on the next start, never a broken watcher (the same
+// discipline as the context hook's saveCursors).
+export function stateDirFor(stateDir: string | undefined, url: string): string {
+  return (
+    stateDir ??
+    join(os.homedir(), ".local", "share", "liaisely-pi", createHash("sha1").update(url).digest("hex"))
+  );
+}
+
+export function loadCursor(dir: string, file: string): number | null {
+  try {
+    const n = JSON.parse(readFileSync(join(dir, file), "utf8"));
+    const c = typeof n === "number" ? n : (n as { cursor?: unknown })?.cursor;
+    return typeof c === "number" && c >= 0 ? c : null;
+  } catch {
+    return null; // missing (a fresh install) or a torn write → a first run
+  }
+}
+
+export function persistCursor(dir: string, file: string, cursor: number): void {
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, file), JSON.stringify({ cursor }));
+  } catch {
+    /* a failed write costs at worst one replay of the gap on the next start */
+  }
+}
+
+// Collapse a batch into the episodes addressed to `agent`: one entry per
+// (target, row), keeping the NEWEST briefing in the burst (the freshest
+// state is the payload a new session should start from). Events with no
+// wake, or a wake addressed to someone else, are not episodes for us.
+export function groupEpisodes(
+  events: WakeEvent[],
+  wakes: Record<string, WakeBriefing> | undefined,
+  agent: string,
+): Map<string, { briefing: WakeBriefing; seq: number }> {
+  const out = new Map<string, { briefing: WakeBriefing; seq: number }>();
+  if (!wakes) return out;
+  for (const e of events) {
+    const b = wakes[String(e.seq)];
+    if (!b) continue;
+    if (b.target !== agent) continue; // not addressed to us
+    const taskKey = b.task?.key ?? "";
+    const key = episodeKey(b.target, taskKey);
+    const existing = out.get(key);
+    if (!existing || e.seq > existing.seq) out.set(key, { briefing: b, seq: e.seq });
+  }
+  return out;
+}
+
+// The payload → the session's first message. The briefing is the board's
+// composed wake payload (the pack, §6); the watcher renders it as DATA
+// (labeled fields and quoted sections, never prose the watcher speaks — the
+// standing anti-injection rule) into a session-start prompt. The row and the
+// reason are the pack's never-shed core, so they lead; the sheddable sections
+// (dependencies, events, law, related work) follow, rendered only when the
+// engine's §6 shed left them on the wire.
+const TERMINAL_STATUSES = new Set(["done", "cancelled"]);
+
+// Flatten a string to a single line — the codebase's idiom for inline
+// untrusted content (internal/logic/note.go does strings.ReplaceAll(body,
+// "\n", " ") in exactly this position). A multi-line untrusted value must not
+// render continuation lines as bare standalone lines — they escape the
+// labeled-field framing and read as pack voice. Collapse CR/CRLF/LF runs to a
+// single space. The row's DESCRIPTION is deliberately NOT flattened: it renders
+// as a multi-line quoted section (── description ──), which is the pack's
+// point; only single-line labeled-field values are flattened.
+function flatten(s: string): string {
+  return s.replace(/[\r\n]+/g, " ");
+}
+
+// Render an event's data as labeled fields — DATA, never prose the pack
+// speaks. String values render bare (newlines flattened to one line);
+// everything else is JSON. Absent/empty data renders as "".
+function renderEventData(data: unknown): string {
+  if (data == null) return "";
+  if (typeof data !== "object" || Array.isArray(data)) return JSON.stringify(data);
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
+    if (v == null) continue;
+    parts.push(`${k}: ${typeof v === "string" ? flatten(v) : JSON.stringify(v)}`);
+  }
+  return parts.join("  ·  ");
+}
+
+// A one-line story of an event: kind #seq by actor at <time>.
+function renderEventLine(e: WakeEvent): string {
+  return [
+    e.kind ?? "event",
+    typeof e.seq === "number" ? `#${e.seq}` : null,
+    e.actor ? `by ${e.actor}` : null,
+    e.at ? `at ${e.at}` : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function renderDep(d: WakeDep): string {
+  return `${d.key ?? "?"}${d.status ? ` [${d.status}]` : ""}${d.assignee ? ` (${d.assignee})` : ""}`;
+}
+
+export function renderWake(briefing: WakeBriefing): string {
+  const t = briefing.task ?? {};
+  const lines: string[] = [];
+  // --- the row: the pack's never-shed core (§6). It leads. ---
+  lines.push(`[liaisely wake] ${t.key ?? "(row)"}${t.title ? ` — ${flatten(t.title)}` : ""}${t.status ? ` [${t.status}]` : ""}`);
+  const meta: string[] = [];
+  if (t.assignee) meta.push(`assignee: ${t.assignee}`);
+  if (t.reviewer) meta.push(`reviewer: ${t.reviewer}`);
+  if (typeof t.version === "number") meta.push(`v${t.version}`);
+  if (Array.isArray(t.labels) && t.labels.length) meta.push(`labels: ${t.labels.join(", ")}`);
+  if (meta.length) lines.push(meta.join("  ·  "));
+  if (t.blocked_reason) lines.push(`blocked: ${flatten(t.blocked_reason)}`);
+  // --- staleness: a wake whose row already reached a terminal state is
+  // visibly stale (the acceptance's "current row state + trigger timestamp")
+  // — the session verifies before acting rather than trusting the wake. ---
+  const reason = briefing.reason ?? null;
+  if (reason && t.status && TERMINAL_STATUSES.has(t.status)) {
+    lines.push(
+      `note: the row is already ${t.status}${reason.at ? ` and this wake's trigger fired ${reason.at}` : ""} — it may be stale; verify before acting.`,
+    );
+  }
+  // --- the reason: the triggering event's story (never shed, §6). ---
+  if (reason) {
+    lines.push("", `── reason: ${renderEventLine(reason)} ──`);
+    const rd = renderEventData(reason.data);
+    if (rd) lines.push(rd);
+  }
+  // --- the description: part of the row, never shed. ---
+  if (t.description) {
+    lines.push("", "── description ──", t.description);
+  }
+  // --- the sheddable sections: the engine already shed these to WakeBudget
+  // in §6 order, so a shed section is absent; render what survived. ---
+  if (Array.isArray(briefing.blockers) && briefing.blockers.length) {
+    lines.push("", "── blocked by ──", ...briefing.blockers.map(renderDep));
+  }
+  if (Array.isArray(briefing.blockees) && briefing.blockees.length) {
+    lines.push("", "── blocks ──", ...briefing.blockees.map(renderDep));
+  }
+  if (Array.isArray(briefing.events) && briefing.events.length) {
+    lines.push("", "── recent events ──");
+    for (const e of briefing.events) {
+      const ed = renderEventData(e.data);
+      lines.push(ed ? `${renderEventLine(e)} — ${ed}` : renderEventLine(e));
+    }
+  }
+  if (briefing.law && (briefing.law.claim || briefing.law.review)) {
+    lines.push("", "── board law ──");
+    if (briefing.law.claim) lines.push(`claim: ${JSON.stringify(briefing.law.claim)}`);
+    if (briefing.law.review) lines.push(`review: ${JSON.stringify(briefing.law.review)}`);
+  }
+  if (Array.isArray(briefing.related_work) && briefing.related_work.length) {
+    lines.push("", "── related work ──");
+    for (const n of briefing.related_work) {
+      lines.push(`${n.key ?? n.task ?? "?"}${n.title ? ` — ${flatten(n.title)}` : ""}${n.body ? `: ${flatten(n.body)}` : ""}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+// --- the watcher ------------------------------------------------------------------
+
+const DEFAULT_LONG_POLL_MS = 25_000;
+const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_BACKOFF_BASE_MS = 500;
+const DEFAULT_BACKOFF_MAX_MS = 30_000;
+
+export function createWatcher(opts: WatcherOptions): Watcher {
+  const doFetch = opts.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
+  const deliver = opts.deliver ?? (async () => {});
+  const longPollMs = Math.max(1000, opts.longPollMs ?? DEFAULT_LONG_POLL_MS);
+  const timeoutMs = Math.max(longPollMs + 1000, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const backoffBaseMs = Math.max(50, opts.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS);
+  const backoffMaxMs = Math.max(backoffBaseMs, opts.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS);
+  const now = opts.now ?? (() => Date.now());
+  const sleep = opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  const dbg = (o: Record<string, unknown>) => {
+    try {
+      opts.debug?.({ at: new Date(now()).toISOString(), ...o });
+    } catch {
+      /* debug must never matter */
+    }
+  };
+
+  // The restart law: a returning watcher resumes from its persisted
+  // cursor; a fresh install (no file) baselines on its first successful
+  // poll (see onePoll) so the board's history is never a wake source.
+  const stateDir = stateDirFor(opts.stateDir, opts.url);
+  const cursorFile = "watcher-cursor.json";
+  const stored = loadCursor(stateDir, cursorFile);
+  let cursor = stored ?? 0;
+  let baselined = stored !== null;
+  let backoff = backoffBaseMs;
+  let running = false;
+  let stopped = false;
+  let sessions = 0;
+  // The episode window (the dedupe that SURVIVES cursor advances): an
+  // episode (target, row) that is delivered stays STAMPED for the window.
+  // A new event for a stamped episode starts NO session — the agent is
+  // engaged with that row (or the delivery just happened), and the event
+  // reaches it in the next turn's context hook (the pull-side backstop).
+  // This is what makes "one session per wake episode" hold ACROSS batch
+  // boundaries: a row's events split over two long-poll batches (the
+  // board's cap lets a burst arrive in pieces) are one episode, not two
+  // sessions — the old in-batch set cleared on every cursor advance, so
+  // the second batch re-started the episode. A FAILED delivery stamps too
+  // — one attempt, no in-process double-start (a session may exist even
+  // though the deliverer failed); the re-fetch consumes the batch, and
+  // the next event for the row (after the window) is the retry path. The
+  // stamp is process-local (like the cursor's in-batch window): a
+  // restart re-reads the shared cursor, which already sits past the
+  // stamped events — no cross-process state to corrupt. It is delivery
+  // mechanics, bounded by the window — not board state (the two-line
+  // contract: no decision, no routing, no board data model).
+  const episodeWindowMs = Math.max(1000, opts.episodeWindowMs ?? 900_000);
+  const stamped = new Map<string, number>();
+
+  // --- the fan-out law: one poller per state dir -------------------------------
+  // The host loads the plugin once per project (and a project's config can
+  // be inherited from a parent dir), so N projects on one host run N
+  // watchers against one board and one state dir. The cursor file cannot
+  // dedupe concurrent pollers (they all read the same starting cursor
+  // before any writes), so the POLLER is elected: exactly one instance
+  // holds `<stateDir>/watcher.lock` (an mkdir — atomic on POSIX) and
+  // polls; the rest idle. The lock dir's mtime is the heartbeat (rewritten
+  // every loop iteration, poll or backoff); a dead loop's lock goes stale
+  // and is stolen, a graceful stop releases it. Fail-safe direction: on
+  // ANY unexpected lock error this instance stays a follower — silence
+  // beats double delivery (the context hook still surfaces missed work).
+  const lockStaleMs = Math.max(1000, opts.lockStaleMs ?? 180_000);
+  const lockReacquireMs = Math.max(10, opts.lockReacquireMs ?? 30_000);
+  // The beat (the steal-race fix): the heartbeat runs on its OWN interval
+  // for the life of the leadership, not only between loop iterations. A
+  // delivery is a session running to completion (minutes); a heartbeat
+  // tied to the loop freezes for the whole delivery, and a delivery
+  // longer than the staleness bound reads as a dead leader — stolen, and
+  // the stealer polls the same feed with its own cursor (two pollers, one
+  // feed, one episode delivered twice). The beat revalidates ownership
+  // before each stamp (refreshLock), so a stolen-from leader stops
+  // beating the moment it sees the usurper — and never overwrites the
+  // usurper's owner file (the read precedes the write, synchronously).
+  // Default: the staleness bound / 12 — twelve missed beats before a
+  // live leader reads as dead.
+  const beatMs = Math.max(100, Math.floor((opts.beatMs ?? lockStaleMs) / 12));
+  let beatTimer: ReturnType<typeof setInterval> | null = null;
+  function startBeat(): void {
+    if (beatTimer) return;
+    beatTimer = setInterval(() => {
+      if (stopped || !running || !leader) return;
+      refreshLock();
+    }, beatMs);
+  }
+  function stopBeat(): void {
+    if (beatTimer) {
+      clearInterval(beatTimer);
+      beatTimer = null;
+    }
+  }
+  const pidAlive =
+    opts.pidAlive ??
+    ((pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (err) {
+        return (err as { code?: string })?.code === "EPERM"; // owned, not dead
+      }
+    });
+  const lockPath = join(stateDir, "watcher.lock");
+  const instance = `${process.pid}:${Math.random().toString(36).slice(2, 10)}`;
+  let leader = false;
+
+  function writeOwner(): void {
+    // Best-effort by design: the dir's MTIME is the liveness signal (the
+    // heartbeat), the owner file is diagnosis (who holds it).
+    try {
+      writeFileSync(join(lockPath, "owner.json"), JSON.stringify({ pid: process.pid, instance, at: now() }));
+      // The heartbeat must advance the DIRECTORY's mtime — the clock the
+      // staleness check reads. Rewriting owner.json updates the FILE's
+      // mtime only; a dir's mtime moves when its ENTRIES change. Without
+      // this the staleness clock never ticks, a live leader reads as
+      // stale after lockStaleMs, and every follower steals it (the
+      // 21:03 live incident: two pollers, growing every bound).
+      const t = new Date(now());
+      utimesSync(lockPath, t, t);
+    } catch {
+      /* a torn owner read degrades to the mtime branch — never fatal */
+    }
+  }
+
+  function refreshLock(): void {
+    if (!leader) return;
+    // Revalidate before beating: only the instance named in owner.json
+    // is still the leader. A stolen-from leader (a steal that landed
+    // while this loop was mid-poll) demotes itself HERE — it stops
+    // polling instead of double-polling forever. The zombie-leader law:
+    // a loop that cannot prove ownership is a follower, full stop (the
+    // fail-safe direction: silence beats double delivery).
+    try {
+      const owner = JSON.parse(readFileSync(join(lockPath, "owner.json"), "utf8")) as { instance?: unknown };
+      if (owner.instance !== instance) {
+        leader = false;
+        dbg({ lock: "lost", instance });
+        return;
+      }
+    } catch {
+      leader = false;
+      dbg({ lock: "lost", instance });
+      return;
+    }
+    writeOwner();
+  }
+
+  function lockState(): "free" | "fresh" | "stale" | "dead" {
+    let st;
+    try {
+      st = statSync(lockPath);
+    } catch {
+      return "free";
+    }
+    let pid = -1;
+    try {
+      const owner = JSON.parse(readFileSync(join(lockPath, "owner.json"), "utf8")) as { pid?: unknown };
+      if (typeof owner.pid === "number") pid = owner.pid;
+    } catch {
+      /* ownerless lock (torn write, or a stolen-and-rewritten dir): mtime decides */
+    }
+    if (pid > 0 && !pidAlive(pid)) return "dead";
+    if (now() - st.mtimeMs > lockStaleMs) return "stale";
+    return "fresh";
+  }
+
+  function tryAcquire(): boolean {
+    if (leader) return true;
+    try {
+      mkdirSync(stateDir, { recursive: true });
+      mkdirSync(lockPath); // atomic: EEXIST = someone holds it
+    } catch (err) {
+      if ((err as { code?: string })?.code !== "EEXIST") return false; // unwritable state dir: stay a follower
+      const s = lockState();
+      if (s !== "dead" && s !== "stale") return false; // a live poller holds it
+      try {
+        rmSync(lockPath, { recursive: true, force: true });
+        mkdirSync(lockPath); // a rival stealer may have won the race — EEXIST here just means: not this round
+      } catch {
+        return false;
+      }
+      dbg({ lock: "stolen", state: s, instance });
+    }
+    leader = true;
+    writeOwner();
+    // The new leader resumes from the SHARED cursor: the file may have
+    // advanced while this instance idled as a follower (the leader owns
+    // it). Max, never backwards. The episode stamps are time-based, not
+    // position-based, so they survive the handover: the stamped events
+    // sit at or below the cursor the new leader resumes from, and a NEW
+    // event for a stamped row is the window's to judge (still stamped →
+    // no session; expired → a fresh episode).
+    const stored = loadCursor(stateDir, cursorFile);
+    if (stored !== null) {
+      cursor = Math.max(cursor, stored);
+      baselined = true;
+    }
+    dbg({ lock: "acquired", instance }); // a steal logs "stolen" first, then this — both are true
+    return true;
+  }
+
+  function releaseLock(): void {
+    if (!leader) return;
+    leader = false;
+    try {
+      rmSync(lockPath, { recursive: true, force: true });
+      dbg({ lock: "released", instance });
+    } catch {
+      /* the heartbeat freezing is the fallback: a follower steals it */
+    }
+  }
+
+  async function onePoll(): Promise<boolean> {
+    // Returns true on a successful fetch (even an empty batch — the
+    // long-poll's normal heartbeat), false on any failure (the caller
+    // backs off and retries).
+    const longPollSec = Math.min(55, Math.floor(longPollMs / 1000));
+    const qs =
+      (opts.board ? `board=${encodeURIComponent(opts.board)}&` : "") +
+      `since=${cursor}&timeout=${longPollSec}`;
+    const headers: Record<string, string> = { Authorization: "Bearer " + opts.token };
+    if (opts.agent) headers["X-Agent"] = opts.agent;
+    let res: Response;
+    try {
+      res = await doFetch(opts.url + `/api/v1/events?${qs}`, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    } catch (err) {
+      throw err; // network / abort — the caller backs off
+    }
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText} for /api/v1/events`);
+    const text = await res.text();
+    if (!text) return true; // an empty 200 is a valid (idle) long-poll
+    const batch: WakeBatch = JSON.parse(text);
+    // A successful fetch resets the backoff (the board is reachable).
+    backoff = backoffBaseMs;
+
+    const events = batch.items ?? [];
+    if (!baselined) {
+      // A fresh install's first successful poll: baseline to the feed
+      // head and deliver nothing from this batch — it is history, not a
+      // wake (the cold-replay spawn storm). The next poll is
+      // since=head: only genuinely new events.
+      baselined = true;
+      cursor = nextCursor(cursor, batch.last_seq, events);
+      persistCursor(stateDir, cursorFile, cursor);
+      dbg({ baseline: true, cursor, events: events.length });
+      return true;
+    }
+    const episodes = groupEpisodes(events, batch.wakes, opts.agent);
+    // Prune expired stamps: the map is bounded by the window (one entry
+    // per recent episode, never the whole log).
+    for (const [k, t] of stamped) if (now() - t >= episodeWindowMs) stamped.delete(k);
+    // Deliver in seq order (deterministic), ONE AT A TIME (the loop
+    // awaits each delivery inline — the pileup law: a completion-
+    // resolving deliverer bounds concurrent sessions to one); a burst
+    // for one episode is already collapsed to one entry by
+    // groupEpisodes.
+    const ordered = [...episodes.values()].sort((a, b) => a.seq - b.seq);
+    let allOk = true;
+    for (const { briefing, seq } of ordered) {
+      const key = episodeKey(briefing.target ?? opts.agent, briefing.task?.key ?? "");
+      const stamp = stamped.get(key);
+      if (stamp !== undefined && now() - stamp < episodeWindowMs) {
+        // The episode window: this (target, row) was delivered within
+        // the window — the agent is engaged with the row (or the
+        // delivery just happened), and this event reaches it in the next
+        // turn's context hook (the pull-side backstop). No session: a
+        // burst the board's cap split over two batches is one episode,
+        // and a routing echo is not a wake. A skip is a PROCESSED event
+        // — the cursor may (and must) advance past it.
+        dbg({ skip: "stamped", episode: key, seq, ageMs: now() - stamp });
+        continue;
+      }
+      stamped.set(key, now()); // stamp BEFORE the attempt: a failure stamps too
+      try {
+        await deliver(briefing, key, seq);
+        sessions++;
+        dbg({ deliver: true, episode: key, seq });
+      } catch (err) {
+        // One attempt: the stamp keeps the re-fetch from double-starting
+        // (a session may exist even though the deliverer failed), and the
+        // re-fetch consumes the batch on the next pass (the cursor then
+        // advances). The next event for the row, after the window, is the
+        // retry path; the context hook is the pull-side backstop until
+        // then.
+        allOk = false;
+        dbg({ deliver: false, episode: key, seq, error: String(err) });
+      }
+    }
+    const newCursor = nextCursor(cursor, batch.last_seq, events);
+    if (allOk && newCursor > cursor) {
+      cursor = newCursor;
+      persistCursor(stateDir, cursorFile, cursor);
+      // The stamps are NOT cleared: they are time-based (the episode
+      // window), not position-based — a cursor advance does not end an
+      // episode.
+      dbg({ cursor, events: events.length, episodes: episodes.size, sessions });
+    } else if (!allOk) {
+      // The cursor holds; the stamps are kept for the re-fetch.
+      dbg({ cursor, events: events.length, episodes: episodes.size, held: true });
+    }
+    return true;
+  }
+
+  async function loop(): Promise<void> {
+    while (running && !stopped) {
+      try {
+        if (!leader) {
+          // The fan-out law: no lock, no polling. A follower rechecks at
+          // the reacquisition interval — a leader that stops (or dies)
+          // hands over within one interval, not never.
+          if (!tryAcquire()) {
+            await sleep(lockReacquireMs);
+            continue;
+          }
+        }
+        try {
+          await onePoll();
+        } catch (err) {
+          // Outage discipline: log, back off, reconnect. The cursor is
+          // untouched, so nothing is lost and nothing is re-fetched.
+          dbg({ reconnect: true, backoffMs: backoff, error: String(err) });
+          await sleep(backoff);
+          backoff = Math.min(backoff * 2, backoffMaxMs);
+        }
+        // The in-loop beat: an immediate stamp after each iteration. The
+        // beat interval (startBeat) covers what the loop cannot — the
+        // DELIVERY gap, where the loop is blocked awaiting a session that
+        // runs to completion (minutes) and a loop-tied heartbeat would
+        // freeze for the whole delivery (the steal race).
+        refreshLock();
+      } catch (err) {
+        // A loop-level failure (outside the poll's catch): the loop is
+        // dead. Stop the beat and release the lock — a dead loop must
+        // not keep the heartbeat alive (the zombie-leader law: a dead
+        // leader goes stale and is stolen; here it hands over at once),
+        // and the watcher stops (the fail-safe direction: silence beats
+        // double delivery).
+        running = false;
+        stopBeat();
+        releaseLock();
+        dbg({ loop: "dead", error: String(err) });
+        return;
+      }
+    }
+  }
+
+  return {
+    start() {
+      if (running) return;
+      running = true;
+      startBeat(); // the decoupled heartbeat (the steal-race fix)
+      void loop();
+    },
+    async stop() {
+      stopped = true;
+      running = false;
+      stopBeat();
+      releaseLock(); // an immediate handover; the heartbeat freeze is the fallback
+    },
+    cursor: () => cursor,
+    sessionsStarted: () => sessions,
+    isLeader: () => leader,
+  };
+}

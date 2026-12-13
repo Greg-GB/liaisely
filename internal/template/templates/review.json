@@ -1,0 +1,5 @@
+{
+  "title": "review: <PR or task key>",
+  "description": "Context: <what the review covers>\n\nBuild: read the full diff; check the acceptance criteria; run the standing bar on the branch (build, vet, test -race, gofmt, scan)\n\nAcceptance:\n- findings posted on the reviewed task\n- the review row closes with the findings as the done-note evidence\n- the verdict reported on the PR fact (task_pr_report)\n\nDocs: n/a",
+  "labels": ["review"]
+}

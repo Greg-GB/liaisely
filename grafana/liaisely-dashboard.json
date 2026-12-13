@@ -1,0 +1,138 @@
+{
+  "uid": "liaisely-board",
+  "title": "Liaisely board",
+  "tags": ["liaisely"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 2,
+  "refresh": "30s",
+  "time": { "from": "now-3h", "to": "now" },
+  "description": "Liaisely board observability (env-driven OTLP push via LIAISELY_OTEL, or a collector scraping /metrics). Metric names are as ingested by an LGTM-style OTLP pipeline: counters re-suffixed _total, histograms expanded to _bucket/_sum/_count, and unit-\"1\" gauges renamed with a _ratio suffix (lia_agents_alive -> lia_agents_alive_ratio; drop the suffix if your stack does not rename). Logs: Loki selector {service_name=\"liaisely\"}; OTLP log attributes are promoted to labels by the stack. See docs/observability.md.",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Activity seq",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "options": { "colorMode": "value", "graphMode": "area" },
+      "targets": [ { "refId": "A", "expr": "lia_activity_seq_ratio" } ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Agents alive",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "options": { "colorMode": "value", "graphMode": "area" },
+      "targets": [ { "refId": "A", "expr": "lia_agents_alive_ratio" } ]
+    },
+    {
+      "id": 3,
+      "type": "gauge",
+      "title": "DB size",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "bytes" }, "overrides": [] },
+      "options": { "colorMode": "value", "graphMode": "area" },
+      "targets": [ { "refId": "A", "expr": "lia_db_bytes" } ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Oldest review age (h)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "h" }, "overrides": [] },
+      "options": { "colorMode": "value", "graphMode": "area" },
+      "targets": [ { "refId": "A", "expr": "max(lia_review_age_seconds) / 3600" } ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "HTTP request rate by status code",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 4 },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "targets": [ { "refId": "A", "expr": "sum by (code) (rate(lia_http_requests_total[5m]))", "legendFormat": "{{code}}" } ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "HTTP latency p50 / p95",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 4 },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.50, sum by (le) (rate(lia_http_duration_seconds_bucket[5m])))", "legendFormat": "p50" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(lia_http_duration_seconds_bucket[5m])))", "legendFormat": "p95" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Long-poll wait p95 (event_wait / events)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 4 },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [ { "refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(lia_longpoll_wait_seconds_bucket[5m])))", "legendFormat": "p95" } ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Tasks by status",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 12 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": { "stacking": { "mode": "normal" } },
+      "targets": [ { "refId": "A", "expr": "sum by (status) (lia_tasks_by_status_ratio)", "legendFormat": "{{status}}" } ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Claims by agent (1h)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 12 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [ { "refId": "A", "expr": "sum by (agent) (increase(lia_claims_total[1h]))", "legendFormat": "{{agent}}" } ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Transitions into status (1h)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 12 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [ { "refId": "A", "expr": "sum by (to) (increase(lia_transitions_total[1h]))", "legendFormat": "{{to}}" } ]
+    },
+    {
+      "id": 11,
+      "type": "bargauge",
+      "title": "Done tasks by agent",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 20 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [ { "refId": "A", "expr": "max by (agent) (lia_tasks_done_by_agent_ratio)", "legendFormat": "{{agent}}" } ]
+    },
+    {
+      "id": 12,
+      "type": "bargauge",
+      "title": "Review age by agent (s)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 20 },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [ { "refId": "A", "expr": "max by (agent) (lia_review_age_seconds)", "legendFormat": "{{agent}}" } ]
+    },
+    {
+      "id": 13,
+      "type": "logs",
+      "title": "Board logs (Loki)",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 28 },
+      "options": { "showTime": true, "wrapLogMessage": true, "sortOrder": "Descending", "dedupStrategy": "none" },
+      "targets": [ { "refId": "A", "expr": "{service_name=\"liaisely\"}", "queryType": "range" } ]
+    }
+  ]
+}

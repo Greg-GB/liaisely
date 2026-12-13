@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hermes-plugin-liaisely"
+version = "0.1.0"
+description = "Hermes Agent plugin: the Liaisely board (agent-first Kanban) as 25 tools — a thin REST client; the board's engine is the law."
+requires-python = ">=3.11"
+license = { text = "AGPL-3.0-only" }
+# Zero dependencies: the provider is stdlib-only (urllib), so it resolves
+# against ANY Hermes dependency pin — zero deps is the point.
+# Keep it that way.
+dependencies = []
+
+[tool.setuptools]
+# hermes/ holds plugin.yaml + provider.py; map it as the `hermes_liaisely`
+# package so `pip install .` works regardless of the clone directory name
+packages = ["hermes_liaisely"]
+package-dir = {"hermes_liaisely" = "."}
+# plugin.yaml is the plugin manifest hermes scans for; ship it alongside.
+include-package-data = true
+
+[tool.pytest.ini_options]
+testpaths = ["test_provider.py"]

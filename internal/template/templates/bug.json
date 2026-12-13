@@ -1,0 +1,5 @@
+{
+  "title": "fix: <one line, imperative>",
+  "description": "Context: <what is broken, what the user or agent sees>\n\nRepro: <the steps, or the failing test command>\n\nBuild: <the fix, and where it lives>\n\nAcceptance:\n- a test fails before the change and passes after\n- the standing bar is green (build, vet, test -race, gofmt, scan)\n\nDocs: <which doc pins the old behavior — changed in the same PR, or \"none\">",
+  "labels": ["bug"]
+}

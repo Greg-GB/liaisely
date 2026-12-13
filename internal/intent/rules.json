@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "name": "blocked",
+      "pattern": "(?i)^\\s*what(?:'s| is) blocked[.!?]?\\s*$",
+      "action": "list",
+      "args": { "status": "blocked" }
+    },
+    {
+      "name": "ready",
+      "pattern": "(?i)^\\s*what(?:'s| is) ready[.!?]?\\s*$",
+      "action": "list",
+      "args": { "status": "ready" }
+    },
+    {
+      "name": "alive",
+      "pattern": "(?i)^\\s*who(?:'s| is) (?:alive|working)[.!?]?\\s*$",
+      "action": "who",
+      "args": {}
+    },
+    {
+      "name": "status-of-key",
+      "pattern": "(?i)^\\s*status (?:of|for) (?P<key>[A-Za-z]+-\\d+)[.!?]?\\s*$",
+      "action": "get",
+      "args": { "key": "$key" }
+    },
+    {
+      "name": "review",
+      "pattern": "(?i)^\\s*what(?:'s| is) in review[.!?]?\\s*$",
+      "action": "list",
+      "args": { "status": "review" }
+    },
+    {
+      "name": "myqueue",
+      "pattern": "(?i)^\\s*what(?:'s| is) in my queue[.!?]?\\s*$",
+      "action": "list",
+      "args": { "assignee": "$actor" }
+    },
+    {
+      "name": "attention",
+      "pattern": "(?i)^\\s*what needs my attention[.!?]?\\s*$",
+      "action": "attention",
+      "args": { "actor": "$actor" }
+    },
+    {
+      "name": "inprogress",
+      "pattern": "(?i)^\\s*what(?:'s| is) in progress[.!?]?\\s*$",
+      "action": "list",
+      "args": { "status": "in_progress" }
+    }
+  ]
+}

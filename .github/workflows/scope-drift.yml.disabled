@@ -1,0 +1,75 @@
+# Scope drift — a PR's changed files vs the declared scope: the
+# check that makes scope task DATA (the task's `paths` field, the
+# path globs its work may touch) instead of prose.
+#
+# The carry (AGENTS.md, "How changes ship"): the PR body carries a
+# pinned `Scope:` line — GitHub cannot reach the board (private network,
+# no inbound), so the declared scope travels in the body: space-separated
+# globs (the task's `paths`), or empty content for the default scope
+# (the whole repo minus the protected trio). A missing line is a drift
+# hit — the carry is part of the law.
+#
+# Deliberate shape:
+#   - a SEPARATE workflow, not a job in ci.yml: its red is the SIGNAL
+#     feeding the owner's queue (the [scope-drift] mark); it must never
+#     entangle with the standing-bar gate, which has to stay mergeable.
+#   - the PR's exact base/head SHAs from the event payload (the base
+#     branch's tip may have moved past the PR's base — the merge-ref
+#     checkout carries both SHAs as the merge commit's parents);
+#   - the gate is a program: the law (the glob match, the protected
+#     trio) lives in internal/scope, pinned by the fixture tests in the
+#     standing bar; the workflow is the thin shell that builds the
+#     binary from the checked-out code and runs it;
+#   - the test-file expansion: a changed *_test.go is in
+#     scope when the declaration already covers its package (any
+#     declared glob names a file of the same directory) — the coverage
+#     floor's test files ride in with the production code they sit next
+#     to. A test file in an uncovered package is still a hit, and a
+#     production file is never covered this way (the law and its
+#     fixtures live in internal/scope);
+#   - the protected trio (go.mod, go.sum, openapi.json) is in NO task's
+#     scope: any change to them is a drift hit no matter what the line
+#     declares — the no-new-deps and wire-contract laws stop being prose.
+#
+# No secrets: the PR body (the Scope: carry) is read from the run's
+# own event payload — no API call at all (gh pr view with the runner's
+# job token is not granted the PR resource and fails with 'Resource
+# not accessible').
+name: scope-drift
+
+on:
+  pull_request:
+
+jobs:
+  scope-drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: the check diffs the payload's exact
+          # base.sha..head.sha, both ancestors of the merge ref the
+          # default (depth-1) checkout would not carry.
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: scope-drift check
+        run: |
+          set -euo pipefail
+          go build -o liaisely-scope ./cmd/liaisely
+          BASE_SHA=$(jq -r .pull_request.base.sha "$GITHUB_EVENT_PATH")
+          HEAD_SHA=$(jq -r .pull_request.head.sha "$GITHUB_EVENT_PATH")
+          # The carry travels in the PR body — read it from the event
+          # payload (no API call, no token).
+          BODY=$(jq -r .pull_request.body "$GITHUB_EVENT_PATH")
+          # The carry: the pinned Scope: line (AGENTS.md). A missing
+          # line is a drift hit before the diff runs.
+          if ! printf '%s\n' "$BODY" | grep -q '^Scope:'; then
+            echo "scope-drift: the PR body has no Scope: line — the declared scope must travel with the PR (AGENTS.md, 'How changes ship'): 'Scope: <space-separated globs>' or 'Scope:' for the default scope."
+            exit 1
+          fi
+          SCOPE=$(printf '%s\n' "$BODY" | grep -m1 '^Scope:' | sed 's/^Scope: *//')
+          ./liaisely-scope scope check \
+            --base "$BASE_SHA" --head "$HEAD_SHA" --scope "$SCOPE"

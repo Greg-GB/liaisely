@@ -1,0 +1,79 @@
+# Release — cut a release from a tag (LIA-302).
+#
+# The tag is the version (semver). Pushing v* builds the binary for the release's
+# platforms and attaches it — with sha256SUMS — to a GitHub release, so
+# users download a binary instead of building from source.
+#
+# The tag is stamped into the build identity via -X main.tag
+# (cmd/liaisely/main.go, LIA-296): Go 1.26 does not stamp vcs.tag on
+# main-module builds, so the release's identity — v0.1.0+<12-char sha> —
+# comes from the stamp; the commit rides the buildinfo's vcs.revision
+# (the checkout is a clean VCS tree).
+#
+# No tests here: the tag rides a CI-green main (ci.yml is the merge gate);
+# the release builds exactly what CI verified.
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          # Pinned like ci.yml: the release binary is a supply-chain
+          # artifact, built on the same known-safe stdlib release as the
+          # standing bar (1.26.11, LIA-257).
+          go-version: '1.26.11'
+
+      - name: Cross-compile (linux/darwin/windows x amd64/arm64)
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for pair in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os=${pair%/*}; arch=${pair#*/}
+            ext=
+            [ "$os" = windows ] && ext=.exe
+            # modernc.org/sqlite is pure Go: CGO_ENABLED=0 makes every
+            # target a static binary, no cross toolchain needed.
+            GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath \
+              -ldflags="-s -w -X main.tag=${GITHUB_REF_NAME}" \
+              -o "dist/liaisely_${os}_${arch}${ext}" ./cmd/liaisely
+          done
+          ls -l dist/
+
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum liaisely_* > sha256SUMS
+          cat sha256SUMS
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Notes: the commits since the previous tag. The first release
+          # has no previous tag (describe of HEAD^ finds nothing) — a
+          # whole-history list would be noise.
+          if PREV=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null); then
+            NOTES=$(git log --oneline "${PREV}..HEAD")
+          else
+            NOTES="First tagged release. The binary's identity is \`${GITHUB_REF_NAME}+<sha>\` (\`liaisely version\`)."
+          fi
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes "$NOTES" \
+            dist/liaisely_* dist/sha256SUMS

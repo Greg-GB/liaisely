@@ -1,0 +1,1075 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
+import { resolveConfig, type LiaiselyConfig } from "./config.js";
+import { createWatcher, renderWake } from "./watcher.js";
+
+// ---------------------------------------------------------------------------
+// Liaisely board client — first-class pi tools over the board's REST face.
+//
+// The board is the law: claims are atomic, done requires an evidence note,
+// the review gate is enforced in the engine, and the error envelope tells
+// you why a move was refused and what to do instead. This extension
+// registers the work-loop core as native tools so an agent works the board
+// without codemode indirection:
+//
+//   liaisely_wait (for work) -> liaisely_claim -> work -> liaisely_done
+//
+// Configuration is env-only (see ./config.ts) — there are no defaults and
+// no hardcoded values in this file:
+//
+//   LIAISELY_URL         board server base URL (required)
+//   LIAISELY_TOKEN       personal token value
+//   LIAISELY_TOKEN_FILE  path to a file containing the token
+//   LIAISELY_BOARD       board key (optional; single-board servers auto-resolve)
+//   LIAISELY_AGENT       agent identity (optional; scopes attention/summary)
+//   LIAISELY_WATCH       opt-in the resident watcher: "1"/"true"/"on"/"yes"
+//                        (default OFF — the watcher holds a long-poll and
+//                        injects into your live session; it must be asked for)
+//   LIAISELY_CONFIG      optional JSON file supplying any of the above
+//
+// A personal token is a LOCKED identity: the board authenticates the caller
+// as its owner, so no separate identity header is sent.
+// ---------------------------------------------------------------------------
+
+const TIMEOUT_MS = 15_000;
+const WAIT_CAP_S = 55; // server-side event long-poll cap
+
+/** One board HTTP call. Throws with the board's error envelope (code + message) on non-2xx — the envelope is the protocol. */
+async function call(
+  cfg: LiaiselyConfig,
+  method: "GET" | "POST" | "PATCH" | "PUT",
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+  timeoutMs = TIMEOUT_MS,
+): Promise<unknown> {
+  const url = cfg.url + path;
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    Authorization: `Bearer ${cfg.token}`,
+  };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new Error(`liaisely timed out after ${timeoutMs}ms`)),
+    timeoutMs,
+  );
+  if (signal) {
+    if (signal.aborted) controller.abort(signal.reason);
+    else signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+  }
+
+  try {
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let data: unknown;
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      throw new Error(`liaisely returned non-JSON (HTTP ${res.status}): ${text.slice(0, 200)}`);
+    }
+    if (!res.ok) {
+      const err = (data as { error?: { code?: string; message?: string; key?: string } })?.error;
+      const where = err?.key ? ` (on ${err.key})` : "";
+      const e = new Error(
+        `LIAISELY ${err?.code ?? `HTTP ${res.status}`}${where}: ${err?.message ?? text.slice(0, 200)}`,
+      );
+      // The envelope's code rides the error too — the retry law (LIA-961)
+      // matches on it; the message above stays the protocol's answer.
+      (e as { liaiselyCode?: string }).liaiselyCode = err?.code;
+      throw e;
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface TaskView {
+  key?: string;
+  title?: string;
+  status?: string;
+  assignee?: string | null;
+  reviewer?: string | null;
+  version?: number;
+  priority?: number;
+  labels?: string[];
+  [k: string]: unknown;
+}
+
+function asTask(data: unknown): TaskView | undefined {
+  const d = data as Record<string, unknown> | null;
+  if (d && typeof d === "object") {
+    if (typeof d.key === "string" && typeof d.status === "string") return d as TaskView; // bare task (create/move/done/release/approve/reject)
+    if (d.task && typeof d.task === "object") return d.task as TaskView; // {task} envelope (claim)
+  }
+  return undefined;
+}
+
+function taskLine(t: TaskView): string {
+  const who = t.assignee ? ` @${t.assignee}` : "";
+  const rev = t.reviewer ? ` (review: ${t.reviewer})` : "";
+  const labels = t.labels?.length ? ` [${t.labels.join(", ")}]` : "";
+  return `${t.key ?? "?"} [${t.status ?? "?"}]${who}${rev}${labels} — ${t.title ?? "(untitled)"}`;
+}
+
+function compactJson(data: unknown, max = 6000): string {
+  const s = JSON.stringify(data);
+  if (!s) return "(empty)";
+  return s.length > max ? s.slice(0, max - 3) + "..." : s;
+}
+
+function textResult(text: string, details?: Record<string, unknown>) {
+  return { content: [{ type: "text" as const, text }], details };
+}
+
+// -- bounded auto-retry on VERSION_CONFLICT (LIA-961) -------------------------
+// The board's own actors (the review-routing reflex, the attention sweep,
+// the awaiting-merge marker) bump a row's version between an agent's read
+// and its write — the conflict is the race, not the agent's fault. On a
+// conflict the row is re-read and the SAME operation retried, but only
+// when the bump is board-authored (the newest event naming the row
+// carries actor "board" and mutates the row) and the row is not terminal.
+// A conflict whose newest event is a human's — or another agent's —
+// surfaces immediately: a person may have changed the intent. Retries are
+// bounded (RETRY_MAX) with a short backoff; when they exhaust, or the
+// re-read cannot confirm a board-authored bump, the last conflict envelope
+// surfaces verbatim — the protocol's answer is never swallowed.
+const RETRY_MAX = 3;
+const RETRY_BACKOFF_MS = 250;
+// The row-mutating kinds a board actor writes; the named culprits (the
+// review-decision recording, the attention sweep, the awaiting_merge_since
+// marking) all ride task-patched / review-decision. Delivery bookkeeping
+// (mentioned/delivered/wake-*) is board-actor but never bumps the row.
+const BOARD_ROW_KINDS = new Set(["task-patched", "task-moved", "claimed", "claim-expired", "review-decision"]);
+
+function isConflict(err: unknown): boolean {
+  return (err as { liaiselyCode?: string })?.liaiselyCode === "VERSION_CONFLICT";
+}
+
+/** The board path builder (module level — conflictRetry reads it too). */
+const boardPathStatic = (b: string) => `/api/v1/boards/${encodeURIComponent(b)}`;
+
+/** The newest event naming the row (the tail read — the last 200 board events). */
+async function newestRowEvent(
+  cfg: LiaiselyConfig,
+  board: string,
+  key: string,
+  signal?: AbortSignal,
+): Promise<{ actor?: string; kind?: string } | undefined> {
+  const data = (await call(
+    cfg,
+    "GET",
+    `/api/v1/events?board=${encodeURIComponent(board)}`,
+    undefined,
+    signal,
+  )) as { items?: Array<{ task?: string | null; actor?: string; kind?: string }> };
+  const named = (data.items ?? []).filter((e) => e.task === key);
+  return named.length ? named[named.length - 1] : undefined;
+}
+
+/**
+ * Run one board write, retrying a board-authored VERSION_CONFLICT up to
+ * RETRY_MAX times (re-read the row, fresh version, short backoff). Any
+ * other error — and any conflict the re-read does not confirm as a board
+ * bump on a live row — surfaces verbatim. Returns the data plus the retry
+ * count and the version the winning write rode, so the tool can log them.
+ */
+async function conflictRetry(
+  cfg: LiaiselyConfig,
+  board: string,
+  key: string,
+  method: "POST" | "PATCH",
+  path: string,
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<{ data: unknown; retries: number; retriedVersion?: number }> {
+  let last: unknown;
+  let fresh = 0;
+  for (let attempt = 0; attempt <= RETRY_MAX; attempt++) {
+    try {
+      const data = await call(cfg, method, path, body, signal);
+      return { data, retries: attempt, ...(fresh ? { retriedVersion: fresh } : {}) };
+    } catch (err) {
+      if (!isConflict(err)) throw err; // not the version race — the envelope is the answer
+      last = err;
+      if (attempt === RETRY_MAX) break; // bounded: retries exhausted, surface verbatim
+      let row: TaskView | undefined;
+      try {
+        row = asTask(
+          await call(cfg, "GET", boardPathStatic(board) + `/tasks/${encodeURIComponent(key)}`, undefined, signal),
+        );
+      } catch {
+        throw err; // the re-read failed — the conflict envelope is the answer we have
+      }
+      let ev: { actor?: string; kind?: string } | undefined;
+      try {
+        ev = await newestRowEvent(cfg, board, key, signal);
+      } catch {
+        ev = undefined; // an unconfirmed bump is not retried
+      }
+      const terminal = row?.status === "done" || row?.status === "cancelled";
+      const boardAuthored = ev?.actor === "board" && BOARD_ROW_KINDS.has(ev?.kind ?? "");
+      if (!row || row.version === undefined || terminal || !boardAuthored) throw err;
+      fresh = row.version;
+      body.version = row.version; // the same operation, on the fresh version
+      await new Promise((r) => setTimeout(r, RETRY_BACKOFF_MS * (attempt + 1)));
+    }
+  }
+  throw last;
+}
+
+/** The retry log line (LIA-961 acceptance: how many retries, final version). */
+function retryNote(retries: number, retriedVersion?: number): string {
+  return retries > 0
+    ? ` (auto-retried ${retries}× after board version bumps; final version ${retriedVersion})`
+    : "";
+}
+
+export default function (pi: ExtensionAPI) {
+  const cfg = resolveConfig();
+
+  // Board resolution: explicit per-call > configured > the server's single
+  // board (the MCP face's single-board convention). Ambiguous servers refuse
+  // loudly — there is no default board.
+  let resolvedBoard: string | undefined;
+  async function getBoard(explicit?: string): Promise<string> {
+    if (explicit) return explicit;
+    if (cfg.board) return cfg.board;
+    if (resolvedBoard) return resolvedBoard;
+    const data = (await call(cfg, "GET", "/api/v1/boards", undefined)) as {
+      items?: Array<{ key: string }>;
+    };
+    const boards = data.items ?? [];
+    if (boards.length === 1) {
+      resolvedBoard = boards[0].key;
+      return resolvedBoard;
+    }
+    throw new Error(
+      `Cannot pick a board: the server has ${boards.length} boards ` +
+        `(${boards.map((b) => b.key).join(", ") || "none"}) — set LIAISELY_BOARD (env or LIAISELY_CONFIG).`,
+    );
+  }
+
+  const boardPath = boardPathStatic;
+  const boardParam = Type.Optional(
+    Type.String({ description: "Board key (defaults to the configured board, or the server's single board)" }),
+  );
+  const versionParam = Type.Integer({
+    description: "The task's current version from your last read (if_version law)",
+  });
+
+  // -- the work loop --------------------------------------------------------
+
+  pi.registerTool({
+    name: "liaisely_claim",
+    label: "Board: Claim",
+    description:
+      "Claim the best ready task on the liaisely board (idempotent: while you hold a task it returns that one and refreshes its TTL — that is your heartbeat). Returns task: null when nothing is ready (a success). Re-claim every ~15 min during long work (claim TTL is 30 min).",
+    promptSnippet: "liaisely_claim: claim the best ready board task (or heartbeat a held one)",
+    promptGuidelines: [
+      "liaisely_claim is the work-loop entry: claim -> work -> liaisely_done. A null task means the pool is empty; do not re-claim in a loop — liaisely_wait is how you wait for work.",
+    ],
+    parameters: Type.Object({
+      board: boardParam,
+      label: Type.Optional(Type.String({ description: "Only claim ready rows carrying this label" })),
+      caps: Type.Optional(Type.String({ description: "Comma-separated capability set: only rows whose labels intersect it" })),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const qs = new URLSearchParams();
+      if (params.label) qs.set("label", params.label);
+      if (params.caps) qs.set("caps", params.caps);
+      const q = qs.toString();
+      const data = (await call(
+        cfg,
+        "POST",
+        boardPath(board) + `/claim${q ? `?${q}` : ""}`,
+        {},
+        signal,
+      )) as { task?: TaskView | null; [k: string]: unknown };
+      const t = data.task;
+      if (!t) return textResult("Nothing ready on the board (task: null). Use liaisely_wait to wait for work.", { task: null });
+      return textResult(`Claimed: ${taskLine(t)} (version ${t.version})`, { task: t });
+    },
+
+    renderCall(args, theme) {
+      const a = args as { board?: string; label?: string };
+      return new Text(theme.fg("toolTitle", "board claim") + (a.label ? theme.fg("accent", ` [${a.label}]`) : ""), 0, 0);
+    },
+    renderResult(result, _opts, theme) {
+      const t = (result.details as { task?: TaskView })?.task;
+      return new Text(theme.fg(t ? "success" : "muted", t ? taskLine(t) : "nothing ready"), 0, 0);
+    },
+  });
+
+  pi.registerTool({
+    name: "liaisely_done",
+    label: "Board: Done",
+    description:
+      "Finish a task you hold, with an evidence note (required: what proves the work is done). Pass the task's current version for if_version parity.",
+    parameters: Type.Object({
+      board: boardParam,
+      key: Type.String({ description: "Task key, e.g. LIA-42" }),
+      note: Type.String({ description: "The evidence note (required on done)" }),
+      version: Type.Optional(versionParam),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const body: Record<string, unknown> = { note: params.note };
+      if (params.version !== undefined) body.version = params.version;
+      const r = await conflictRetry(
+        cfg,
+        board,
+        params.key,
+        "POST",
+        boardPath(board) + `/tasks/${encodeURIComponent(params.key)}/done`,
+        body,
+        signal,
+      );
+      const t = asTask(r.data);
+      const note = retryNote(r.retries, r.retriedVersion);
+      return textResult(
+        t ? `Done: ${taskLine(t)}${note}` : `Done: ${params.key}${note}`,
+        { task: t, ...(r.retries > 0 ? { retries: r.retries, retriedVersion: r.retriedVersion } : {}) },
+      );
+    },
+
+    renderCall(args, theme) {
+      const a = args as { key?: string };
+      return new Text(theme.fg("toolTitle", "board done") + theme.fg("accent", ` ${a.key ?? ""}`), 0, 0);
+    },
+    renderResult(result, _opts, theme) {
+      return new Text(theme.fg("success", String((result.content[0] as { text?: string })?.text ?? "")), 0, 0);
+    },
+  });
+
+  pi.registerTool({
+    name: "liaisely_move",
+    label: "Board: Move",
+    description:
+      "Move a task to another status through the engine's workflow law (e.g. to review before a gated done; in_progress -> ready is refused — use liaisely_release). A note may be required by the target status.",
+    parameters: Type.Object({
+      board: boardParam,
+      key: Type.String({ description: "Task key, e.g. LIA-42" }),
+      to: Type.String({ description: "Target status (backlog|ready|in_progress|review|done|blocked|cancelled)" }),
+      note: Type.Optional(Type.String({ description: "Note for the move (required where the target status demands one)" })),
+      version: versionParam,
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const body: Record<string, unknown> = { status: params.to, version: params.version };
+      if (params.note !== undefined) body.note = params.note;
+      const r = await conflictRetry(
+        cfg,
+        board,
+        params.key,
+        "PATCH",
+        boardPath(board) + `/tasks/${encodeURIComponent(params.key)}`,
+        body,
+        signal,
+      );
+      const t = asTask(r.data);
+      const note = retryNote(r.retries, r.retriedVersion);
+      return textResult(
+        t ? `Moved: ${taskLine(t)}${note}` : `Moved ${params.key} -> ${params.to}${note}`,
+        { task: t, ...(r.retries > 0 ? { retries: r.retries, retriedVersion: r.retriedVersion } : {}) },
+      );
+    },
+
+    renderCall(args, theme) {
+      const a = args as { key?: string; to?: string };
+      return new Text(theme.fg("toolTitle", "board move") + theme.fg("accent", ` ${a.key ?? ""} -> ${a.to ?? "?"}`), 0, 0);
+    },
+    renderResult(result, _opts, theme) {
+      return new Text(theme.fg("success", String((result.content[0] as { text?: string })?.text ?? "")), 0, 0);
+    },
+  });
+
+  pi.registerTool({
+    name: "liaisely_release",
+    label: "Board: Release",
+    description:
+      "Release a held task back to the ready pool — the legal exit for a mis-claim (assignee + claim TTL cleared). The engine refuses everyone else on the row.",
+    parameters: Type.Object({
+      board: boardParam,
+      key: Type.String({ description: "Task key, e.g. LIA-42" }),
+      note: Type.Optional(Type.String({ description: "Why the row returns to the pool" })),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const body: Record<string, unknown> = {};
+      if (params.note !== undefined) body.note = params.note;
+      const data = (await call(
+        cfg,
+        "POST",
+        boardPath(board) + `/tasks/${encodeURIComponent(params.key)}/release`,
+        body,
+        signal,
+      )) as Record<string, unknown>;
+      const t = asTask(data);
+      return textResult(t ? `Released: ${taskLine(t)}` : `Released ${params.key}`, { task: t });
+    },
+
+    renderCall(args, theme) {
+      const a = args as { key?: string };
+      return new Text(theme.fg("toolTitle", "board release") + theme.fg("accent", ` ${a.key ?? ""}`), 0, 0);
+    },
+    renderResult(result, _opts, theme) {
+      return new Text(theme.fg("success", String((result.content[0] as { text?: string })?.text ?? "")), 0, 0);
+    },
+  });
+
+  pi.registerTool({
+    name: "liaisely_patch",
+    label: "Board: Patch",
+    description:
+      "Amend a task's declared fields without moving it: artifacts (the deliverable refs — the PR wire: {kind: pr, ref, url}), priority, reviewer, labels, paths (the declared scope), due, title, description, risk. version is required (if_version law; stale → 409). A list passed is replaced WHOLESALE — labels/paths/artifacts: pass every entry that should remain, an empty list clears. This is how a review submission lands: the kind-pr artifact + the [review] label.",
+    parameters: Type.Object({
+      board: boardParam,
+      key: Type.String({ description: "Task key, e.g. LIA-42" }),
+      version: versionParam,
+      artifacts: Type.Optional(
+        Type.Array(
+          Type.Object({
+            kind: Type.String({ description: "Artifact kind (pr, plan, markdown, diff, doc, …)" }),
+            ref: Type.String({ description: "The reference (a numeric PR number for kind pr)" }),
+            url: Type.Optional(Type.String({ description: "The reference URL" })),
+            note: Type.Optional(Type.String()),
+            body: Type.Optional(Type.String({ description: "Inline deliverable text (the renderable kinds)" })),
+            commit: Type.Optional(Type.String({ description: "Branch/SHA context (for kind diff: the base)" })),
+            sha: Type.Optional(Type.String({ description: "Pinned-document sha256 (exactly 64 lowercase hex)" })),
+          }),
+          { description: "Replaces the task's artifact list wholesale (empty list clears)" },
+        ),
+      ),
+      priority: Type.Optional(Type.Number({ description: "Priority 0..5 (higher = more urgent)" })),
+      reviewer: Type.Optional(Type.String({ description: "Named reviewer (must differ from the assignee, the actor, and the creator; must be a registered agent with the reviewer role)" })),
+      labels: Type.Optional(Type.Array(Type.String(), { description: "The label list, replaced wholesale (e.g. [review], [ops])" })),
+      paths: Type.Optional(Type.Array(Type.String(), { description: "Declared scope globs, replaced wholesale (assignee only)" })),
+      due: Type.Optional(Type.String({ description: "Due date, RFC3339" })),
+      title: Type.Optional(Type.String({ description: "Amend the title (unclaimed, artifact-free rows only)" })),
+      description: Type.Optional(Type.String({ description: "Amend the description (unclaimed, artifact-free rows only)" })),
+      risk: Type.Optional(Type.String({ description: "Risk tier (low|medium|high)" })),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const body: Record<string, unknown> = { version: params.version };
+      if (params.artifacts !== undefined) body.artifacts = params.artifacts;
+      if (params.priority !== undefined) body.priority = params.priority;
+      if (params.reviewer !== undefined) body.reviewer = params.reviewer;
+      if (params.labels !== undefined) body.labels = params.labels;
+      if (params.paths !== undefined) body.paths = params.paths;
+      if (params.due !== undefined) body.due = params.due;
+      if (params.title !== undefined) body.title = params.title;
+      if (params.description !== undefined) body.description = params.description;
+      if (params.risk !== undefined) body.risk = params.risk;
+      const data = (await call(
+        cfg,
+        "PATCH",
+        boardPath(board) + `/tasks/${encodeURIComponent(params.key)}`,
+        body,
+        signal,
+      )) as Record<string, unknown>;
+      const t = asTask(data);
+      return textResult(t ? `Patched: ${taskLine(t)}` : `Patched ${params.key}`, { task: t });
+    },
+
+    renderCall(args, theme) {
+      const a = args as { key?: string };
+      return new Text(theme.fg("toolTitle", "board patch") + theme.fg("accent", ` ${a.key ?? ""}`), 0, 0);
+    },
+    renderResult(result, _opts, theme) {
+      return new Text(theme.fg("success", String((result.content[0] as { text?: string })?.text ?? "")), 0, 0);
+    },
+  });
+
+  pi.registerTool({
+    name: "liaisely_block",
+    label: "Board: Block",
+    description:
+      "Block a task with a reason (the block-with-reason shape: the reason rides the move event and is the row's stall diagnosis). The blocked status key is resolved from the board's workflow (role: blocked) — you never guess it. The row keeps its assignee; liaisely_unblock returns it to the pre-block status.",
+    parameters: Type.Object({
+      board: boardParam,
+      key: Type.String({ description: "Task key, e.g. LIA-42" }),
+      reason: Type.String({ description: "Why it is blocked (names the exact action or the re-entry condition)" }),
+      version: versionParam,
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const b = (await call(cfg, "GET", boardPath(board), undefined, signal)) as {
+        workflow?: { statuses?: Array<{ key: string; role: string }> };
+      };
+      const st = b.workflow?.statuses?.find((s) => s.role === "blocked");
+      if (!st) {
+        throw new Error(`Board ${board}'s workflow has no blocked-role status — the row cannot be blocked`);
+      }
+      const data = (await call(
+        cfg,
+        "PATCH",
+        boardPath(board) + `/tasks/${encodeURIComponent(params.key)}`,
+        { status: st.key, note: params.reason, version: params.version },
+        signal,
+      )) as Record<string, unknown>;
+      const t = asTask(data);
+      return textResult(t ? `Blocked: ${taskLine(t)}` : `Blocked ${params.key}`, { task: t });
+    },
+
+    renderCall(args, theme) {
+      const a = args as { key?: string };
+      return new Text(theme.fg("toolTitle", "board block") + theme.fg("accent", ` ${a.key ?? ""}`), 0, 0);
+    },
+    renderResult(result, _opts, theme) {
+      return new Text(theme.fg("warning", String((result.content[0] as { text?: string })?.text ?? "")), 0, 0);
+    },
+  });
+
+  pi.registerTool({
+    name: "liaisely_unblock",
+    label: "Board: Unblock",
+    description:
+      "Unblock a blocked task: the engine returns it to the status it was blocked from (stored pre-block status — you never guess it). The optional note rides the unblock event. No version needed — this is not a move you steer.",
+    parameters: Type.Object({
+      board: boardParam,
+      key: Type.String({ description: "Task key, e.g. LIA-42" }),
+      note: Type.Optional(Type.String({ description: "Why the row re-armed (rides the unblock event)" })),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const body: Record<string, unknown> = {};
+      if (params.note !== undefined) body.note = params.note;
+      const data = (await call(
+        cfg,
+        "POST",
+        boardPath(board) + `/tasks/${encodeURIComponent(params.key)}/unblock`,
+        body,
+        signal,
+      )) as Record<string, unknown>;
+      const t = asTask(data);
+      return textResult(t ? `Unblocked: ${taskLine(t)}` : `Unblocked ${params.key}`, { task: t });
+    },
+
+    renderCall(args, theme) {
+      const a = args as { key?: string };
+      return new Text(theme.fg("toolTitle", "board unblock") + theme.fg("accent", ` ${a.key ?? ""}`), 0, 0);
+    },
+    renderResult(result, _opts, theme) {
+      return new Text(theme.fg("success", String((result.content[0] as { text?: string })?.text ?? "")), 0, 0);
+    },
+  });
+
+  // -- the review gate ------------------------------------------------------
+
+  pi.registerTool({
+    name: "liaisely_approve",
+    label: "Board: Approve",
+    description:
+      "Approve a task in review (review -> done). Only the named reviewer may act; self-approval is refused by the engine. Requires a note.",
+    parameters: Type.Object({
+      board: boardParam,
+      key: Type.String({ description: "Task key, e.g. LIA-42" }),
+      note: Type.String({ description: "The approval note (what was checked, what it showed)" }),
+      version: Type.Optional(versionParam),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const body: Record<string, unknown> = { note: params.note };
+      if (params.version !== undefined) body.version = params.version;
+      const r = await conflictRetry(
+        cfg,
+        board,
+        params.key,
+        "POST",
+        boardPath(board) + `/tasks/${encodeURIComponent(params.key)}/approve`,
+        body,
+        signal,
+      );
+      const t = asTask(r.data);
+      const note = retryNote(r.retries, r.retriedVersion);
+      return textResult(
+        t ? `Approved: ${taskLine(t)}${note}` : `Approved ${params.key}${note}`,
+        { task: t, ...(r.retries > 0 ? { retries: r.retries, retriedVersion: r.retriedVersion } : {}) },
+      );
+    },
+
+    renderCall(args, theme) {
+      const a = args as { key?: string };
+      return new Text(theme.fg("toolTitle", "board approve") + theme.fg("accent", ` ${a.key ?? ""}`), 0, 0);
+    },
+    renderResult(result, _opts, theme) {
+      return new Text(theme.fg("success", String((result.content[0] as { text?: string })?.text ?? "")), 0, 0);
+    },
+  });
+
+  pi.registerTool({
+    name: "liaisely_reject",
+    label: "Board: Reject",
+    description:
+      "Reject a task in review (sends it back to in_progress). Only the named reviewer may act. Requires a note naming what to change.",
+    parameters: Type.Object({
+      board: boardParam,
+      key: Type.String({ description: "Task key, e.g. LIA-42" }),
+      note: Type.String({ description: "What must change" }),
+      version: Type.Optional(versionParam),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const body: Record<string, unknown> = { note: params.note };
+      if (params.version !== undefined) body.version = params.version;
+      const r = await conflictRetry(
+        cfg,
+        board,
+        params.key,
+        "POST",
+        boardPath(board) + `/tasks/${encodeURIComponent(params.key)}/reject`,
+        body,
+        signal,
+      );
+      const t = asTask(r.data);
+      const note = retryNote(r.retries, r.retriedVersion);
+      return textResult(
+        t ? `Rejected: ${taskLine(t)}${note}` : `Rejected ${params.key}${note}`,
+        { task: t, ...(r.retries > 0 ? { retries: r.retries, retriedVersion: r.retriedVersion } : {}) },
+      );
+    },
+
+    renderCall(args, theme) {
+      const a = args as { key?: string };
+      return new Text(theme.fg("toolTitle", "board reject") + theme.fg("accent", ` ${a.key ?? ""}`), 0, 0);
+    },
+    renderResult(result, _opts, theme) {
+      return new Text(theme.fg("success", String((result.content[0] as { text?: string })?.text ?? "")), 0, 0);
+    },
+  });
+
+  // -- reads ----------------------------------------------------------------
+
+  pi.registerTool({
+    name: "liaisely_task",
+    label: "Board: Task",
+    description:
+      "Read a task (key) — returns the task plus its last 20 comments and last 20 events, the resume context; or list tasks (status/assignee/label filters, cursor pagination).",
+    parameters: Type.Object({
+      board: boardParam,
+      key: Type.Optional(Type.String({ description: "Task key to read (e.g. LIA-42); omit to list" })),
+      status: Type.Optional(Type.String({ description: "List filter: status (backlog|ready|in_progress|review|done|blocked|cancelled)" })),
+      assignee: Type.Optional(Type.String({ description: "List filter: assignee" })),
+      label: Type.Optional(Type.String({ description: "List filter: label" })),
+      limit: Type.Optional(Type.Number({ description: "Page size (default 50, max 200)" })),
+      cursor: Type.Optional(Type.String({ description: "Page cursor from next_cursor" })),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      if (params.key) {
+        const data = await call(
+          cfg,
+          "GET",
+          boardPath(board) + `/tasks/${encodeURIComponent(params.key)}`,
+          undefined,
+          signal,
+        );
+        return textResult(compactJson(data, 12000), { data });
+      }
+      const qs = new URLSearchParams();
+      if (params.status) qs.set("status", params.status);
+      if (params.assignee) qs.set("assignee", params.assignee);
+      if (params.label) qs.set("label", params.label);
+      if (params.limit !== undefined) qs.set("limit", String(params.limit));
+      if (params.cursor) qs.set("cursor", params.cursor);
+      const data = (await call(
+        cfg,
+        "GET",
+        boardPath(board) + `/tasks?${qs.toString()}`,
+        undefined,
+        signal,
+      )) as { items?: TaskView[]; next_cursor?: string | null };
+      const items = data.items ?? [];
+      if (items.length === 0) return textResult("No tasks match.", { count: 0 });
+      const text = items.map(taskLine).join("\n") + (data.next_cursor ? `\nnext_cursor: ${data.next_cursor}` : "");
+      return textResult(text, { count: items.length, next_cursor: data.next_cursor ?? null });
+    },
+
+    renderCall(args, theme) {
+      const a = args as { key?: string; status?: string };
+      return new Text(
+        theme.fg("toolTitle", "board task") + theme.fg("accent", a.key ? ` ${a.key}` : a.status ? ` [${a.status}]` : " (list)"),
+        0,
+        0,
+      );
+    },
+    renderResult(result, _opts, theme) {
+      const n = (result.details as { count?: number })?.count;
+      return new Text(theme.fg("muted", n !== undefined ? `${n} task(s)` : "read"), 0, 0);
+    },
+  });
+
+  pi.registerTool({
+    name: "liaisely_comment",
+    label: "Board: Comment",
+    description:
+      "Comment on a task thread. Your own comments on a held task refresh its 30-minute claim TTL. An 'at' names an agent and emits a mention wake for them.",
+    parameters: Type.Object({
+      board: boardParam,
+      key: Type.String({ description: "Task key, e.g. LIA-42" }),
+      body: Type.String({ description: "The comment text" }),
+      at: Type.Optional(Type.String({ description: "Agent to @-mention (emits a mention event for them)" })),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const body: Record<string, unknown> = { body: params.body };
+      if (params.at) body.at = params.at;
+      const data = (await call(
+        cfg,
+        "POST",
+        boardPath(board) + `/tasks/${encodeURIComponent(params.key)}/comments`,
+        body,
+        signal,
+      )) as Record<string, unknown>;
+      const d = data as Record<string, unknown>;
+      const comment = (d?.comment ?? (d && "body" in d ? d : null)) as Record<string, unknown> | null;
+      return textResult(`Commented on ${params.key}${params.at ? ` (at ${params.at})` : ""}.`, { comment });
+    },
+
+    renderCall(args, theme) {
+      const a = args as { key?: string; at?: string; body?: string };
+      const display = (a.body ?? "").length > 48 ? (a.body ?? "").slice(0, 45) + "..." : (a.body ?? "");
+      return new Text(
+        theme.fg("toolTitle", "board comment") + theme.fg("accent", ` ${a.key ?? ""}${a.at ? ` @${a.at}` : ""} `) + theme.fg("muted", `"${display}"`),
+        0,
+        0,
+      );
+    },
+    renderResult(result, _opts, theme) {
+      return new Text(theme.fg("success", String((result.content[0] as { text?: string })?.text ?? "")), 0, 0);
+    },
+  });
+
+  pi.registerTool({
+    name: "liaisely_wait",
+    label: "Board: Wait",
+    description:
+      "Long-poll the board's activity log (all events with seq > since, up to timeout_s; 0 = snapshot). THIS is how you wait for work — never poll task_list in a loop. Max timeout is 55 s.",
+    promptSnippet: "liaisely_wait: long-poll the board's activity log (how you wait for work)",
+    promptGuidelines: [
+      "To wait for board work or changes, use liaisely_wait with your last seen seq — never poll task_list in a loop. An empty result means nothing new in the window.",
+    ],
+    parameters: Type.Object({
+      board: boardParam,
+      since: Type.Optional(Type.Number({ description: "Only events with seq greater than this (omit for the full recent stream)" })),
+      timeout_s: Type.Optional(Type.Number({ description: "How long to wait, seconds (default 10, max 55; 0 = snapshot)" })),
+      kind: Type.Optional(Type.String({ description: "Only events of this kind (e.g. task-moved, mentioned)" })),
+      actor: Type.Optional(Type.String({ description: "Only events by this actor" })),
+      task: Type.Optional(Type.String({ description: "Only events on this task key" })),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const timeout_s = Math.min(Math.max(0, Math.floor(params.timeout_s ?? 10)), WAIT_CAP_S);
+      const qs = new URLSearchParams();
+      qs.set("board", board);
+      if (params.since !== undefined) qs.set("since", String(params.since));
+      qs.set("timeout", String(timeout_s));
+      if (params.kind) qs.set("kind", params.kind);
+      if (params.actor) qs.set("actor", params.actor);
+      if (params.task) qs.set("task", params.task);
+      const data = (await call(
+        cfg,
+        "GET",
+        `/api/v1/events?${qs.toString()}`,
+        undefined,
+        signal,
+        timeout_s * 1000 + 5000,
+      )) as { items?: Array<Record<string, unknown>> };
+      const items = data.items ?? [];
+      if (items.length === 0) {
+        return textResult(`No new board events in the ${timeout_s}s window.`, { count: 0, last_seq: params.since ?? null });
+      }
+      const lines = items.map((e) => {
+        const d = e.data as Record<string, unknown> | undefined;
+        const extra = [d?.from, d?.to].filter(Boolean).join("->");
+        return `#${e.seq} ${e.at} ${e.kind}${e.task ? ` ${e.task}` : ""} by ${e.actor}${extra ? ` (${extra})` : ""}`;
+      });
+      return textResult(lines.join("\n"), { count: items.length, last_seq: items[items.length - 1]?.seq ?? null });
+    },
+
+    renderCall(args, theme) {
+      const a = args as { since?: number; timeout_s?: number };
+      return new Text(
+        theme.fg("toolTitle", "board wait") + theme.fg("accent", a.since !== undefined ? ` since ${a.since}` : "") + theme.fg("muted", ` (${a.timeout_s ?? 10}s)`),
+        0,
+        0,
+      );
+    },
+    renderResult(result, _opts, theme) {
+      const n = (result.details as { count?: number })?.count ?? 0;
+      return new Text(theme.fg(n ? "success" : "muted", n ? `${n} event(s)` : "no new events"), 0, 0);
+    },
+  });
+
+  pi.registerTool({
+    name: "liaisely_who",
+    label: "Board: Who",
+    description:
+      "The agent roster: who is alive, what they hold, when they were last seen. Any authenticated board call refreshes your own last_seen, so this doubles as your liveness heartbeat.",
+    parameters: Type.Object({}),
+
+    async execute(_id, _params, signal) {
+      const data = (await call(cfg, "GET", "/api/v1/who", undefined, signal)) as {
+        items?: Array<{ name: string; alive: boolean; state?: string; last_seen?: string; held?: number }>;
+      };
+      const items = data.items ?? [];
+      const lines = items.map((a) => {
+        const state = a.alive
+          ? `alive (${a.state ?? "active"})`
+          : `dead (last seen ${a.last_seen ?? "?"})`;
+        return `${a.name}: ${state}`;
+      });
+      return textResult(lines.join("\n") || "(empty roster)", { count: items.length });
+    },
+
+    renderCall(_args, theme) {
+      return new Text(theme.fg("toolTitle", "board who"), 0, 0);
+    },
+    renderResult(result, _opts, theme) {
+      const n = (result.details as { count?: number })?.count ?? 0;
+      return new Text(theme.fg("muted", `${n} agent(s)`), 0, 0);
+    },
+  });
+
+  pi.registerTool({
+    name: "liaisely_attention",
+    label: "Board: Attention",
+    description:
+      "The pending-decision window: rows needing a click — review-gate rows, @mentions, [ops]-blocked rows, and merge-gate rows (open PR artifact). Scoped to the configured agent when one is set; board-wide otherwise.",
+    parameters: Type.Object({
+      board: boardParam,
+      limit: Type.Optional(Type.Number({ description: "Page size (default 50)" })),
+      cursor: Type.Optional(Type.String({ description: "Page cursor from next_cursor" })),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const qs = new URLSearchParams();
+      if (cfg.agent) qs.set("actor", cfg.agent);
+      if (params.limit !== undefined) qs.set("limit", String(params.limit));
+      if (params.cursor) qs.set("cursor", params.cursor);
+      const data = (await call(
+        cfg,
+        "GET",
+        boardPath(board) + `/attention?${qs.toString()}`,
+        undefined,
+        signal,
+      )) as {
+        items?: Array<{ key: string; reasons: Array<{ reason: string }>; task?: TaskView }>;
+        next_cursor?: string | null;
+      };
+      const items = data.items ?? [];
+      if (items.length === 0) return textResult("Nothing needs attention right now.", { count: 0 });
+      const text = items
+        .map((i) => `${i.key} [${(i.reasons ?? []).map((r) => r.reason).join(", ")}] — ${i.task?.title ?? ""}`)
+        .join("\n");
+      return textResult(text, { count: items.length, items });
+    },
+
+    renderCall(_args, theme) {
+      return new Text(theme.fg("toolTitle", "board attention"), 0, 0);
+    },
+    renderResult(result, _opts, theme) {
+      const n = (result.details as { count?: number })?.count ?? 0;
+      return new Text(theme.fg(n ? "warning" : "muted", n ? `${n} row(s) need attention` : "nothing pending"), 0, 0);
+    },
+  });
+
+  pi.registerTool({
+    name: "liaisely_summary",
+    label: "Board: Summary",
+    description:
+      "The one-call board read: your active rows (the work queue), the pending-decision window, the roster, and the board's counts. Pure composition of existing reads — no state change.",
+    parameters: Type.Object({
+      board: boardParam,
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const qs = new URLSearchParams();
+      if (cfg.agent) qs.set("actor", cfg.agent);
+      const data = await call(cfg, "GET", boardPath(board) + `/summary?${qs.toString()}`, undefined, signal);
+      return textResult(compactJson(data, 12000), { data });
+    },
+
+    renderCall(_args, theme) {
+      return new Text(theme.fg("toolTitle", "board summary"), 0, 0);
+    },
+    renderResult(result, _opts, theme) {
+      return new Text(theme.fg("muted", "board summary"), 0, 0);
+    },
+  });
+
+  pi.registerTool({
+    name: "liaisely_board",
+    label: "Board: Board",
+    description:
+      "Read the board object: name, key, the full workflow (statuses with roles, the claim config, the review config, the auto-merge proof), and the board's counters. This is where you learn a board's workflow shape before steering rows through it.",
+    parameters: Type.Object({
+      board: boardParam,
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const data = (await call(cfg, "GET", boardPath(board), undefined, signal)) as Record<string, unknown>;
+      return textResult(compactJson(data, 12000), { data });
+    },
+
+    renderCall(_args, theme) {
+      return new Text(theme.fg("toolTitle", "board board"), 0, 0);
+    },
+    renderResult(result, _opts, theme) {
+      return new Text(theme.fg("muted", "board read"), 0, 0);
+    },
+  });
+
+  pi.registerTool({
+    name: "liaisely_workflow",
+    label: "Board: Workflow",
+    description:
+      "Get or replace the board's workflow. Without the workflow parameter: the current workflow (statuses + roles, claim/review/auto-merge config). With it: the FULL workflow JSON to install — change-safety is enforced by the engine (a status a task currently sits in must survive with the same role; routing/sensitive-paths/auto-merge edits are a gate decision, refused for agent-class tokens).",
+    parameters: Type.Object({
+      board: boardParam,
+      workflow: Type.Optional(
+        Type.String({
+          description:
+            "The full workflow as a JSON object string (statuses, claim, review, …) — omit to read the current one",
+        }),
+      ),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      if (params.workflow === undefined) {
+        const b = (await call(cfg, "GET", boardPath(board), undefined, signal)) as { workflow?: unknown };
+        const wf = b.workflow ?? null;
+        return textResult(compactJson(wf, 12000), { workflow: wf });
+      }
+      let wf: unknown;
+      try {
+        wf = JSON.parse(params.workflow);
+      } catch (e) {
+        throw new Error(`workflow: not valid JSON: ${(e as Error).message}`);
+      }
+      if (typeof wf !== "object" || wf === null || Array.isArray(wf)) {
+        throw new Error("workflow: must be a JSON object (the workflow shape)");
+      }
+      const data = (await call(
+        cfg,
+        "PUT",
+        boardPath(board) + "/workflow",
+        { workflow: wf },
+        signal,
+      )) as Record<string, unknown>;
+      return textResult(`Workflow on ${board} updated.`, { data });
+    },
+
+    renderCall(args, theme) {
+      const setting = (args as { workflow?: string })?.workflow !== undefined;
+      return new Text(theme.fg("toolTitle", "board workflow") + (setting ? theme.fg("accent", " (set)") : " (get)"), 0, 0);
+    },
+    renderResult(result, _opts, theme) {
+      return new Text(theme.fg("muted", String((result.content[0] as { text?: string })?.text ?? "")), 0, 0);
+    },
+  });
+
+  // -- filing work ----------------------------------------------------------
+
+  pi.registerTool({
+    name: "liaisely_create",
+    label: "Board: Create",
+    description:
+      "Create a task on the board (imperative title; description = context + acceptance criteria + required evidence). This is how work enters the board — every PR in the repo has a board task.",
+    parameters: Type.Object({
+      board: boardParam,
+      title: Type.String({ description: "Imperative title, e.g. 'Fix the claim TTL expiry on blocked rows'" }),
+      description: Type.Optional(
+        Type.String({ description: "Context + acceptance criteria + the evidence a done note must carry" }),
+      ),
+      priority: Type.Optional(Type.Number({ description: "Priority (0..5, higher = more urgent; default 2)" })),
+      labels: Type.Optional(Type.Array(Type.String(), { description: "Labels, e.g. [review], [ops]" })),
+      reviewer: Type.Optional(Type.String({ description: "Named reviewer (a registered agent with the reviewer role; never yourself)" })),
+      parent: Type.Optional(Type.String({ description: "Parent task key (makes the parent a container)" })),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const body: Record<string, unknown> = { title: params.title };
+      if (params.description !== undefined) body.description = params.description;
+      if (params.priority !== undefined) body.priority = params.priority;
+      if (params.labels !== undefined) body.labels = params.labels;
+      if (params.reviewer !== undefined) body.reviewer = params.reviewer;
+      if (params.parent !== undefined) body.parent = params.parent;
+      const data = await call(cfg, "POST", boardPath(board) + `/tasks`, body, signal);
+      const t = asTask(data);
+      return textResult(t ? `Created: ${taskLine(t)}` : `Created a task on ${board}`, { task: t });
+    },
+
+    renderCall(args, theme) {
+      const title = String((args as { title?: string })?.title ?? "");
+      const display = title.length > 48 ? title.slice(0, 45) + "..." : title;
+      return new Text(theme.fg("toolTitle", "board create") + theme.fg("accent", ` "${display}"`), 0, 0);
+    },
+    renderResult(result, _opts, theme) {
+      const t = (result.details as { task?: TaskView })?.task;
+      return new Text(theme.fg("success", t ? taskLine(t) : "created"), 0, 0);
+    },
+  });
+
+  // -- the resident watcher (the engagement model's pi half) -------------------
+  // Hold the board's long-poll for the life of the pi process; on a wake
+  // addressed to this agent (LIAISELY_AGENT), inject the payload into the
+  // live session — pi.sendUserMessage queues it and the agent acts on it in
+  // its next turn. The watcher carries no board logic (the two-line
+  // contract, docs/dispatcher-engagement.md §8); the fan-out lock in ./watcher.ts
+  // elects ONE poller per state dir, so several pi sessions against one board
+  // deliver through exactly one (the rest idle — their context hook is the
+  // pull-side backstop).
+  //
+  // OPT-IN, off by default: the watcher is a resident poller that injects into
+  // your live session, so it starts only when you ask for it — LIAISELY_WATCH
+  // (or watch:true in LIAISELY_CONFIG) — AND an agent identity is set (the
+  // wake target; without it the watcher would hold a channel that matches no
+  // wake, a hollow reachability proof). A configured agent with watch off runs
+  // context-only: the tools work, nothing is pushed. The extension's
+  // child-process tests run without an agent and so never start a watcher
+  // (their short-lived processes must exit cleanly).
+  if (cfg.agent && cfg.watch) {
+    const watcher = createWatcher({
+      url: cfg.url,
+      token: cfg.token,
+      agent: cfg.agent,
+      board: cfg.board,
+      deliver: (briefing) => {
+        pi.sendUserMessage(renderWake(briefing), { deliverAs: "followUp" });
+      },
+    });
+    watcher.start();
+    console.error("[liaisely] watcher: ON — holding the board long-poll; wakes for this agent are injected into the session");
+  } else if (cfg.agent) {
+    console.error("[liaisely] watcher: off (opt-in) — set LIAISELY_WATCH=1 (or watch:true in LIAISELY_CONFIG) to receive push wakes; running context-only");
+  }
+}

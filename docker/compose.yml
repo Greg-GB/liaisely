@@ -1,0 +1,101 @@
+# Liaisely board container: one image, built for the host it serves.
+#
+# Usage:
+#
+#   LIAISELY_TOKEN=<generated token> docker compose up -d
+#
+# One board, one port: REST + MCP streamable-HTTP + A2A behind a single
+# bearer token. All board state is the SQLite file in the named volume —
+# a backup is a copy of liaisely-data (stop → copy → restore is
+# byte-for-byte, and the restored export is identical).
+#
+# One image, two services: `liaisely` (serve) and `dispatcher` (the
+# attention dispatcher — the push side of the agent loop). The live shape
+# is serve-only: a plain `up -d` starts only `liaisely`. The dispatcher is
+# an opt-in host-side power mode — `up -d dispatcher` (naming the service
+# enables its profile); docs/operations.md §2 covers its wake channels and
+# verification.
+#
+# The token is shared with the build agent and any MCP/A2A clients on the
+# LAN (the shared token is the identity; per-call agents stamp the
+# audit trail).
+services:
+  liaisely:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        COMMIT: ${LIAISELY_COMMIT:-dev}
+    image: liaisely:latest
+    container_name: liaisely
+    ports:
+      - "8790:8790"
+    environment:
+      # Required: serve refuses a non-loopback listen without a token.
+      LIAISELY_TOKEN: ${LIAISELY_TOKEN:?set LIAISELY_TOKEN in the environment or a .env file}
+      # The deploy marker (LIA-658): the main SHA this deployment was
+      # built from. Set it to the SAME SHA as the COMMIT build-arg
+      # (docs/operations.md §2, the one-command deploy): the
+      # board-health probe's version-lag check compares the binary's
+      # build commit against it, so a stale deploy reads degraded on
+      # the board's own health surface. Unset = no marker (the check
+      # reads "no marker" as ok).
+      LIAISELY_MAIN_REF: ${LIAISELY_MAIN_REF:-}
+      # The auto-merge posture (the perimeter law: the board never
+      # performs an outbound act unless the operator opts in) —
+      # on enables the merge act (the 2026-11-14 path), off (the
+      # default) keeps the policy read-only: refusals recorded, rows
+      # park in the owner's queue (docs/operations.md §11). Unset =
+      # off. Requires a GitHub credential of either kind; with no
+      # credential it is a no-op (no poller, no policy).
+      LIAISELY_AUTO_MERGE: ${LIAISELY_AUTO_MERGE:-}
+    volumes:
+      - liaisely-data:/data
+    restart: unless-stopped
+
+  # The attention dispatcher: `liaisely dispatch` against the serve
+  # service — it consumes the event stream and pushes wakes to the agents'
+  # wake channels, so the loop is push-based instead of poll-only. Opt-in
+  # (profile `dispatcher`): the live shape is serve-only and the product
+  # wake surface is pull-first (`event_wait`). Its state is its own SQLite
+  # file on the shared volume: a container restart picks up at the seeded
+  # cursor (no re-seed, no double-wake).
+  dispatcher:
+    profiles: ["dispatcher"]
+    image: liaisely:latest
+    container_name: liaisely-dispatcher
+    entrypoint: ["/usr/bin/liaisely", "dispatch"]
+    command:
+      - --url
+      - http://liaisely:8790
+      - --board
+      - ${LIAISELY_DISPATCH_BOARD:-liaisely}
+      - --state
+      - /data/dispatch.db
+      - --routing
+      - ${LIAISELY_DISPATCH_ROUTING:-capability}
+      - --triage
+      - ${LIAISELY_DISPATCH_TRIAGE:-off}
+    environment:
+      # Auth to the serve service: strict tokens are ON by default,
+      # so the shared token cannot do work routes — a
+      # dispatcher that must work holds its own personal token
+      # (README, "Pairing an agent").
+      LIAISELY_TOKEN: ${LIAISELY_TOKEN:?set LIAISELY_TOKEN in the environment or a .env file}
+      # Wake channels — each optional: an unset URL = that agent gets layer
+      # 1 only (the wake is recorded + commented, never pushed). The values
+      # are host-specific: keep them in a .env file, never in the repo.
+      LIAISELY_WAKE_OPENCODE: ${LIAISELY_WAKE_OPENCODE:-}
+      LIAISELY_WAKE_OPENCODE_DIR: ${LIAISELY_WAKE_OPENCODE_DIR:-}
+      LIAISELY_WAKE_OPENCODE_AUTH: ${LIAISELY_WAKE_OPENCODE_AUTH:-}
+      LIAISELY_WAKE_HERMES: ${LIAISELY_WAKE_HERMES:-}
+      LIAISELY_WAKE_HERMES_SESSION_ID: ${LIAISELY_WAKE_HERMES_SESSION_ID:-}
+      LIAISELY_WAKE_HERMES_SESSION_KEY: ${LIAISELY_WAKE_HERMES_SESSION_KEY:-}
+    volumes:
+      - liaisely-data:/data
+    depends_on:
+      - liaisely
+    restart: unless-stopped
+
+volumes:
+  liaisely-data:

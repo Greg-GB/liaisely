@@ -1,0 +1,15 @@
+{
+  "name": "liaisely-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --experimental-strip-types --test tests/api.test.ts tests/admin.test.ts tests/admin-cards.test.ts tests/admin-workflow.test.ts tests/admin-wfdiff.test.ts tests/due.test.ts tests/moves.test.ts tests/config.test.ts tests/token-hint.test.ts tests/remember.test.ts tests/url-token.test.ts tests/url-state.test.ts tests/a11y.test.ts tests/search-scope.test.ts tests/assignee-filter.test.ts tests/feed-new.test.ts tests/feed-day.test.ts tests/flow.test.ts tests/ago.test.ts tests/rollups.test.ts tests/overview.test.ts tests/log.test.ts tests/log-sort.test.ts tests/timeline.test.ts tests/attention.test.ts tests/no-native-dialogs.test.ts tests/tokens.test.ts tests/board-window.test.ts tests/board.test.ts tests/reviewer-datalist.test.ts tests/documents.test.ts tests/review-decision.test.ts tests/review-funnel.test.ts tests/doc-event-link.test.ts tests/detail-checklist.test.ts tests/detail-readfirst.test.ts tests/newtask-modal.test.ts tests/md.test.ts tests/why.test.ts tests/card-actions.test.ts tests/col-tabs.test.ts tests/touch-move.test.ts tests/card-tooltips.test.ts tests/palette.test.ts",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "typescript": "^7.0.2"
+  }
+}
