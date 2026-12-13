@@ -1,0 +1,70 @@
+name: Bug report
+description: Report a defect in Liaisely — the engine, a face (CLI/REST/MCP/A2A), or the board page.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Before filing, please check
+        that the behavior is not covered in the docs (`docs/quickstart.md`,
+        `docs/engine-law.md`, `docs/error-codes.md`) and that no open issue
+        already describes it.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug, including any error output or event-log lines. Redact tokens and board data.
+      placeholder: |
+        Steps or commands that led to it, what you observed, and what you
+        expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps or commands someone else can run to see the same behavior.
+      placeholder: |
+        1. Run `liaisely serve --db test.db --listen 127.0.0.1:8790 --token t`
+        2. ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Liaisely version
+      description: The release tag or `liaisely --version` output.
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where did you see it?
+      options:
+        - CLI
+        - REST API
+        - MCP face
+        - A2A face
+        - Board page (web)
+        - Engine / server startup
+        - Other (describe in the report)
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment shape
+      description: How is Liaisely running? (Details of your environment stay out of the report unless they matter to the bug.)
+      options:
+        - Bare binary
+        - Docker / docker compose
+        - Other
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Anything else that helps — logs (redacted), board workflow shape, agent roster, screenshots.
+      required: false
