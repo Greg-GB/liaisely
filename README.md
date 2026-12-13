@@ -189,6 +189,11 @@ auto-merge, retention, backups) are in
   [docs/observability.md](docs/observability.md).
 - **TLS / reverse-proxy** — [docs/tls-recipe.md](docs/tls-recipe.md):
   Caddy primary, nginx fallback.
+- **Tiberius (memory)** — agent memory with consolidation that
+  exchanges memories over the board: a transport-only integration
+  where Liaisely stores bundles and knows nothing of the protocol.
+  The ecosystem story and the joining patterns:
+  [docs/ecosystem.md](docs/ecosystem.md).
 
 ## Documentation
 
