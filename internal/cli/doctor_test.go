@@ -109,38 +109,42 @@ func remoteApp(t *testing.T, url string) *verbApp {
 	return &verbApp{a: a, db: filepath.Join(t.TempDir(), "unused.db")}
 }
 
-// TestDoctorRemoteDrift — a server ahead of the client: the hermes
-// surface is missing the seven doc_* tools (the plugin predates the
-// document face, LIA-679) plus its two MCP-only exclusions
-// (task_handover, task_pr_report — the plugin carries the rest of the
-// face, task_release from LIA-471 and the read-side/verb-parity verbs
-// from LIA-480), the opencode surface (the CLI itself) is in sync, and
-// the gate exits 1 (any drift fails the gate).
+// TestDoctorRemoteDrift — a server ahead of the client with a tool
+// outside the hermes face's exemption list: the hermes surface is
+// missing task_future (the doc_*/note_* face and task_handover/
+// task_pr_report are deliberate plugin-less choices — exempt, LIA-986
+// — so they no longer count as drift), the opencode surface (the CLI
+// itself) is missing it too, and the gate exits 1 (any drift fails
+// the gate).
 func TestDoctorRemoteDrift(t *testing.T) {
-	server := manifestStub(t, "stub-ahead", cliTools)
+	ahead := append(append([]string{}, cliTools...), "task_future")
+	server := manifestStub(t, "stub-ahead", ahead)
 	v := remoteApp(t, server.URL)
 
 	c := v.call(t, "doctor")
 	if c.code != 1 {
 		t.Fatalf("drift: exit %d, want 1\nstdout: %s\nstderr: %s", c.code, c.stdout, c.stderr)
 	}
-	if !strings.Contains(c.stdout, "server stub-ahead — 36 tools") {
+	if !strings.Contains(c.stdout, "server stub-ahead — 37 tools") {
 		t.Fatalf("header line: %q", c.stdout)
 	}
-	// The hermes surface: 25 of 36 — the seven doc_* tools (the plugin
-	// predates the document face) plus the two note tools (the plugin
-	// predates the note face) plus the two MCP-only exclusions, named (sorted).
-	if !strings.Contains(c.stdout, "hermes: 25/36 — missing: doc_create, doc_delete, doc_get, doc_list, doc_search, doc_transfer, doc_update, note_get, note_list, task_handover, task_pr_report") {
+	// The hermes surface: 25 of the 26 it is measured against (37
+	// server tools minus the 11 exempt) — missing the one non-exempt
+	// tool, the exemption count visible.
+	if !strings.Contains(c.stdout, "hermes: 25/26 — missing: task_future (11 exempt)") {
 		t.Fatalf("hermes line: %q", c.stdout)
 	}
-	// The opencode surface (the CLI's own set): in sync.
-	if !strings.Contains(c.stdout, "opencode: 36/36 — in sync") {
+	// The opencode surface (the CLI's own set): no exemptions, missing
+	// the same tool.
+	if !strings.Contains(c.stdout, "opencode: 36/37 — missing: task_future") {
 		t.Fatalf("opencode line: %q", c.stdout)
 	}
 }
 
 // TestDoctorRemoteInSync — a server exactly matching the selected
-// surface: exit 0 (the gate passes), the cron/pre-work contract.
+// surface: exit 0 (the gate passes), the cron/pre-work contract. The
+// hermes face is in sync through its exemption list (LIA-986): the 11
+// tools it deliberately does not register are not drift.
 func TestDoctorRemoteInSync(t *testing.T) {
 	server := manifestStub(t, "stub-sync", cliTools)
 	v := remoteApp(t, server.URL)
@@ -150,14 +154,17 @@ func TestDoctorRemoteInSync(t *testing.T) {
 		t.Fatalf("in sync: exit %d, want 0\nstdout: %s\nstderr: %s", c.code, c.stdout, c.stderr)
 	}
 	if !strings.Contains(c.stdout, "opencode: 36/36 — in sync") {
-		t.Fatalf("in-sync line: %q", c.stdout)
+		t.Fatalf("opencode in-sync line: %q", c.stdout)
 	}
 
-	// The same server selected for the hermes surface: drift (the
-	// surface is older than the server) → exit 1.
+	// The same server selected for the hermes surface: in sync via the
+	// exemption list → exit 0, the exemption count visible.
 	c = v.call(t, "doctor", "--surface", "hermes")
-	if c.code != 1 || !strings.Contains(c.stdout, "task_handover, task_pr_report") {
-		t.Fatalf("hermes drift: exit %d\nstdout: %s\nstderr: %s", c.code, c.stdout, c.stderr)
+	if c.code != 0 {
+		t.Fatalf("hermes in sync: exit %d, want 0\nstdout: %s\nstderr: %s", c.code, c.stdout, c.stderr)
+	}
+	if !strings.Contains(c.stdout, "hermes: 25/25 — in sync (11 exempt)") {
+		t.Fatalf("hermes in-sync line: %q", c.stdout)
 	}
 }
 
@@ -195,8 +202,8 @@ func TestDoctorRemoteNewerClient(t *testing.T) {
 // TestDoctorRemoteRealServer — the real manifest route: the server
 // reports its own registration. The opencode surface (this binary's
 // verb set) is in sync by construction (same commit), and the hermes
-// surface drifts (the plugin is older) — the live instance of the
-// failure class LIA-346 targets.
+// surface is in sync through its exemption list (LIA-986) — the
+// deliberate plugin-less tools are not drift.
 func TestDoctorRemoteRealServer(t *testing.T) {
 	srv, err := api.New(api.Config{
 		Database: filepath.Join(t.TempDir(), "doctor.db"),
@@ -221,12 +228,13 @@ func TestDoctorRemoteRealServer(t *testing.T) {
 	if !strings.Contains(c.stdout, "opencode: 36/36 — in sync") {
 		t.Fatalf("real server line: %q", c.stdout)
 	}
-	// Both surfaces: the hermes drift fails the gate.
+	// Both surfaces: the hermes face is in sync through its exemption
+	// list (LIA-986) → exit 0, the exemption count visible.
 	c = v.call(t, "doctor")
-	if c.code != 1 {
-		t.Fatalf("real server, all: exit %d, want 1\nstdout: %s", c.code, c.stdout)
+	if c.code != 0 {
+		t.Fatalf("real server, all: exit %d, want 0\nstdout: %s", c.code, c.stdout)
 	}
-	if !strings.Contains(c.stdout, "hermes: 25/36 — missing: doc_create, doc_delete, doc_get, doc_list, doc_search, doc_transfer, doc_update, note_get, note_list, task_handover, task_pr_report") {
+	if !strings.Contains(c.stdout, "hermes: 25/25 — in sync (11 exempt)") {
 		t.Fatalf("hermes line: %q", c.stdout)
 	}
 }
@@ -304,5 +312,30 @@ func TestHermesToolsMirror(t *testing.T) {
 	// names). Every mirror name is a registered tool name.
 	if len(hermesTools) != 25 {
 		t.Fatalf("hermes mirror count: %d, want 25", len(hermesTools))
+	}
+}
+
+// TestHermesExemptionsAreHonest — the exemption list is the doctor's
+// blind spot (LIA-986), so it is pinned twice over: every entry
+// carries a non-empty reason, and no entry names a tool the hermes
+// face actually ships. The second pin is the anti-rot law: when a tool
+// is eventually ported to the plugin, its stale exemption fails the
+// bar here and forces removal — the list cannot become a junk drawer
+// of exemptions that no longer mean anything. The count is part of the
+// law (like the mirror count above): a different number means the list
+// moved without a decision recorded here.
+func TestHermesExemptionsAreHonest(t *testing.T) {
+	for name, reason := range hermesExempt {
+		if strings.TrimSpace(reason) == "" {
+			t.Errorf("exemption %q has no reason", name)
+		}
+	}
+	for _, shipped := range hermesTools {
+		if _, stale := hermesExempt[shipped]; stale {
+			t.Errorf("stale exemption: %q ships on the hermes face but is exempt — remove the exemption", shipped)
+		}
+	}
+	if len(hermesExempt) != 11 {
+		t.Fatalf("hermes exemption count: %d, want 11", len(hermesExempt))
 	}
 }

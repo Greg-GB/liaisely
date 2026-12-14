@@ -20,7 +20,11 @@
 //		plugin, the CLI — the opencode surface) and prints, per
 //		surface, the client's tool count vs the server's and the
 //		named list of tools the client cannot call (plus tools the
-//		server lacks, if the client is newer). Exit 0 when every
+//		server lacks, if the client is newer). Tools a surface
+//		deliberately does not ship are exempt (the surface's
+//		exemption map, toolsets.go — LIA-986): subtracted from the
+//		diff, counted, and named in the report, so a documented
+//		plugin-less tool is never drift. Exit 0 when every
 //		selected surface is in sync, 1 when any drifts — so a cron
 //		or a pre-work check can gate on it. No mutation surface:
 //		the manifest is a public read, like /healthz.
@@ -123,12 +127,20 @@ func (a *App) doctorRemote(surfaces stringSlice) int {
 		}
 		// missing: on the server, not in the client (the client cannot
 		// call it); extra: in the client, not on the server (the server
-		// is older than the client).
+		// is older than the client). Tools in the surface's exemption
+		// map are deliberate plugin-less choices (LIA-986): counted and
+		// named in the report, never drift.
 		var missing, extra []string
+		exempt := 0
 		for t := range serverSet {
-			if !clientSet[t] {
-				missing = append(missing, t)
+			if clientSet[t] {
+				continue
 			}
+			if _, ok := s.exempt[t]; ok {
+				exempt++
+				continue
+			}
+			missing = append(missing, t)
 		}
 		for t := range clientSet {
 			if !serverSet[t] {
@@ -137,17 +149,24 @@ func (a *App) doctorRemote(surfaces stringSlice) int {
 		}
 		sort.Strings(missing)
 		sort.Strings(extra)
+		exemptNote := ""
+		if exempt > 0 {
+			exemptNote = fmt.Sprintf(" (%d exempt)", exempt)
+		}
 		switch {
 		case len(missing) == 0 && len(extra) == 0:
-			fmt.Printf("%s: %d/%d — in sync\n", s.name, len(s.tools), len(m.Tools))
+			fmt.Printf("%s: %d/%d — in sync%s\n", s.name, len(s.tools), len(m.Tools)-exempt, exemptNote)
 		default:
 			drift = true
-			fmt.Printf("%s: %d/%d —", s.name, len(s.tools), len(m.Tools))
+			fmt.Printf("%s: %d/%d —", s.name, len(s.tools), len(m.Tools)-exempt)
 			if len(missing) > 0 {
 				fmt.Printf(" missing: %s", strings.Join(missing, ", "))
 			}
 			if len(extra) > 0 {
 				fmt.Printf(" extra (server lacks): %s", strings.Join(extra, ", "))
+			}
+			if exemptNote != "" {
+				fmt.Print(exemptNote)
 			}
 			fmt.Println()
 		}
