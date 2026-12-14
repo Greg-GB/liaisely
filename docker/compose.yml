@@ -46,11 +46,44 @@ services:
       # on enables the merge act (the 2026-11-14 path), off (the
       # default) keeps the policy read-only: refusals recorded, rows
       # park in the owner's queue (docs/operations.md §11). Unset =
-      # off. Requires a GitHub credential of either kind; with no
-      # credential it is a no-op (no poller, no policy).
+      # off. Requires a GitHub credential of either kind (the
+      # LIAISELY_GITHUB_* vars below); with no credential it is a
+      # no-op (no poller, no policy).
       LIAISELY_AUTO_MERGE: ${LIAISELY_AUTO_MERGE:-}
+      # The GitHub integration (docs/operations.md §3) — optional, off
+      # by default: every var unset = no poller, no bridge, no policy,
+      # zero outbound calls (byte-for-byte the pre-integration shape).
+      # PAT mode: LIAISELY_GITHUB_TOKEN (the classic `repo` scope when
+      # the auto-merge policy must act; a fine-grained read-only PAT
+      # serves the poller alone) + LIAISELY_GITHUB_REPO (required when
+      # a credential of either kind is set — no default, so a
+      # misconfiguration cannot watch the wrong repo). App mode
+      # (recommended): the three LIAISELY_GITHUB_APP_* vars,
+      # all-or-nothing, superseding the token — the PEM key FILE is
+      # mounted into the container (see the volumes note below), never
+      # carried in env. Keep the values in a .env file next to this
+      # file, never in the repo.
+      LIAISELY_GITHUB_TOKEN: ${LIAISELY_GITHUB_TOKEN:-}
+      LIAISELY_GITHUB_REPO: ${LIAISELY_GITHUB_REPO:-}
+      # The issue bridge and the PR comment surfacing (both opt-in,
+      # both layered on the credential — no credential, no effect).
+      LIAISELY_GITHUB_ISSUES: ${LIAISELY_GITHUB_ISSUES:-}
+      LIAISELY_ISSUES_BOARD: ${LIAISELY_ISSUES_BOARD:-}
+      LIAISELY_GITHUB_COMMENTS: ${LIAISELY_GITHUB_COMMENTS:-}
+      # GitHub App credential mode (docs/operations.md §3 item 3):
+      # all three together or a startup failure; the key file path is
+      # INSIDE the container.
+      LIAISELY_GITHUB_APP_ID: ${LIAISELY_GITHUB_APP_ID:-}
+      LIAISELY_GITHUB_INSTALLATION_ID: ${LIAISELY_GITHUB_INSTALLATION_ID:-}
+      LIAISELY_GITHUB_APP_KEY_FILE: ${LIAISELY_GITHUB_APP_KEY_FILE:-}
     volumes:
       - liaisely-data:/data
+      # App credential mode only: LIAISELY_GITHUB_APP_KEY_FILE names a
+      # path INSIDE the container, so the PEM must be mounted in
+      # (read-only; NOT under /data — the named volume shadows it).
+      # Add a mount like this line and point the var at the container
+      # path (docs/operations.md §3):
+      #   - /absolute/path/on/the/host/gh-app-key.pem:/run/liaisely/gh-app-key.pem:ro
     restart: unless-stopped
 
   # The attention dispatcher: `liaisely dispatch` against the serve

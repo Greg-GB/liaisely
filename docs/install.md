@@ -84,6 +84,16 @@ docker/compose.yml up -d dispatcher` — the push side of the agent loop,
 waking agents on wake events; its wake channels are optional
 `LIAISELY_WAKE_*` env vars (an unset channel = that agent gets recorded
 wakes only, no push).
+
+The **GitHub integration** is optional and off by default: the compose
+`environment:` block forwards the credential variables
+(`LIAISELY_GITHUB_TOKEN` + `LIAISELY_GITHUB_REPO`, or the three
+`LIAISELY_GITHUB_APP_*` app-mode variables — the PEM key file is mounted
+into the container, never carried in env) and the auto-merge posture
+(`LIAISELY_AUTO_MERGE`); every one unset = zero outbound calls. Set them
+in a `.env` file next to `docker/compose.yml`. The credential kinds and
+setup: `docs/operations.md` §3; the auto-merge policy: §11.
+
 To update the running deployment, rebuild the image from current main
 (from the repo checkout — the stamp is the commit you build; the tag
 is `liaisely:latest`, so a re-release is a rebuild, not a pull):
