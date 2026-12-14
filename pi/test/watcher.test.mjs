@@ -39,9 +39,11 @@ const {
   groupEpisodes,
   loadCursor,
   nextCursor,
+  partitionBatch,
   persistCursor,
   renderWake,
   stateDirFor,
+  wakePassesFilter,
 } = jiti(path.resolve(here, "../watcher.ts"));
 
 // One isolated state dir per test (the watcher's cursor file lives there;
@@ -65,10 +67,17 @@ function makeStubBoard() {
     const kind = opts.kind ?? "task-moved";
     events.push({ seq, kind, task: opts.task, actor: "someone", data: {} });
     if (opts.target) {
+      const reason = { seq, kind };
+      // The mention shape: a real comment mention carries data.comment_id
+      // (the wake filter's predicate reads it — LIA-978). commentId 0 is
+      // the CARRIER shape (review assignment — no comment exists).
+      if (opts.commentId !== undefined) {
+        reason.data = { at: opts.target, comment_id: opts.commentId };
+      }
       wakes[seq] = {
         target: opts.target,
         task: { key: opts.task, title: opts.task, status: "ready" },
-        reason: { seq, kind },
+        reason,
       };
     }
     gen++;
@@ -890,4 +899,197 @@ test("renderWake: shed sections (absent from a budget-shed pack) are simply skip
   assert.ok(!out.includes("── blocked by ──"));
   assert.ok(!out.includes("── board law ──"));
   assert.ok(!out.includes("── related work ──"));
+});
+
+// --- the wake filter (LIA-978) ------------------------------------------------
+
+// The filter's EVENT verdict, as a pure function: "off" passes everything
+// (the historical behavior); "mention" passes ONLY a mention on a REAL
+// comment — reason.kind === "mentioned" AND data.comment_id a positive
+// number. The engine's TWO mention shapes: comment mentions (comment_id
+// non-zero) pass; CARRIER mentions (comment_id 0 — review assignment /
+// reviewer re-pick) fail — a bare kind check would let the carrier through
+// and wake the reviewer on review assignment anyway (the two-shape bug the
+// owner's "review move→reviewer" suppression exists to close). A numeric
+// id the predicate does not understand (a float) FAILS OPEN (delivered —
+// mirrored across adapters); a non-numeric id ("7") fails.
+test("wakePassesFilter: off passes everything; mention passes only real-comment mentions", () => {
+  const m = "mention";
+  const commentMention = { reason: { seq: 1, kind: "mentioned", data: { at: "pi", comment_id: 7 } } };
+  const carrier = { reason: { seq: 2, kind: "mentioned", data: { at: "pi", comment_id: 0 } } };
+  const noData = { reason: { seq: 3, kind: "mentioned" } };
+  const move = { reason: { seq: 4, kind: "task-moved" } };
+  // "off": everything passes (the historical behavior)
+  assert.equal(wakePassesFilter(commentMention, "off"), true, "off passes everything");
+  assert.equal(wakePassesFilter(carrier, "off"), true);
+  assert.equal(wakePassesFilter(move, "off"), true);
+  assert.equal(wakePassesFilter(undefined, "off"), true);
+  // "mention": ONLY a real-comment mention passes
+  assert.equal(wakePassesFilter(commentMention, m), true, "a real-comment mention passes");
+  assert.equal(wakePassesFilter(carrier, m), false, "a CARRIER mention (comment_id 0) fails — the two-shape fix");
+  assert.equal(wakePassesFilter(noData, m), false, "a mention with no data is not a real-comment mention");
+  assert.equal(wakePassesFilter(move, m), false, "a non-mention rung fails");
+  assert.equal(wakePassesFilter(undefined, m), false, "no wake: nothing passes");
+  // a numeric id the predicate does not understand FAILS OPEN (a float is
+  // delivered, not suppressed); a non-numeric id fails
+  assert.equal(wakePassesFilter({ reason: { kind: "mentioned", data: { comment_id: 7.5 } } }, m), true,
+    "a float comment_id fails open (delivered) — mirrored across adapters");
+  assert.equal(wakePassesFilter({ reason: { kind: "mentioned", data: { comment_id: "7" } } }, m), false,
+    "a non-numeric comment_id fails");
+});
+
+// The filter-first ordering law: the partition runs BEFORE groupEpisodes —
+// a suppressed event never joins an episode (a mention followed in the same
+// burst by a claim keeps its own payload), other-agent wakes and wake-less
+// events are neither removed nor counted (they were never delivery
+// candidates), and every removal is counted per event (decision #2's grain).
+test("partitionBatch: filter-first — suppressed events removed + counted, foreign/wake-less kept untouched", () => {
+  const events = [
+    { seq: 1, kind: "mentioned", task: "T-1" },
+    { seq: 2, kind: "task-moved", task: "T-1" },
+    { seq: 3, kind: "task-moved", task: "T-2" },   // addressed to opencode: not ours
+    { seq: 4, kind: "task-moved", task: "T-3" },   // no wake: not a candidate
+  ];
+  const wakes = {
+    "1": { target: "pi", task: { key: "T-1" }, reason: { seq: 1, kind: "mentioned", data: { comment_id: 7 } } },
+    "2": { target: "pi", task: { key: "T-1" }, reason: { seq: 2, kind: "task-moved" } },
+    "3": { target: "opencode", task: { key: "T-2" }, reason: { seq: 3, kind: "task-moved" } },
+  };
+  const { kept, removed } = partitionBatch(events, wakes, "pi", "mention");
+  assert.deepEqual(kept.map((e) => e.seq), [1, 3, 4], "the mention + foreign + wake-less stay kept");
+  assert.deepEqual(removed, [{ seq: 2, key: "pi|T-1" }], "only OUR non-mention wake is removed, with its row key");
+  // "off": nothing is ever removed
+  const all = partitionBatch(events, wakes, "pi", "off");
+  assert.equal(all.removed.length, 0, "off removes nothing");
+  assert.equal(all.kept.length, 4);
+  // no wakes map: nothing removed, nothing kept as candidates
+  const none = partitionBatch(events, undefined, "pi", "mention");
+  assert.deepEqual(none, { kept: [], removed: [] });
+});
+
+// The grouping itself is unchanged: the newest briefing of a burst is the
+// episode's payload (the filter decides WHETHER an event becomes an episode;
+// grouping decides WHICH briefing survives — separate laws).
+test("groupEpisodes: the newest briefing of a burst is the payload; foreign wakes dropped", () => {
+  const events = [
+    { seq: 1, kind: "task-moved", task: "T-1" },
+    { seq: 2, kind: "task-moved", task: "T-1" },
+  ];
+  const wakes = {
+    "1": { target: "pi", task: { key: "T-1" }, reason: { seq: 1, kind: "task-moved" } },
+    "2": { target: "pi", task: { key: "T-1" }, reason: { seq: 2, kind: "task-moved" } },
+  };
+  const eps = groupEpisodes(events, wakes, "pi");
+  const e = eps.get("pi|T-1");
+  assert.equal(e.seq, 2);
+  assert.equal(e.briefing.reason.seq, 2, "the freshest trigger is the payload");
+});
+
+// The filter's core law, end to end: a non-mention wake is suppressed —
+// no session, counted (the context hook's visibility surface), cursor
+// ADVANCES (a suppression is a processed event; the pull-side backstop
+// carries it) — and the suppression never stamps the episode: a LATER
+// mention for the same row still wakes, unimpeded (a suppression is not
+// engagement).
+test("wake_filter=mention: a non-mention wake is suppressed, counted, and never stamps the episode", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const w = makeWatcher(board, del, tmpDir(), { wakeFilter: "mention" });
+  board.post(1, { task: "LIA-H" }); // history: baselined, not delivered
+  w.start();
+  await waitFor(() => w.cursor() === 1);
+  await new Promise((r) => setTimeout(r, 10));
+
+  // seq 2: a task-moved wake (the default kind) — NOT a mention.
+  board.post(2, { task: "T-1", target: "pi" });
+  await waitFor(() => w.cursor() === 2, 5000);
+  assert.equal(del.calls.length, 0, "a non-mention wake does not start a session");
+  const sup = w.drainSuppressed();
+  assert.equal(sup.count, 1);
+  assert.deepEqual(sup.keys, ["pi|T-1"]);
+  assert.deepEqual(w.drainSuppressed(), { count: 0, keys: [] }, "draining resets the counter");
+
+  // The suppression did NOT stamp: a later mention for the SAME row wakes.
+  board.post(3, { task: "T-1", target: "pi", kind: "mentioned", commentId: 7 });
+  await waitFor(() => del.calls.length === 1, 5000);
+  assert.equal(del.calls[0].briefing.task?.key, "T-1");
+  assert.equal(w.cursor(), 3);
+
+  // The CARRIER shape (comment_id 0 — review assignment): suppressed too.
+  // A bare kind check would have let it through (the two-shape bug).
+  board.post(4, { task: "T-1", target: "pi", kind: "mentioned", commentId: 0 });
+  await waitFor(() => w.cursor() === 4, 5000);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(del.calls.length, 1, "the carrier mention never reaches the session");
+  const sup2 = w.drainSuppressed();
+  assert.equal(sup2.count, 1);
+  assert.deepEqual(sup2.keys, ["pi|T-1"]);
+
+  await w.stop();
+});
+
+test("wake_filter=mention: a mention wake delivers as usual", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const w = makeWatcher(board, del, tmpDir(), { wakeFilter: "mention" });
+  board.post(1, { task: "LIA-H" });
+  w.start();
+  await waitFor(() => w.cursor() === 1);
+  await new Promise((r) => setTimeout(r, 10));
+
+  board.post(2, { task: "T-1", target: "pi", kind: "mentioned", commentId: 7 });
+  await waitFor(() => del.calls.length === 1, 5000);
+  assert.equal(del.calls[0].briefing.reason.kind, "mentioned");
+  assert.deepEqual(w.drainSuppressed(), { count: 0, keys: [] }, "a delivered mention suppresses nothing");
+
+  await w.stop();
+});
+
+// The burst case under the filter-first ordering: a non-mention and a
+// mention for one row land in ONE batch (posted synchronously while the
+// poll is held). The non-mention is REMOVED before grouping (counted —
+// decision #2's per-event grain), the mention becomes the episode, and the
+// mention's OWN briefing is the payload — the move can never collapse the
+// mention away, and the mention never rides in on the move's briefing.
+test("wake_filter=mention: a burst containing a mention delivers with the mention's own payload", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const w = makeWatcher(board, del, tmpDir(), { wakeFilter: "mention" });
+  board.post(1, { task: "LIA-H" });
+  w.start();
+  await waitFor(() => w.cursor() === 1);
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Both posts land synchronously: one gen bump per post, but the held
+  // poll's 5ms tick cannot fire between them — one batch carries both.
+  board.post(2, { task: "T-1", target: "pi" }); // task-moved — suppressed
+  board.post(3, { task: "T-1", target: "pi", kind: "mentioned", commentId: 7 }); // mentioned
+  await waitFor(() => del.calls.length === 1 && w.cursor() === 3, 5000);
+  assert.equal(del.calls.length, 1, "one episode, one session");
+  assert.equal(del.calls[0].briefing.reason.kind, "mentioned",
+    "the mention's OWN briefing is the payload (filter-first: the move was removed before grouping)");
+  const sup = w.drainSuppressed();
+  assert.equal(sup.count, 1, "the non-mention event of the burst is counted");
+  assert.deepEqual(sup.keys, ["pi|T-1"]);
+
+  await w.stop();
+});
+
+// The historical behavior is untouched: with the filter off (default, and
+// explicit), every wake addressed to the agent delivers.
+test("wake_filter off (default): every wake delivers — the historical behavior", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const w = makeWatcher(board, del, tmpDir());
+  board.post(1, { task: "LIA-H" });
+  w.start();
+  await waitFor(() => w.cursor() === 1);
+  await new Promise((r) => setTimeout(r, 10));
+
+  board.post(2, { task: "T-1", target: "pi" }); // non-mention: delivers with the filter off
+  await waitFor(() => del.calls.length === 1, 5000);
+  assert.equal(w.wakeFilterMode(), "off");
+  assert.deepEqual(w.drainSuppressed(), { count: 0, keys: [] });
+
+  await w.stop();
 });

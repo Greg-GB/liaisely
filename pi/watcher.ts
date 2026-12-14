@@ -71,6 +71,23 @@
  *     stamped events — no cross-process duplication, no cross-process
  *     state to corrupt.
  *
+ * The wake filter law (LIA-978, opt-in): with wakeFilter "mention", a
+ * wake is delivered ONLY when its trigger is a mention on a REAL comment
+ * (reason.kind === "mentioned" AND reason.data.comment_id > 0 — the
+ * engine's comment-mention shape). CARRIER mentions (comment_id 0 —
+ * review assignment / reviewer re-pick) and every other decision-law rung
+ * (claim/move, review moves, terminal facts, PR verdicts, fallback) are
+ * suppressed at the session boundary — BEFORE episode grouping, per event
+ * (a suppressed event can never collapse a mention's payload away, and a
+ * mention never rides in on a non-mention briefing): counted
+ * (drainSuppressed — the context hook's visibility surface), never stamped
+ * (a suppression is not engagement; a later mention for the same row still
+ * wakes), and processed (the cursor advances — the pull-side backstop
+ * carries what the filter held). "off" (default) delivers every episode
+ * addressed to the agent. The ambiguity direction is fail-SAFE: an
+ * unrecognized configured value degrades to "off" at the config layer — a
+ * filter never silently swallows wakes.
+ *
  * The fan-out law (one poller per state dir): the host loads this plugin
  * once per project, and a project's config can be inherited from a parent
  * directory — so N projects on one host run N watcher instances against
@@ -243,6 +260,21 @@ export type WatcherOptions = {
    * so the suite can pin the dead-owner steal without racing a real pid.
    */
   pidAlive?: (pid: number) => boolean;
+  /**
+   * the wake filter (LIA-978, opt-in): "mention" delivers ONLY wakes whose
+   * trigger is a mention on a REAL comment (reason.kind === "mentioned"
+   * AND reason.data.comment_id > 0); carrier mentions (comment_id 0 —
+   * review assignment) and every other decision-law rung are SUPPRESSED —
+   * not delivered, not stamped, counted per event (drainSuppressed
+   * surfaces the count to the per-turn context hook), and the cursor
+   * advances past them (a suppression is a processed event; the pull-side
+   * backstop — attention/event_wait — still carries it). Filtering runs
+   * BEFORE episode grouping. "off" (default) delivers every episode
+   * addressed to the agent (the historical behavior). An ambiguous value
+   * never reaches here: the config layer degrades it to "off" (the
+   * fail-safe direction — a filter must never silently swallow wakes).
+   */
+  wakeFilter?: "off" | "mention";
   /** debug sink (default: a no-op; liaisely.ts wires the extension debug log). */
   debug?: (o: Record<string, unknown>) => void;
   /** injectable clock (tests drive backoff deterministically). */
@@ -260,6 +292,17 @@ export type Watcher = {
   sessionsStarted(): number;
   /** whether this instance holds the poller lock (the fan-out law). */
   isLeader(): boolean;
+  /**
+   * wake-filter suppressions since the last drain (LIA-978): the count
+   * (per suppressed WAKE/event — decision #2's grain) and the deduped row
+   * keys. The per-turn context hook drains this — the count is the
+   * "suppressed wakes stay visible" surface (decision #2: a count, not
+   * silence). Draining RESETS the counter (a suppression already counted
+   * in a prior turn is not recounted).
+   */
+  drainSuppressed(): { count: number; keys: string[] };
+  /** the resolved wake-filter mode ("off" | "mention"). */
+  wakeFilterMode(): "off" | "mention";
 };
 
 // --- pure helpers (unit-tested) ---------------------------------------------------
@@ -312,6 +355,32 @@ export function persistCursor(dir: string, file: string, cursor: number): void {
   }
 }
 
+// The elected poller's identity (LIA-978 decision #5): owner.json in the
+// lock dir names the instance holding it ({pid, instance, at}). The
+// per-turn context hook reads it so the operator always knows WHICH session
+// receives wakes — the 2026-12-14 lesson: wakes landed in the leader while
+// the operator watched a follower in the TUI, and the gap was only closed
+// by forensics after the fact. Missing/torn owner file → null (no lock, or
+// a torn write): the hook degrades to "no elected poller", never throws.
+export function readLockOwner(
+  stateDir: string,
+): { pid?: number; instance?: string; at?: number } | null {
+  try {
+    const owner = JSON.parse(readFileSync(join(stateDir, "watcher.lock", "owner.json"), "utf8")) as {
+      pid?: unknown;
+      instance?: unknown;
+      at?: unknown;
+    };
+    return {
+      pid: typeof owner.pid === "number" ? owner.pid : undefined,
+      instance: typeof owner.instance === "string" ? owner.instance : undefined,
+      at: typeof owner.at === "number" ? owner.at : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 // Collapse a batch into the episodes addressed to `agent`: one entry per
 // (target, row), keeping the NEWEST briefing in the burst (the freshest
 // state is the payload a new session should start from). Events with no
@@ -333,6 +402,69 @@ export function groupEpisodes(
     if (!existing || e.seq > existing.seq) out.set(key, { briefing: b, seq: e.seq });
   }
   return out;
+}
+
+// The wake filter's event verdict (LIA-978): a wake PASSES the "mention"
+// filter when its trigger is a mention on a REAL comment — reason.kind
+// === "mentioned" AND reason.data.comment_id is a positive number. The
+// engine carries TWO mention shapes: comment mentions ({at, comment_id:
+// <non-zero>}, the comment path) and CARRIER mentions ({at, comment_id:
+// 0} — no comment exists; written for review assignment (move.go) and
+// reviewer re-pick (review_reflex.go)). Carrier mentions FAIL: they are
+// the decision law's review rung, which the owner's ask suppresses — a
+// bare kind check would let them through and wake the reviewer on review
+// assignment anyway (the owner's "review move→reviewer" line would be a
+// no-op). Comment mentions survive: cross-review requests (the author's
+// @-mention), stale-escalation re-pings, moot exits (board-authored
+// mentions with a real comment id). Every other rung (claim/move, review
+// moves, terminal facts, PR verdicts, fallback) fails. "off" passes
+// everything (the historical behavior). A numeric comment_id the predicate
+// does not understand (a float) FAILS OPEN — delivered, not suppressed
+// (mirrored across adapters). Pure and exported so the suite can pin the
+// two-shape distinction without a board.
+export function wakePassesFilter(
+  wake: WakeBriefing | undefined,
+  mode: "off" | "mention",
+): boolean {
+  if (mode !== "mention") return true;
+  if (!wake) return false;
+  const reason = wake.reason;
+  if (!reason || reason.kind !== "mentioned") return false;
+  const cid = reason.data?.comment_id;
+  return typeof cid === "number" && cid > 0;
+}
+
+// The filter-first partition (LIA-978): split a batch's events into those
+// that may become episodes for `agent` and those the wake filter removes,
+// BEFORE groupEpisodes runs. An event is REMOVED only when it carries a
+// wake addressed to THIS agent whose trigger fails the filter; events with
+// no wake, or a wake addressed to someone else, are neither removed nor
+// counted — they were never this agent's wakes to begin with
+// (groupEpisodes skips them). Filtering before grouping is the burst
+// argument's shape: a suppressed event can never be collapsed into an
+// episode's briefing (a mention followed in the same batch by a claim
+// keeps its own payload), and every removal is counted (decision #2: the
+// count is per suppressed WAKE, not per episode). Pure and exported so the
+// suite can pin the ordering law without a board.
+export function partitionBatch(
+  events: WakeEvent[],
+  wakes: Record<string, WakeBriefing> | undefined,
+  agent: string,
+  mode: "off" | "mention",
+): { kept: WakeEvent[]; removed: { seq: number; key: string }[] } {
+  const kept: WakeEvent[] = [];
+  const removed: { seq: number; key: string }[] = [];
+  if (!wakes) return { kept, removed };
+  for (const e of events) {
+    const b = wakes[String(e.seq)];
+    if (!b || b.target !== agent) {
+      kept.push(e); // not ours (or no wake): groupEpisodes skips it; never counted
+      continue;
+    }
+    if (wakePassesFilter(b, mode)) kept.push(e);
+    else removed.push({ seq: e.seq, key: episodeKey(b.target, b.task?.key ?? "") });
+  }
+  return { kept, removed };
 }
 
 // The payload → the session's first message. The briefing is the board's
@@ -508,6 +640,18 @@ export function createWatcher(opts: WatcherOptions): Watcher {
   // its stamp keeps the full window as the retry throttle.
   const postCompletionGraceMs = Math.max(0, opts.postCompletionGraceMs ?? 60_000);
   const completedAt = new Map<string, number>();
+  // The wake filter (LIA-978, opt-in): "mention" delivers only wakes whose
+  // trigger is a mention on a REAL comment (comment_id > 0 — carrier
+  // mentions, the review rung, fail); the rest are suppressed — counted
+  // per event (drainSuppressed surfaces the count to the context hook),
+  // never stamped (a suppression is not engagement: a LATER mention for
+  // the same row must still wake, unimpeded), and processed (the cursor
+  // advances past them — the pull-side backstop carries what the filter
+  // held). "off" (default) is the historical behavior: every episode
+  // addressed to the agent delivers.
+  const wakeFilter = opts.wakeFilter === "mention" ? "mention" : "off";
+  let suppressedCount = 0;
+  let suppressedKeys: string[] = [];
 
   // --- the fan-out law: one poller per state dir -------------------------------
   // The host loads the plugin once per project (and a project's config can
@@ -705,7 +849,25 @@ export function createWatcher(opts: WatcherOptions): Watcher {
       dbg({ baseline: true, cursor, events: events.length });
       return true;
     }
-    const episodes = groupEpisodes(events, batch.wakes, opts.agent);
+    // The wake filter (LIA-978), filter-FIRST: split the batch BEFORE
+    // grouping — a suppressed event never joins an episode (a mention
+    // followed in the same burst by a claim/move/verdict keeps its own
+    // payload; the suppressed event is counted, never collapsed away), and
+    // the survivors group as before. Suppression happens before the
+    // stamp/prune/deliver machinery: a suppressed wake is never stamped (a
+    // suppression is not engagement — a later mention for the same row
+    // still wakes) and never throttles a real wake. The count is per
+    // suppressed EVENT (decision #2's grain); the debug log records every
+    // removal.
+    const { kept, removed } = partitionBatch(events, batch.wakes, opts.agent, wakeFilter);
+    if (removed.length > 0) {
+      suppressedCount += removed.length;
+      for (const r of removed) {
+        if (!suppressedKeys.includes(r.key)) suppressedKeys.push(r.key);
+        dbg({ skip: "filter", episode: r.key, seq: r.seq, filter: wakeFilter });
+      }
+    }
+    const episodes = groupEpisodes(kept, batch.wakes, opts.agent);
     // Prune expired stamps: the map is bounded (one entry per recent
     // episode, never the whole log). Expired = COMPLETED and the grace
     // elapsed, or (never completed — a failure) the full window elapsed.
@@ -845,5 +1007,12 @@ export function createWatcher(opts: WatcherOptions): Watcher {
     cursor: () => cursor,
     sessionsStarted: () => sessions,
     isLeader: () => leader,
+    drainSuppressed: () => {
+      const out = { count: suppressedCount, keys: suppressedKeys };
+      suppressedCount = 0;
+      suppressedKeys = [];
+      return out;
+    },
+    wakeFilterMode: () => wakeFilter,
   };
 }

@@ -245,6 +245,33 @@ debug log. It holds a channel and starts a session. A watcher's failure
 costs nothing on the board: the not-reached event is the board's only
 knowledge of it.
 
+**The wake filter** (opt-in, `wake_filter` / `LIAISELY_WAKE_FILTER`,
+LIA-978): a session-boundary policy layered on the contract above — the
+board's decision law is untouched (it composes every wake as before), and
+the filter decides only which delivered wakes interrupt the session. When
+enabled ("mention"), a watcher injects only wakes whose trigger is a
+mention on a real comment: `reason.kind` is `"mentioned"` and
+`reason.data.comment_id` is a positive number. The engine carries TWO
+mention shapes — comment mentions (real comment ids) and CARRIER mentions
+(`comment_id: 0`, written on review assignment / reviewer re-pick) — and
+carrier mentions are suppressed along with every other decision-law rung
+(claim/move, review moves, terminal facts, PR verdicts, fallback): the
+deployment asked to be woken by MENTION comments, not by the law. The
+predicate applies per event, BEFORE episode grouping (a suppressed event
+can never collapse a mention's payload, and a mention never rides in on a
+non-mention briefing), and every suppression is counted. Suppressed wakes
+are not lost: the cursor has already advanced (a suppression is a
+processed event), the stamp machinery never sees them (a suppression is
+not engagement — a later mention for the same row still wakes), and the
+pull-side backstop (attention window, `event_wait`, the log) carries
+them. The count rides each adapter's visibility surface: opencode-plugin
+and pi in the per-turn context hook (pi's is `before_agent_start`, which
+also names the elected poller — the fan-out law's visibility), hermes in
+the logger (no session hook exists there). The ambiguity direction is
+fail-OPEN — the inverse of the watch flag: an unrecognized value warns
+and resolves to "off" (inject everything), because a filter that swallows
+wakes on a typo is worse than one that did not filter.
+
 **The episode window** (watcher-side dedupe, `opencode-plugin/`): one
 session per wake EPISODE, and an episode is (target, row), not event. A
 delivered episode stays stamped for the window (default 15 min): a new

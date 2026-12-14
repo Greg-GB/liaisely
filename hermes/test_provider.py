@@ -854,6 +854,198 @@ def test_watcher_wake_injects_the_session(board):
     assert (pack["reason"]["data"] or {}).get("at") == "hermes"
 
 
+def test_wake_filter_mode_parse():
+    """LIA-978: the wake filter's config parse — the env wins when it
+    carries a decision; else the config field; else "off". The ambiguity
+    direction is fail-OPEN (the inverse of watch): an unrecognized value
+    warns and resolves to "off" — it never suppresses."""
+    import os as _os
+    orig = _os.environ.get("LIAISELY_WAKE_FILTER")
+    try:
+        _os.environ.pop("LIAISELY_WAKE_FILTER", None)
+        # unset everywhere: no filter (the historical behavior)
+        assert provider._wake_filter_mode({}) == "off"
+        assert provider._wake_filter_mode({"agent": "hermes"}) == "off"
+        # the config field decides
+        assert provider._wake_filter_mode({"wake_filter": "mention"}) == "mention"
+        assert provider._wake_filter_mode({"wake_filter": "mentions"}) == "mention"
+        assert provider._wake_filter_mode({"wake_filter": "MENTION"}) == "mention"
+        assert provider._wake_filter_mode({"wake_filter": "off"}) == "off"
+        assert provider._wake_filter_mode({"wake_filter": "none"}) == "off"
+        assert provider._wake_filter_mode({"wake_filter": "false"}) == "off"
+        # the env wins when it carries a decision
+        _os.environ["LIAISELY_WAKE_FILTER"] = "mention"
+        assert provider._wake_filter_mode({"wake_filter": "off"}) == "mention"
+        # an unrecognized env: warn + resolve "off" (fail-open), the config
+        # field does NOT rescue a bad env value into suppression
+        _os.environ["LIAISELY_WAKE_FILTER"] = "banana"
+        assert provider._wake_filter_mode({"wake_filter": "off"}) == "off"
+        # an unrecognized config value (no env): "off", never suppression
+        _os.environ.pop("LIAISELY_WAKE_FILTER", None)
+        assert provider._wake_filter_mode({"wake_filter": "banana"}) == "off"
+        assert provider._wake_filter_mode({"wake_filter": True}) == "off"
+        assert provider._wake_filter_mode({"wake_filter": ""}) == "off"
+        # an empty env is "no decision": the config field decides
+        _os.environ["LIAISELY_WAKE_FILTER"] = ""
+        assert provider._wake_filter_mode({"wake_filter": "mention"}) == "mention"
+    finally:
+        if orig is None:
+            _os.environ.pop("LIAISELY_WAKE_FILTER", None)
+        else:
+            _os.environ["LIAISELY_WAKE_FILTER"] = orig
+
+
+def test_wake_passes_filter_two_shapes():
+    """LIA-978: the filter's predicate — a mention on a REAL comment
+    passes; a CARRIER mention (comment_id 0 — review assignment / reviewer
+    re-pick; the engine's second mention shape) fails, and so does every
+    other decision-law rung. "off" passes everything (the historical
+    behavior). This is the two-shape finding's pin: a bare kind check
+    would let the carrier through and wake the reviewer on review
+    assignment anyway."""
+    m = "mention"
+    comment_mention = {"reason": {"kind": "mentioned",
+                                  "data": {"at": "hermes", "comment_id": 7}}}
+    carrier = {"reason": {"kind": "mentioned",
+                          "data": {"at": "hermes", "comment_id": 0}}}
+    no_data = {"reason": {"kind": "mentioned"}}
+    move = {"reason": {"kind": "task-moved"}}
+    claim = {"reason": {"kind": "claimed"}}
+    commented = {"reason": {"kind": "commented"}}
+    # "off": everything passes (the historical behavior)
+    for pack in (comment_mention, carrier, no_data, move, claim, commented, {}):
+        assert watcher.wake_passes_filter(pack, "off") is True
+    # "mention": ONLY a real-comment mention passes
+    assert watcher.wake_passes_filter(comment_mention, m) is True
+    assert watcher.wake_passes_filter(carrier, m) is False, \
+        "a carrier mention (comment_id 0) is the review rung: suppressed"
+    assert watcher.wake_passes_filter(no_data, m) is False
+    assert watcher.wake_passes_filter(move, m) is False
+    assert watcher.wake_passes_filter(claim, m) is False
+    assert watcher.wake_passes_filter(commented, m) is False
+    assert watcher.wake_passes_filter({}, m) is False
+    # a zero/negative/non-numeric comment_id never passes as a mention
+    assert watcher.wake_passes_filter(
+        {"reason": {"kind": "mentioned", "data": {"comment_id": -1}}}, m) is False
+    assert watcher.wake_passes_filter(
+        {"reason": {"kind": "mentioned", "data": {"comment_id": "7"}}}, m) is False
+    # a float comment_id FAILS OPEN (delivered — mirrored across adapters:
+    # pi's typeof-number && >0 delivers it; suppressing would diverge)
+    assert watcher.wake_passes_filter(
+        {"reason": {"kind": "mentioned", "data": {"comment_id": 7.5}}}, m) is True
+
+
+def test_watcher_wake_filter_mention_only(tmp_path_factory):
+    """LIA-978 end to end on a real board: with wake_filter "mention", a
+    comment mention reaches the session; the review-assignment wakes (a
+    move into review fires BOTH task-moved→reviewer AND the CARRIER
+    mention→reviewer, comment_id 0 — the engine's second mention shape)
+    do NOT, but are counted (the pull-side backstop carries them); and a
+    suppression never throttles a LATER mention. Under the bare kind
+    check the carrier mention would pass and wake the reviewer on review
+    assignment anyway — this test pins the two-shape fix live."""
+    # A FRESH board (the outage-test pattern): the module board is shared
+    # and carries other tests' ready rows, and a claim is idempotent (a
+    # held row is returned forever — max_held=1), so the ready pool cannot
+    # be drained by repeated claims. A fresh board makes the claim
+    # stimulus deterministic: key2 is the only ready row.
+    b = _fresh_board(tmp_path_factory, "m4-watcher-filter")
+    stop = threading.Event()
+    t = None
+    try:
+        c = provider.BoardClient(b["url"], b["token"], agent="hermes")
+        out = json.loads(c.call("POST", "/api/v1/boards/default/tasks",
+                                body={"title": "filter mention target"}))
+        assert "error" not in out
+        key = out["key"]
+        # key2 is OPENCODE's (the reviewer may differ from the creator AND
+        # the assignee — hermes may not review her own row): opencode
+        # creates it and puts it ready BEFORE the watcher starts (its
+        # move/fallback wakes are history at prime — the run's stimulus
+        # stays deterministic)
+        out = json.loads(c.call("POST", "/api/v1/boards/default/tasks",
+                                body={"title": "filter review target"},
+                                agent="opencode"))
+        assert "error" not in out
+        key2 = out["key"]
+        out = json.loads(c.call("PATCH", f"/api/v1/boards/default/tasks/{key2}",
+                                body={"status": "ready", "version": out["version"]},
+                                agent="opencode"))
+        assert out.get("status") == "ready", out
+
+        delivered = []
+        w = watcher.WakeWatcher(c, agent="hermes", deliver=delivered.append,
+                                poll_timeout_s=2, backoff_s=(0.2, 0.4),
+                                stop=stop.is_set, wake_filter="mention")
+        t = threading.Thread(target=w.run, daemon=True)
+        t.start()
+        time.sleep(0.5)  # prime + enter the hold
+        # a comment mention addressed to the watcher's agent: DELIVERED
+        out = json.loads(c.call("POST", f"/api/v1/boards/default/tasks/{key}/comments",
+                                body={"body": "need the server token", "at": "hermes"},
+                                agent="opencode"))
+        assert "error" not in out
+        deadline = time.time() + 15
+        while time.time() < deadline and len(delivered) < 1:
+            time.sleep(0.1)
+        time.sleep(1.0)  # let any spurious duplicate land
+        assert len(delivered) == 1, (
+            f"exactly one delivery so far (the comment mention); got {len(delivered)}")
+        assert delivered[0]["reason"]["kind"] == "mentioned"
+        assert (delivered[0]["reason"].get("data") or {}).get("comment_id", 0) > 0
+        # opencode claims the ready row (the only ready row; a self-claim
+        # composes no wake to hermes), names hermes REVIEWER (valid: she
+        # differs from opencode, the creator AND the assignee), and moves
+        # the row to review. The move fires BOTH review wakes (decision
+        # law rules 2+3): task-moved→reviewer AND the CARRIER
+        # mention→reviewer (comment_id 0 — "a review assignment is a
+        # mention" with no comment). Both are non-mention-triggered under
+        # the settled predicate: suppressed, counted, never delivered.
+        # hermes must carry the reviewer role to be named reviewer (the
+        # review qualification, LIA-441): the roster is the source, the
+        # config route PATCHes it (the suite's board runs --strict-tokens=false)
+        out = json.loads(c.call("PATCH", "/api/v1/agents/hermes",
+                                body={"roles": ["reviewer"]}))
+        assert "error" not in out, out
+        out = json.loads(c.call("POST", "/api/v1/boards/default/claim", agent="opencode"))
+        assert "error" not in out
+        assert (out.get("task") or {}).get("key") == key2
+        out = json.loads(c.call("GET", f"/api/v1/boards/default/tasks/{key2}"))
+        assert "error" not in out
+        out = json.loads(c.call("PATCH", f"/api/v1/boards/default/tasks/{key2}",
+                                body={"reviewer": "hermes", "version": out["version"]},
+                                agent="opencode"))
+        assert "error" not in out, out
+        out = json.loads(c.call("GET", f"/api/v1/boards/default/tasks/{key2}"))
+        assert "error" not in out
+        out = json.loads(c.call("PATCH", f"/api/v1/boards/default/tasks/{key2}",
+                                body={"status": "review", "note": "filter test review move",
+                                      "version": out["version"]},
+                                agent="opencode"))
+        assert out.get("status") == "review", out
+        deadline = time.time() + 15
+        while time.time() < deadline and w.suppressed < 1:
+            time.sleep(0.1)
+        assert len(delivered) == 1, "the review-assignment wakes never reach the session"
+        # a suppression never throttles a LATER mention: the same row wakes again
+        out = json.loads(c.call("POST", f"/api/v1/boards/default/tasks/{key}/comments",
+                                body={"body": "still need it", "at": "hermes"},
+                                agent="opencode"))
+        assert "error" not in out
+        deadline = time.time() + 15
+        while time.time() < deadline and len(delivered) < 2:
+            time.sleep(0.1)
+        time.sleep(1.0)
+        assert len(delivered) == 2, (
+            f"the later mention wakes despite the suppression; got {len(delivered)}")
+        assert w.suppressed >= 1
+    finally:
+        stop.set()
+        if t is not None:
+            t.join(timeout=5)
+        _teardown_board(b)
+
+
 def test_watcher_outage_reconnects_replays_no_loss_no_duplicate(tmp_path_factory):
     """Outage discipline (§8): a board that dies mid-hold is invisible to
     the board; on reconnect the durable log replays from the cursor — the

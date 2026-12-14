@@ -21,6 +21,10 @@ Config: $HERMES_HOME/config.yaml under ``plugins.liaisely``::
         board: default                # default board key (optional)
         watch: false                  # opt-in the resident watcher; default off
                                       # (or LIAISELY_WATCH=1). Off = context-only.
+        wake_filter: off              # opt-in (LIA-978): "mention" injects only
+                                      # wakes triggered by a mention on a real
+                                      # comment (or LIAISELY_WAKE_FILTER).
+                                      # Off = inject every delivered wake.
 
 The config fields also fall back to the LIAISELY_URL / LIAISELY_TOKEN /
 LIAISELY_AGENT / LIAISELY_WATCH environment variables (the same controls the
@@ -105,6 +109,57 @@ def _watch_enabled(cfg: dict) -> bool:
     if isinstance(v, str):
         return v.strip().lower() in truthy
     return bool(v)
+
+
+def _parse_wake_filter(raw):
+    """One source's wake-filter decision (LIA-978): "mention"/"off" for the
+    recognized values; None when the source carries NO decision (unset or
+    empty) — or carries an UNRECOGNIZED value (the caller warns on a
+    non-empty unrecognized value). The fail-open shape mirrors the pi
+    adapter's parseWakeFilter: ambiguity never resolves to suppression."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        return None  # a non-string (bool/number) is unrecognized
+    s = raw.strip().lower()
+    if not s:
+        return None
+    if s in ("mention", "mentions"):
+        return "mention"
+    if s in ("off", "none", "0", "false"):
+        return "off"
+    return None  # unrecognized — the caller warns
+
+
+def _wake_filter_mode(cfg: dict) -> str:
+    """Opt-in wake filter (LIA-978): "mention" delivers only wakes whose
+    trigger is a mention on a REAL comment (comment_id > 0 — carrier
+    mentions, the review-assignment rung, are suppressed); "off" (default)
+    delivers every wake addressed to the agent. Precedence: the
+    LIAISELY_WAKE_FILTER env wins when it carries a decision; else the
+    config ``wake_filter`` field; else "off". The ambiguity direction is
+    fail-OPEN — the INVERSE of watch: an unrecognized non-empty value
+    warns and resolves to "off" (inject everything), because a filter that
+    swallows wakes on a typo is worse than one that did not filter."""
+    env_raw = os.environ.get("LIAISELY_WAKE_FILTER")
+    mode = _parse_wake_filter(env_raw)
+    if mode is None:
+        mode = _parse_wake_filter(cfg.get("wake_filter"))
+    if mode is not None:
+        return mode
+    # No decision from either source: warn if a source carried a value that
+    # simply did not parse (the fail-open direction), then "off".
+    for src, raw in (("LIAISELY_WAKE_FILTER", env_raw),
+                     ("wake_filter", cfg.get("wake_filter"))):
+        if raw is None:
+            continue
+        if not isinstance(raw, str) or raw.strip():
+            logger.warning(
+                "liaisely: %s = %r is not recognized (expected \"mention\" "
+                "or \"off\") — ignoring it, delivering every wake (a filter "
+                "never silently swallows wakes)", src, raw)
+            break
+    return "off"
 
 
 def _err(message: str) -> str:
@@ -911,14 +966,17 @@ _watcher_thread = None
 _watcher_stop = None
 
 
-def _start_watcher(client: BoardClient) -> threading.Thread:
+def _start_watcher(client: BoardClient, wake_filter: str = "off") -> threading.Thread:
     """Start the watcher thread (idempotent while one is alive).
 
     The provider holds the long-poll for the life of the host process:
     on each batch, the wakes the board composed for THIS agent are
     handed to the host's session primitive (watcher.set_wake_deliverer;
     a bare import degrades to a logged receipt). The two-line contract:
-    no board logic, no state beyond the cursor. The 25-tool face is
+    no board logic, no state beyond the cursor. ``wake_filter`` (LIA-978)
+    is the opt-in session-boundary policy: "mention" delivers only wakes
+    triggered by a mention on a real comment; the rest are logged and
+    counted, never lost. The 25-tool face is
     untouched — the watcher is a thread, not a tool."""
     global _watcher_thread, _watcher_stop
     if _watcher_thread is not None and _watcher_thread.is_alive():
@@ -928,7 +986,8 @@ def _start_watcher(client: BoardClient) -> threading.Thread:
     except ImportError:
         import watcher  # top-level load (tests): plugin dir on sys.path
     stop = threading.Event()
-    w = watcher.WakeWatcher(client, agent=client.agent, stop=stop.is_set)
+    w = watcher.WakeWatcher(client, agent=client.agent, stop=stop.is_set,
+                            wake_filter=wake_filter)
     t = threading.Thread(target=w.run, name="liaisely-watcher", daemon=True)
     t.start()
     _watcher_thread, _watcher_stop = t, stop
@@ -981,7 +1040,7 @@ def register(ctx=None, config: dict | None = None) -> None:
                 len(tools), TOOLSET, client.url or "<unconfigured>")
     if client.configured():
         if _watch_enabled(cfg):
-            _start_watcher(client)
+            _start_watcher(client, wake_filter=_wake_filter_mode(cfg))
             logger.info("liaisely watcher: ON — holding the board long-poll; wakes for this agent are injected into sessions")
         else:
             logger.info("liaisely watcher: off (opt-in) — set watch:true under plugins.liaisely (or LIAISELY_WATCH=1) to receive push wakes; running context-only")

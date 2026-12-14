@@ -20,6 +20,8 @@ import {
   saveCursors,
   stateFileFor,
   resolveWatchOpt,
+  resolveWakeFilter,
+  pollerLineFor,
 } from "../index.ts";
 
 // --- the opt-in watch decision (LIA-861): off by default, explicit opt-in ---
@@ -38,6 +40,71 @@ test("resolveWatchOpt: the option wins when set; absent falls to the env; defaul
   assert.equal(resolveWatchOpt(undefined, undefined), false);
   assert.equal(resolveWatchOpt(undefined, ""), false);
   assert.equal(resolveWatchOpt(undefined, "banana"), false);
+});
+
+// --- the opt-in wake filter (LIA-978): mention-only, FAILS OPEN ------------
+
+test("resolveWakeFilter: only 'mention' enables the filter; the option wins; anything else is no filter (fail-open)", () => {
+  // the option wins when set — the env is not consulted
+  assert.equal(resolveWakeFilter("mention", undefined), "mention");
+  assert.equal(resolveWakeFilter("mention", "banana"), "mention");
+  // absent option: the env decides (trimmed, case-insensitive)
+  assert.equal(resolveWakeFilter(undefined, "mention"), "mention");
+  assert.equal(resolveWakeFilter(undefined, " MENTION "), "mention");
+  // the "mentions" alias mirrors the pi adapter's settled parse
+  assert.equal(resolveWakeFilter("mentions", undefined), "mention");
+  assert.equal(resolveWakeFilter(undefined, "MENTIONS"), "mention");
+  // absent everywhere: no filter (the status quo)
+  assert.equal(resolveWakeFilter(undefined, undefined), undefined);
+  // fail-open: any other value is NO filter — an ambiguous value must never
+  // silently swallow wakes (the inverse of watch's fail-closed)
+  assert.equal(resolveWakeFilter(undefined, "all"), undefined);
+  assert.equal(resolveWakeFilter(undefined, "1"), undefined);
+  assert.equal(resolveWakeFilter(undefined, ""), undefined);
+  assert.equal(resolveWakeFilter(undefined, "banana"), undefined);
+  // a set-but-invalid option wins over the env (the precedence law) — and
+  // never falls through to it: an invalid option resolves to no filter
+  assert.equal(resolveWakeFilter("all", "mention"), undefined);
+  assert.equal(resolveWakeFilter(true, "mention"), undefined);
+});
+
+test("renderBlock: the wake-filter count and the poller line render; they alone justify a block", () => {
+  const b = renderBlock("m6", "opencode", [], [], 10, 20, {
+    suppressedWakes: 3,
+    pollerLine: "[liaisely] push wakes: elected poller pid 42, instance 1:abc — beat 2s ago",
+  });
+  assert.ok(b);
+  assert.ok(b.includes("3 non-mention wakes suppressed since last turn"));
+  assert.ok(b.includes("elected poller pid 42"));
+  // the count alone, singular: still a block (the count is never swallowed)
+  const b1 = renderBlock(undefined, "", [], [], 10, 20, { suppressedWakes: 1 });
+  assert.ok(b1);
+  assert.ok(b1.includes("1 non-mention wake suppressed since last turn"));
+  // neither, nothing else: no block (the status quo)
+  assert.equal(renderBlock("m6", "opencode", [], [], 10, 20, {}), null);
+});
+
+test("pollerLineFor: the leader names itself; a follower names the poller (pid, instance, beat age); watch-off + no lock says nothing", () => {
+  const owner = { pid: 42, instance: "1:w3wdmvph", at: 1000 };
+  // this session holds the lock
+  const leader = pollerLineFor({ isLeader: () => true }, owner, true, 3000);
+  assert.ok(leader?.includes("this session holds the poller lock"));
+  // a follower session: the elected poller's identity + beat age + the idle note
+  const follower = pollerLineFor({ isLeader: () => false }, owner, true, 3000);
+  assert.ok(follower?.includes("pid 42"));
+  assert.ok(follower?.includes("instance 1:w3wdmvph"));
+  assert.ok(follower?.includes("beat 2s ago"));
+  assert.ok(follower?.includes("idles by design"));
+  // watch off, another workspace's poller exists: named, no idle note
+  const off = pollerLineFor(null, owner, false, 3000);
+  assert.ok(off?.includes("pid 42"));
+  assert.ok(!off?.includes("idles"));
+  // watch off, no lock anywhere: nothing to say
+  assert.equal(pollerLineFor(null, null, false, 3000), null);
+  // watch on, no lock: the watcher is acquiring or failed — said
+  assert.ok(
+    pollerLineFor({ isLeader: () => false }, null, true, 3000)?.includes("no poller elected"),
+  );
 });
 
 const T = (over: Partial<Record<string, any>> = {}) => ({

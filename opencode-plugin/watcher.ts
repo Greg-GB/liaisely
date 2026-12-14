@@ -41,6 +41,22 @@
  *     the episode window), using the newest briefing in the burst as
  *     the payload.
  *
+ * The wake-filter law (LIA-978 — opt-in, FAILS OPEN): with wakeFilter
+ * "mention" the watcher injects ONLY wakes whose reason is a mention on a
+ * REAL comment (kind "mentioned" AND data.comment_id positive). Every other
+ * wake the decision law would deliver — claim, move→assignee, review
+ * move→reviewer (including the CARRIER mention, comment_id 0: review
+ * assignment IS a mention, LIA-697), terminal fact, PR verdict, the
+ * fallback rung — is SUPPRESSED: counted (the per-turn context hook renders
+ * "N non-mention wakes suppressed since last turn"), carried by the
+ * pull-side backstop (the cursor law: nothing is lost), never delivered.
+ * The filter runs BEFORE episode grouping (a (target,row) burst collapses
+ * to the NEWEST briefing — a real mention followed in the same batch by a
+ * non-mention event must not be collapsed away). Absent or any other
+ * value: every wake is delivered (the status quo) — deliberately the
+ * INVERSE of watch's fail-closed: an ambiguous filter value must never
+ * silently swallow wakes.
+ *
  * The restart law (the cursor is durable):
  *   - the cursor persists in the state dir (one small JSON file); a
  *     returning watcher resumes where the last process left off, so a
@@ -216,6 +232,12 @@ export type WakeBatch = {
   wakes?: Record<string, WakeBriefing>;
 };
 
+// The wake-filter modes (LIA-978, owner decision 3 — opt-in). "mention" is
+// the only mode today: only wakes whose reason is a MENTION on a real
+// comment are injected; everything else the decision law would wake on is
+// suppressed — counted, pull-visible, never lost.
+export type WakeFilterMode = "mention";
+
 // The host's session primitive: start one agent session whose first
 // message is the wake payload. The real wiring (index.ts) implements this
 // with ctx.session.create + ctx.session.prompt + ctx.session.wait — the
@@ -234,6 +256,17 @@ export type WatcherOptions = {
   token: string;
   agent: string;
   board?: string;
+  /**
+   * the wake filter (LIA-978 — opt-in, owner decision 3; default none).
+   * "mention" injects only wakes whose reason is a mention on a REAL
+   * comment (isCommentMentionWake); every other wake the decision law
+   * would deliver is suppressed — counted (suppressedCount /
+   * takeSuppressedCount, rendered by the per-turn context hook) and
+   * carried by the pull-side backstop, never lost. FAILS OPEN: absent or
+   * any other value, every wake is delivered (the status quo) —
+   * deliberately the inverse of watch's fail-closed.
+   */
+  wakeFilter?: WakeFilterMode;
   /** injectable transport (tests stub the board). Defaults to global fetch. */
   fetch?: typeof fetch;
   /** the session-start seam (tests record; index.ts wires ctx.session). */
@@ -339,6 +372,20 @@ export type Watcher = {
    * reachable, not "not-reached"). For tests / inspection.
    */
   delivering(): boolean;
+  /**
+   * wakes the filter has suppressed since the last take (a peek). The
+   * count is in-memory: an attention marker, not the carrier — the
+   * pull-side event story is the durable one (the cursor law guarantees
+   * no event is lost), and a restart resets the count while the next
+   * hook's replay still names the rows.
+   */
+  suppressedCount(): number;
+  /**
+   * read AND reset the suppressed count — the per-turn context hook
+   * renders it once per turn: "N non-mention wakes suppressed since last
+   * turn" (owner decision 2).
+   */
+  takeSuppressedCount(): number;
 };
 
 // --- pure helpers (unit-tested) ---------------------------------------------------
@@ -391,6 +438,26 @@ export function persistCursor(dir: string, file: string, cursor: number): void {
   }
 }
 
+// The elected poller's identity (the fan-out law's diagnosis file):
+// <stateDir>/watcher.lock/owner.json — {pid, instance, at} written by the
+// leader's heartbeat (writeOwner). Read by the per-turn context hook so a
+// NON-elected session's backstop can name who receives push wakes (owner
+// decision 5). Null when no lock exists (no poller elected) or the file is
+// unreadable (a torn write degrades to "unknown", never fatal).
+export type PollerOwner = { pid?: number; instance?: string; at?: number };
+export function readPollerOwner(stateDir: string): PollerOwner | null {
+  try {
+    const o = JSON.parse(readFileSync(join(stateDir, "watcher.lock", "owner.json"), "utf8")) as Record<string, unknown>;
+    const out: PollerOwner = {};
+    if (typeof o.pid === "number") out.pid = o.pid;
+    if (typeof o.instance === "string") out.instance = o.instance;
+    if (typeof o.at === "number") out.at = o.at;
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 // Collapse a batch into the episodes addressed to `agent`: one entry per
 // (target, row), keeping the NEWEST briefing in the burst (the freshest
 // state is the payload a new session should start from). Events with no
@@ -412,6 +479,58 @@ export function groupEpisodes(
     if (!existing || e.seq > existing.seq) out.set(key, { briefing: b, seq: e.seq });
   }
   return out;
+}
+
+// The mention-only predicate (LIA-978): a wake passes when its reason is a
+// mention on a REAL comment — kind "mentioned" AND data.comment_id positive.
+// The `mentioned` kind carries TWO wire shapes: the comment mention
+// ({at, comment_id: <non-zero>}, the comment path — internal/logic/task.go)
+// and the CARRIER mention ({at, comment_id: 0} — no comment exists; the
+// event itself carries the assignment: review assignment, LIA-697, and
+// reviewer re-pick, review_reflex.go). The owner's ask names "review
+// move→reviewer" as suppressed, and the carrier mention is exactly that
+// wake — so comment_id must be POSITIVE: the carrier is suppressed with the
+// rest of the decision law. A comment mention (including a cross-review
+// request comment, which @-mentions the reviewer on the board) survives:
+// the review loop is a mention loop.
+export function isCommentMentionWake(briefing: WakeBriefing): boolean {
+  const r = briefing.reason;
+  if (!r || r.kind !== "mentioned") return false;
+  const cid = (r.data ?? {})["comment_id"];
+  // Mirrored semantics across adapters (LIA-978): typeof number && positive.
+  // A malformed-but-numeric id (a float — never written by the wire) is
+  // DELIVERED, not suppressed: the predicate fails open on anything it does
+  // not understand (the filter's law).
+  return typeof cid === "number" && cid > 0;
+}
+
+// The wake filter, applied BEFORE episode grouping (the ordering law):
+// groupEpisodes collapses a (target, row) burst to the NEWEST briefing, so
+// a real mention followed in the same batch by a non-mention event would be
+// collapsed AWAY — the filter must run first, on the events that carry a
+// wake addressed to us. An event with no wake, or a wake addressed to
+// someone else, is never a delivery candidate: it is kept untouched (the
+// cursor math downstream runs on the FULL event list regardless — a
+// suppressed wake is processed: received, counted, passed).
+export function partitionByWakeFilter(
+  events: WakeEvent[],
+  wakes: Record<string, WakeBriefing> | undefined,
+  agent: string,
+  filter: WakeFilterMode | undefined,
+): { kept: WakeEvent[]; suppressed: WakeEvent[] } {
+  if (filter !== "mention") return { kept: events, suppressed: [] };
+  const kept: WakeEvent[] = [];
+  const suppressed: WakeEvent[] = [];
+  for (const e of events) {
+    const b = wakes?.[String(e.seq)];
+    if (!b || b.target !== agent) {
+      kept.push(e); // not a delivery candidate for us — untouched
+      continue;
+    }
+    if (isCommentMentionWake(b)) kept.push(e);
+    else suppressed.push(e);
+  }
+  return { kept, suppressed };
 }
 
 // The payload → the session's first message. The briefing is the board's
@@ -561,6 +680,18 @@ export function createWatcher(opts: WatcherOptions): Watcher {
   let running = false;
   let stopped = false;
   let sessions = 0;
+  // The wake filter (LIA-978 — opt-in, FAILS OPEN): only the exact mode
+  // enables it; any other value (a bad config string, a typo) is no filter
+  // — an ambiguous value must never silently swallow wakes.
+  const wakeFilter: WakeFilterMode | undefined = opts.wakeFilter === "mention" ? "mention" : undefined;
+  // The suppressed-wake accounting (owner decision 2): the filter's removed
+  // wakes are COUNTED, not lost — the per-turn context hook takes the count
+  // (takeSuppressedCount, read-and-reset) and renders "N non-mention wakes
+  // suppressed since last turn". In-memory by design: the count is the
+  // attention marker; the durable carrier is the pull-side event story (the
+  // cursor law guarantees no event is lost, and a restart resets the count
+  // while the next replay still names the rows).
+  let suppressedCount = 0;
   // The episode window (the dedupe that SURVIVES cursor advances): an
   // episode (target, row) that is delivered stays STAMPED for the window.
   // A new event for a stamped episode starts NO session — the agent is
@@ -933,7 +1064,23 @@ export function createWatcher(opts: WatcherOptions): Watcher {
       dbg({ baseline: true, cursor, events: events.length });
       return true;
     }
-    const episodes = groupEpisodes(events, batch.wakes, opts.agent);
+    // The wake filter (LIA-978), BEFORE episode grouping (the ordering
+    // law: a (target,row) burst collapses to the NEWEST briefing — a real
+    // mention followed in the same batch by a non-mention event must not
+    // be collapsed away). The suppressed wakes are counted, never lost:
+    // the cursor math below runs on the FULL event list (a suppressed wake
+    // is processed — received, counted, passed), and the pull-side
+    // backstop carries the rows.
+    const { kept, suppressed } = partitionByWakeFilter(events, batch.wakes, opts.agent, wakeFilter);
+    if (suppressed.length) {
+      suppressedCount += suppressed.length;
+      dbg({
+        wake_filter: wakeFilter,
+        suppressed: suppressed.length,
+        suppressed_detail: suppressed.map((e) => ({ seq: e.seq, kind: e.kind, task: e.task })),
+      });
+    }
+    const episodes = groupEpisodes(kept, batch.wakes, opts.agent);
     // Prune expired stamps: the map is bounded (one entry per recent
     // episode, never the whole log). A stamped episode is expired when it
     // COMPLETED and the grace elapsed, or (never completed — a failure)
@@ -1070,5 +1217,11 @@ export function createWatcher(opts: WatcherOptions): Watcher {
     sessionsStarted: () => sessions,
     isLeader: () => leader,
     delivering: () => workerActive,
+    suppressedCount: () => suppressedCount,
+    takeSuppressedCount: () => {
+      const n = suppressedCount;
+      suppressedCount = 0;
+      return n;
+    },
   };
 }
