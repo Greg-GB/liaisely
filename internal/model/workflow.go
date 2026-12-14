@@ -170,8 +170,11 @@ func ValidateWorkflow(w *Workflow) *Error {
 	if w.Attention.CostBound < 0 || w.Attention.CostBound > 1e9 {
 		return Keyf(CodeWorkflowInvalid, "attention.cost_bound must be 0 (off) or 0..1e9 (absent = off)", "")
 	}
-	// The auto-merge proof mode (M13, LIA-368): the closed vocabulary —
-	// absent (the bar, today's law) or "bar" or "relaxed".
+	// The auto-merge settings (M13, LIA-368 + LIA-968): proof is the
+	// closed vocabulary — absent (the bar, today's law), "bar" or
+	// "relaxed"; enabled is a bool — absent = inherit the server
+	// posture, false = per-board off (a JSON bool has no range to
+	// check; the type is enforced at unmarshal).
 	switch w.AutoMerge.Proof {
 	case "", AutoMergeProofBar, AutoMergeProofRelaxed:
 	default:

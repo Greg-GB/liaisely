@@ -238,6 +238,12 @@ type GateInput struct {
 	// that exists and is red or in flight still refuses in both
 	// modes: relaxed never tolerates counter-evidence).
 	Proof string
+	// BoardAutoMergeOff — the board's per-board auto-merge posture
+	// (LIA-968), loaded by the policy with the proof mode: true only
+	// when the board's workflow explicitly sets
+	// auto_merge.enabled=false. The board-off gate refuses on it;
+	// absent (the default) inherits the server posture.
+	BoardAutoMergeOff bool
 	// ProofUsed — the proof that actually backed this merge, set by
 	// the paid gate on pass: "bar" (a green check run) or "relaxed"
 	// (the run was absent under the relaxed mode). The policy records
@@ -278,6 +284,27 @@ type autoMergeOffGate struct{}
 func (autoMergeOffGate) Name() string { return "auto-merge-off" }
 func (autoMergeOffGate) Eval(context.Context, *GateInput) (bool, string) {
 	return false, "auto-merge off (the merge act is opt-in — set LIAISELY_AUTO_MERGE=on to enable it)"
+}
+
+// boardOffGate is the per-board posture gate (LIA-968): the server
+// posture (autoMergeOffGate) stands the merge act down for the whole
+// serve instance; this gate stands it down for ONE board. A board
+// whose workflow sets auto_merge.enabled=false refuses every row
+// here — even while the server posture is on and other boards merge —
+// the public-repo case: the owner keeps merges human on that board
+// without freezing the instance. Absent (the default) inherits the
+// server posture byte-for-byte; enabled=true is equivalent (the
+// server posture is the perimeter — a board cannot opt in). Set the
+// same way as the proof mode: the board's workflow, operator-class
+// only (an agent-class workflow edit that changes it is refused).
+type boardOffGate struct{}
+
+func (boardOffGate) Name() string { return "board-off" }
+func (boardOffGate) Eval(_ context.Context, in *GateInput) (bool, string) {
+	if in.BoardAutoMergeOff {
+		return false, "auto-merge off for this board (the board's workflow sets auto_merge.enabled=false)"
+	}
+	return true, ""
 }
 
 // noAutoLabelGate: NEITHER the row NOR the PR carries the opt-out
@@ -902,6 +929,10 @@ func NewPolicy(cfg Config, db store.Queryer, core *logic.Core, log *slog.Logger)
 		// row with the named reason (the no-auto face).
 		p.free = append(p.free, autoMergeOffGate{})
 	}
+	// The per-board posture gate (LIA-968): always in the chain —
+	// behind the server-posture gates (an off chain refuses before
+	// this one ever runs) and ahead of every row-level gate.
+	p.free = append(p.free, boardOffGate{})
 	p.free = append(p.free,
 		noAutoLabelGate{optOut: noAuto},
 		// M13, LIA-575: the row's declared risk level — the owner's
@@ -983,6 +1014,15 @@ func (p *Policy) consider(ctx context.Context, r store.PRArtifactRef, pr *Pull, 
 		return
 	}
 	in.Proof = proof
+	// The board's per-board auto-merge posture (LIA-968): a local
+	// board read, free like the proof mode — the board-off gate
+	// consumes it.
+	boardOff, err := p.core.AutoMergeBoardOff(ctx, r.Board)
+	if err != nil {
+		p.log.Warn("auto-merge policy: board posture", "board", r.Board, "err", err)
+		return
+	}
+	in.BoardAutoMergeOff = boardOff
 	for _, g := range p.free {
 		if ok, why := g.Eval(ctx, in); !ok {
 			p.log.Debug("auto-merge policy: gate refused", "gate", g.Name(), "board", r.Board, "task", r.Task,

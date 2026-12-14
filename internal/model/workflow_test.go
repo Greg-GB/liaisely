@@ -289,6 +289,47 @@ func TestU16AutoMergeProofValidation(t *testing.T) {
 	}
 }
 
+// The per-board posture (LIA-968): absent/true/false all validate (a
+// bool has no range to check — the type is enforced at unmarshal);
+// BoardOff() is true only on an explicit false; the JSON round-trip
+// keeps false and omits absent; a non-bool is an unmarshal error.
+func TestAutoMergeEnabledBoardOff(t *testing.T) {
+	off, on := false, true
+	for _, c := range []struct {
+		name string
+		conf AutoMergeConf
+		want bool
+	}{
+		{"absent", AutoMergeConf{}, false},
+		{"true", AutoMergeConf{Enabled: &on}, false},
+		{"false", AutoMergeConf{Enabled: &off}, true},
+	} {
+		w := cloneW1()
+		w.AutoMerge = c.conf
+		if err := ValidateWorkflow(w); err != nil {
+			t.Fatalf("%s must validate: %v", c.name, err)
+		}
+		if got := c.conf.BoardOff(); got != c.want {
+			t.Fatalf("%s: BoardOff() = %v, want %v", c.name, got, c.want)
+		}
+	}
+	b, err := json.Marshal(AutoMergeConf{Enabled: &off})
+	if err != nil || string(b) != `{"enabled":false}` {
+		t.Fatalf("marshal false: %s, %v", b, err)
+	}
+	b, err = json.Marshal(AutoMergeConf{})
+	if err != nil || string(b) != `{}` {
+		t.Fatalf("marshal absent: %s, %v (absent must omit)", b, err)
+	}
+	var back AutoMergeConf
+	if err := json.Unmarshal([]byte(`{"enabled":false}`), &back); err != nil || !back.BoardOff() {
+		t.Fatalf("unmarshal false: %v, %+v", err, back)
+	}
+	if err := json.Unmarshal([]byte(`{"enabled":"no"}`), &back); err == nil {
+		t.Fatal("a non-bool enabled must fail to unmarshal")
+	}
+}
+
 // StatusRoles — the status-key → role lookup the engagement
 // decision reads through (docs/dispatcher-engagement.md §3: rule 2 the
 // review role, rule 4 the end role — by role, never by status key).

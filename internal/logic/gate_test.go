@@ -478,6 +478,68 @@ func TestAutoMergeProofLawAgentClass(t *testing.T) {
 	}
 }
 
+// The per-board posture is operator-only too (LIA-968): the board's
+// auto_merge.enabled is a gate decision — an agent-class edit that
+// changes it is refused with no trace, the operator-class lands, and
+// a non-posture edit preserves it. The core read (AutoMergeBoardOff)
+// is true only on an explicit false — absent and true inherit.
+func TestAutoMergeBoardOffLawAgentClass(t *testing.T) {
+	e := newEnv(t, model.W1Default)
+
+	// Core read: absent = inherit.
+	if got, err := e.core.AutoMergeBoardOff(e.ctx(), e.board); err != nil || got {
+		t.Fatalf("absent posture: (%v, %v), want (false, nil)", got, err)
+	}
+
+	off := false
+	offWf := model.W1Default
+	offWf.Statuses = append([]model.Status(nil), offWf.Statuses...)
+	offWf.AutoMerge = model.AutoMergeConf{Enabled: &off}
+
+	// Agent-class SET: refused, no trace.
+	seq0 := e.lastSeq(t)
+	_, err := e.core.SetWorkflow(e.ctx(), e.board, offWf, "agent-x", model.CallerAgent)
+	if e.code(t, err) != model.CodeForbidden {
+		t.Fatalf("agent-class posture set: code = %s, want FORBIDDEN", e.code(t, err))
+	}
+	if evs := e.events(t, seq0); len(evs) != 0 {
+		t.Fatalf("a refused posture edit must write no event: %+v", evs)
+	}
+	if got, _ := e.core.AutoMergeBoardOff(e.ctx(), e.board); got {
+		t.Fatal("a refused set must not change the posture")
+	}
+
+	// Operator-class SET: lands.
+	if _, err := e.core.SetWorkflow(e.ctx(), e.board, offWf, "op", model.CallerOperator); err != nil {
+		t.Fatalf("operator-class posture set: %v", err)
+	}
+	if got, err := e.core.AutoMergeBoardOff(e.ctx(), e.board); err != nil || !got {
+		t.Fatalf("operator set: (%v, %v), want (true, nil)", got, err)
+	}
+
+	// Agent-class CHANGE (clearing the posture): refused.
+	plain := model.W1Default
+	plain.Statuses = append([]model.Status(nil), plain.Statuses...)
+	if _, err := e.core.SetWorkflow(e.ctx(), e.board, plain, "agent-x", model.CallerAgent); e.code(t, err) != model.CodeForbidden {
+		t.Fatalf("agent-class posture change: code = %s, want FORBIDDEN", e.code(t, err))
+	}
+
+	// Agent-class non-posture edit: allowed — the posture is PRESERVED.
+	cur, err := e.core.GetBoard(e.ctx(), e.board)
+	if err != nil {
+		t.Fatalf("get board: %v", err)
+	}
+	keep := *cur.Workflow
+	keep.Statuses = append([]model.Status(nil), keep.Statuses...)
+	keep.Statuses[1].Label = "Ready (renamed)"
+	if _, err := e.core.SetWorkflow(e.ctx(), e.board, keep, "agent-x", model.CallerAgent); err != nil {
+		t.Fatalf("agent-class non-posture edit must be allowed: %v", err)
+	}
+	if got, _ := e.core.AutoMergeBoardOff(e.ctx(), e.board); !got {
+		t.Fatal("non-posture edit must preserve the posture")
+	}
+}
+
 // statusGate is the gate declaration of the named status (nil when the
 // status has none or the board has no such status).
 func statusGate(wf *model.Workflow, key string) *model.GateConf {

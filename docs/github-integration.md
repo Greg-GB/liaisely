@@ -238,7 +238,13 @@ report, and cannot exist without it.
 **Opt-in.** The poller's own credential, at `serve` start
 (`LIAISELY_GITHUB_TOKEN` or the App credential). Unset or empty, the
 poller never starts and the policy never constructs — zero check-run
-reads, zero merge calls (`docs/operations.md` §11).
+reads, zero merge calls (`docs/operations.md` §11). The posture is
+server-wide — one env for the whole serve instance — and the board can
+stand the act down for ONE board on top of it: the workflow's
+`auto_merge.enabled=false` (the `board-off` gate below, LIA-968). The
+public-repo case: the owner keeps merges human on the board whose repo
+is public without freezing the instance for the boards behind private
+repos.
 
 **The gate chain — a closed vocabulary of `Gate` implementations.**
 Each gate is a named implementation — `Name()` and
@@ -252,6 +258,7 @@ any free gate means every later paid read never happens.
 |---|---|---|
 | `frozen` | free | the operator's kill switch is set — every row (the human veto is a gate in the vocabulary, not a special case) |
 | `auto-merge-off` | free | the posture is off — the DEFAULT (the merge act is opt-in); the row parks in the owner's queue with the named reason |
+| `board-off` | free | the board's workflow disables auto-merge (`auto_merge.enabled=false`, LIA-968) — the per-board posture under the server posture: THIS board refuses every row while other boards on the same instance keep merging; the row parks in the owner's queue with the named reason. Absent (the default) inherits the server posture byte-for-byte; `true` is equivalent |
 | `no-auto-label` | free | NEITHER the row NOR the PR carries the opt-out label — two faces, either refuses; the legacy `auto` opt-in label is inert |
 | `active-status` | free | the row is not in the board's ACTIVE status (never review, never terminal, never blocked) |
 | `pr-open` | free | the PR is closed (merged or not) — the act is one-shot |

@@ -88,10 +88,31 @@ func (c *Core) AutoMergeProof(ctx context.Context, board string) (string, error)
 	return wf.AutoMerge.Proof, nil
 }
 
-// autoMergeConfsEqual says whether two auto-merge proof settings are
-// the same (the SetWorkflow operator-only diff check's comparison —
-// the single field makes equality the field's).
-func autoMergeConfsEqual(a, b model.AutoMergeConf) bool { return a.Proof == b.Proof }
+// AutoMergeBoardOff returns the board's per-board auto-merge posture
+// (LIA-968): true only when the board's workflow explicitly disables
+// auto-merge (auto_merge.enabled=false). Absent and true inherit the
+// server-wide posture — see model.AutoMergeConf.
+func (c *Core) AutoMergeBoardOff(ctx context.Context, board string) (bool, error) {
+	_, wf, err := c.boardAndWorkflow(ctx, c.db, board)
+	if err != nil {
+		return false, err
+	}
+	return wf.AutoMerge.BoardOff(), nil
+}
+
+// autoMergeConfsEqual says whether two auto-merge settings are the
+// same (the SetWorkflow operator-only diff check's comparison: the
+// proof mode AND the per-board posture — both are gate decisions, and
+// an agent-class edit that changes either is refused).
+func autoMergeConfsEqual(a, b model.AutoMergeConf) bool {
+	if a.Proof != b.Proof {
+		return false
+	}
+	if (a.Enabled == nil) != (b.Enabled == nil) {
+		return false
+	}
+	return a.Enabled == nil || *a.Enabled == *b.Enabled
+}
 
 // RecordAutoMerge appends the audit event of one performed auto-merge
 // (M11, LIA-130): kind auto-merge, actor MergeActor, data {pr,
