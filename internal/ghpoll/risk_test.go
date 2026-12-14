@@ -65,32 +65,38 @@ func TestRiskGateLevels(t *testing.T) {
 
 func TestRiskGateOrder(t *testing.T) {
 	discard := discardLog()
-	// Posture ON: the risk level is second in the free phase — the
-	// owner's opt-out stays gate 0, the risk level ahead of every paid
-	// read.
+	// Posture ON: the per-board posture gate (LIA-968) is first, the
+	// owner's opt-out second, the risk level third — ahead of every
+	// paid read.
 	p := NewPolicy(Config{Token: "tok", AutoMergeOn: true}, nil, nil, discard)
-	if _, ok := p.free[0].(noAutoLabelGate); !ok {
-		t.Fatalf("gate 0 = %T, want noAutoLabelGate (the opt-out stays ahead)", p.free[0])
+	if _, ok := p.free[0].(boardOffGate); !ok {
+		t.Fatalf("gate 0 = %T, want boardOffGate (the per-board posture stays ahead)", p.free[0])
 	}
-	if _, ok := p.free[1].(riskGate); !ok {
-		t.Fatalf("gate 1 = %T, want riskGate (second in the free phase)", p.free[1])
+	if _, ok := p.free[1].(noAutoLabelGate); !ok {
+		t.Fatalf("gate 1 = %T, want noAutoLabelGate (the opt-out stays ahead)", p.free[1])
+	}
+	if _, ok := p.free[2].(riskGate); !ok {
+		t.Fatalf("gate 2 = %T, want riskGate (third in the free phase)", p.free[2])
 	}
 	// The review-verdict gate stays LAST in the free phase.
 	if _, ok := p.free[len(p.free)-1].(reviewVerdictGate); !ok {
 		t.Fatalf("last free gate = %T, want reviewVerdictGate", p.free[len(p.free)-1])
 	}
-	// Posture OFF (the default): the off gate takes gate 0, and the
-	// order behind it is unchanged — opt-out, then risk, …,
-	// review-verdict last.
+	// Posture OFF (the default): the off gate takes gate 0, the
+	// board-off gate gate 1, and the order behind is unchanged —
+	// opt-out, then risk, …, review-verdict last.
 	pOff := NewPolicy(Config{Token: "tok"}, nil, nil, discard)
 	if _, ok := pOff.free[0].(autoMergeOffGate); !ok {
 		t.Fatalf("gate 0 = %T, want autoMergeOffGate (the posture off)", pOff.free[0])
 	}
-	if _, ok := pOff.free[1].(noAutoLabelGate); !ok {
-		t.Fatalf("gate 1 = %T, want noAutoLabelGate (the opt-out stays ahead of the risk)", pOff.free[1])
+	if _, ok := pOff.free[1].(boardOffGate); !ok {
+		t.Fatalf("gate 1 = %T, want boardOffGate (the per-board posture, LIA-968)", pOff.free[1])
 	}
-	if _, ok := pOff.free[2].(riskGate); !ok {
-		t.Fatalf("gate 2 = %T, want riskGate (third in the free phase, behind the off gate)", pOff.free[2])
+	if _, ok := pOff.free[2].(noAutoLabelGate); !ok {
+		t.Fatalf("gate 2 = %T, want noAutoLabelGate (the opt-out stays ahead of the risk)", pOff.free[2])
+	}
+	if _, ok := pOff.free[3].(riskGate); !ok {
+		t.Fatalf("gate 3 = %T, want riskGate (fourth in the free phase, behind the posture gates)", pOff.free[3])
 	}
 	if _, ok := pOff.free[len(pOff.free)-1].(reviewVerdictGate); !ok {
 		t.Fatalf("last free gate = %T, want reviewVerdictGate", pOff.free[len(pOff.free)-1])

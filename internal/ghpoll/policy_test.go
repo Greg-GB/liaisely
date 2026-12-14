@@ -213,6 +213,34 @@ func (e *autoEnv) withProofMode(t *testing.T, proof string) {
 	}
 }
 
+// withBoardAutoMergeOff sets the board's per-board posture OFF
+// (auto_merge.enabled=false, LIA-968): the board refuses every row at
+// the board-off gate while the server posture stays on.
+func (e *autoEnv) withBoardAutoMergeOff(t *testing.T) {
+	t.Helper()
+	off := false
+	wf := model.W1Default
+	wf.Statuses = append([]model.Status(nil), wf.Statuses...)
+	wf.AutoMerge = model.AutoMergeConf{Enabled: &off}
+	if _, err := e.core.SetWorkflow(e.ctx, e.board, wf, "setup", model.CallerOperator); err != nil {
+		t.Fatalf("set board posture: %v", err)
+	}
+}
+
+// withBoardAutoMergeTrue sets the board's per-board posture to an
+// explicit true (LIA-968): equivalent to absent — the server posture
+// is the perimeter, the row must still merge on an all-green sweep.
+func (e *autoEnv) withBoardAutoMergeTrue(t *testing.T) {
+	t.Helper()
+	on := true
+	wf := model.W1Default
+	wf.Statuses = append([]model.Status(nil), wf.Statuses...)
+	wf.AutoMerge = model.AutoMergeConf{Enabled: &on}
+	if _, err := e.core.SetWorkflow(e.ctx, e.board, wf, "setup", model.CallerOperator); err != nil {
+		t.Fatalf("set board posture true: %v", err)
+	}
+}
+
 func (e *autoEnv) sweep(t *testing.T) {
 	t.Helper()
 	e.p.sweep(e.ctx)
@@ -544,6 +572,7 @@ func TestPolicyFreeGateRefusals(t *testing.T) {
 				`21,"additions":50,"deletions":10,"mergeable":true}`
 		}},
 		{"review verdict fail", "open", 1, func(e *autoEnv, t *testing.T) { e.verdict(t, model.PRVerdictFail) }},
+		{"board posture off (auto_merge.enabled=false)", "open", 1, func(e *autoEnv, t *testing.T) { e.withBoardAutoMergeOff(t) }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -564,6 +593,40 @@ func TestPolicyFreeGateRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPolicyBoardOffGate — the per-board posture (LIA-968): a board
+// whose workflow sets auto_merge.enabled=false refuses every row at
+// the board-off gate EVEN WHILE the server posture is on and the rest
+// of the chain is green (TestPolicyAllGreenMerges proves the same row
+// merges without the posture): no merge, no auto-merge event, the
+// refusal mark carries the board posture's reason. enabled=true is
+// equivalent to absent — the row still merges.
+func TestPolicyBoardOffGate(t *testing.T) {
+	t.Run("off refuses an otherwise all-green row", func(t *testing.T) {
+		e := newAutoEnv(t)
+		e.withBoardAutoMergeOff(t)
+		e.sweep(t)
+		if e.merges.Load() != 0 {
+			t.Fatalf("merge calls = %d, want 0 (the board posture stands the act down)", e.merges.Load())
+		}
+		if evs := e.autoMergeEvents(t); len(evs) != 0 {
+			t.Fatalf("auto-merge events = %d, want 0", len(evs))
+		}
+		row := e.row(t)
+		want := "auto-merge off for this board (the board's workflow sets auto_merge.enabled=false)"
+		if row.LastGateRefusal == nil || *row.LastGateRefusal != want {
+			t.Fatalf("mark = %v, want the board posture's reason", row.LastGateRefusal)
+		}
+	})
+	t.Run("true inherits — the row still merges", func(t *testing.T) {
+		e := newAutoEnv(t)
+		e.withBoardAutoMergeTrue(t)
+		e.sweep(t)
+		if e.merges.Load() != 1 {
+			t.Fatalf("merge calls = %d, want 1 (enabled=true is absent-equivalent)", e.merges.Load())
+		}
+	})
 }
 
 // TestPolicyLineBoundNonTest — the line-bound decision end-to-end
@@ -1434,8 +1497,8 @@ func (denyGate) Eval(context.Context, *GateInput) (bool, string) {
 // still assembles the LIA-130 chain).
 func TestPolicyTestOnlyGateRefuses(t *testing.T) {
 	e := newAutoEnv(t)
-	if len(e.p.policy.free) != 7 {
-		t.Fatalf("free gates = %d, want 7 (the production set, frozen off)", len(e.p.policy.free))
+	if len(e.p.policy.free) != 8 {
+		t.Fatalf("free gates = %d, want 8 (the production set, frozen off)", len(e.p.policy.free))
 	}
 	e.p.policy.free = append(e.p.policy.free, denyGate{})
 	e.sweep(t)
@@ -1543,23 +1606,26 @@ func TestPolicyFrozenPrecedesOff(t *testing.T) {
 // gates, and the freeze gate sits first when set).
 func TestPolicyGateChainConfig(t *testing.T) {
 	discard := discardLog()
-	// Posture ON (the explicit opt-in), no frozen: the seven-gate
-	// chain, no-auto-label first.
+	// Posture ON (the explicit opt-in), no frozen: the eight-gate
+	// chain — board-off first (LIA-968), then no-auto-label.
 	p := NewPolicy(Config{Token: "tok", AutoMergeOn: true}, nil, nil, discard)
-	if len(p.free) != 7 {
-		t.Fatalf("free gates = %d, want 7 (posture on, frozen off)", len(p.free))
+	if len(p.free) != 8 {
+		t.Fatalf("free gates = %d, want 8 (posture on, frozen off)", len(p.free))
 	}
-	if lg, ok := p.free[0].(noAutoLabelGate); !ok || lg.optOut != NoAutoLabel {
-		t.Fatalf("gate 0 = %+v, want noAutoLabelGate{optOut: %q}", p.free[0], NoAutoLabel)
+	if _, ok := p.free[0].(boardOffGate); !ok {
+		t.Fatalf("gate 0 = %+v, want boardOffGate first (the per-board posture, LIA-968)", p.free[0])
 	}
-	if _, ok := p.free[1].(riskGate); !ok {
-		t.Fatalf("gate 1 = %T, want the risk-level gate (M13, LIA-575) second in the free phase", p.free[1])
+	if lg, ok := p.free[1].(noAutoLabelGate); !ok || lg.optOut != NoAutoLabel {
+		t.Fatalf("gate 1 = %+v, want noAutoLabelGate{optOut: %q}", p.free[1], NoAutoLabel)
 	}
-	if dg, ok := p.free[5].(diffBoundFilesGate); !ok || dg.baseFiles != MaxAutoChangedFiles {
-		t.Fatalf("gate 5 = %+v, want the file bound at the documented default", p.free[5])
+	if _, ok := p.free[2].(riskGate); !ok {
+		t.Fatalf("gate 2 = %T, want the risk-level gate (M13, LIA-575) third in the free phase", p.free[2])
 	}
-	if _, ok := p.free[6].(reviewVerdictGate); !ok {
-		t.Fatalf("gate 6 = %+v, want the review-verdict gate LAST in the free phase", p.free[6])
+	if dg, ok := p.free[6].(diffBoundFilesGate); !ok || dg.baseFiles != MaxAutoChangedFiles {
+		t.Fatalf("gate 6 = %+v, want the file bound at the documented default", p.free[6])
+	}
+	if _, ok := p.free[7].(reviewVerdictGate); !ok {
+		t.Fatalf("gate 7 = %+v, want the review-verdict gate LAST in the free phase", p.free[7])
 	}
 	if len(p.paid) != 3 {
 		t.Fatalf("paid gates = %d, want 3 (the paid chain: line-bound, sensitive-paths, then ci-gates)", len(p.paid))
@@ -1574,19 +1640,22 @@ func TestPolicyGateChainConfig(t *testing.T) {
 		t.Fatalf("paid gate 2 = %+v, want the default check name", p.paid[2])
 	}
 	// Posture OFF (the default — the perimeter law): the off gate
-	// sits ahead of the seven, frozen off.
+	// sits ahead of the eight, frozen off.
 	pOff := NewPolicy(Config{Token: "tok"}, nil, nil, discard)
-	if len(pOff.free) != 8 {
-		t.Fatalf("free gates = %d, want 8 (off + the seven, frozen off)", len(pOff.free))
+	if len(pOff.free) != 9 {
+		t.Fatalf("free gates = %d, want 9 (off + the eight, frozen off)", len(pOff.free))
 	}
 	if og, ok := pOff.free[0].(autoMergeOffGate); !ok || og.Name() != "auto-merge-off" {
 		t.Fatalf("gate 0 = %+v, want autoMergeOffGate first", pOff.free[0])
 	}
-	if lg, ok := pOff.free[1].(noAutoLabelGate); !ok || lg.optOut != NoAutoLabel {
-		t.Fatalf("gate 1 = %+v, want noAutoLabelGate behind the off gate", pOff.free[1])
+	if _, ok := pOff.free[1].(boardOffGate); !ok {
+		t.Fatalf("gate 1 = %+v, want boardOffGate behind the off gate (LIA-968)", pOff.free[1])
 	}
-	if _, ok := pOff.free[7].(reviewVerdictGate); !ok {
-		t.Fatalf("gate 7 = %+v, want the review-verdict gate LAST in the free phase", pOff.free[7])
+	if lg, ok := pOff.free[2].(noAutoLabelGate); !ok || lg.optOut != NoAutoLabel {
+		t.Fatalf("gate 2 = %+v, want noAutoLabelGate behind the posture gates", pOff.free[2])
+	}
+	if _, ok := pOff.free[8].(reviewVerdictGate); !ok {
+		t.Fatalf("gate 8 = %+v, want the review-verdict gate LAST in the free phase", pOff.free[8])
 	}
 	// Explicit knobs, posture ON: the operator's values, the frozen
 	// gate first, the off gate absent.
@@ -1595,23 +1664,26 @@ func TestPolicyGateChainConfig(t *testing.T) {
 		NoAutoLabel: "mylabel", MaxChangedFiles: 5, MaxDiffLines: 50,
 		BarCheckName: "my-bar", Frozen: true, AutoMergeOn: true,
 	}, nil, nil, discard)
-	if len(p2.free) != 8 {
-		t.Fatalf("free gates = %d, want 8 (frozen + the seven, posture on)", len(p2.free))
+	if len(p2.free) != 9 {
+		t.Fatalf("free gates = %d, want 9 (frozen + the eight, posture on)", len(p2.free))
 	}
 	if fg, ok := p2.free[0].(frozenGate); !ok || fg.Name() != "frozen" {
 		t.Fatalf("gate 0 = %+v, want frozenGate first", p2.free[0])
 	}
-	if lg, ok := p2.free[1].(noAutoLabelGate); !ok || lg.optOut != "mylabel" {
-		t.Fatalf("gate 1 = %+v, want noAutoLabelGate{optOut: %q}", p2.free[1], "mylabel")
+	if _, ok := p2.free[1].(boardOffGate); !ok {
+		t.Fatalf("gate 1 = %+v, want boardOffGate behind the frozen gate (LIA-968)", p2.free[1])
 	}
-	if _, ok := p2.free[2].(riskGate); !ok {
-		t.Fatalf("gate 2 = %T, want the risk-level gate behind the opt-out (frozen shift)", p2.free[2])
+	if lg, ok := p2.free[2].(noAutoLabelGate); !ok || lg.optOut != "mylabel" {
+		t.Fatalf("gate 2 = %+v, want noAutoLabelGate{optOut: %q}", p2.free[2], "mylabel")
 	}
-	if dg, ok := p2.free[6].(diffBoundFilesGate); !ok || dg.baseFiles != 5 {
-		t.Fatalf("gate 6 = %+v, want the operator file bound", p2.free[6])
+	if _, ok := p2.free[3].(riskGate); !ok {
+		t.Fatalf("gate 3 = %T, want the risk-level gate behind the opt-out (frozen shift)", p2.free[3])
 	}
-	if _, ok := p2.free[7].(reviewVerdictGate); !ok {
-		t.Fatalf("gate 7 = %+v, want the review-verdict gate LAST in the free phase (after the frozen shift)", p2.free[7])
+	if dg, ok := p2.free[7].(diffBoundFilesGate); !ok || dg.baseFiles != 5 {
+		t.Fatalf("gate 7 = %+v, want the operator file bound", p2.free[7])
+	}
+	if _, ok := p2.free[8].(reviewVerdictGate); !ok {
+		t.Fatalf("gate 8 = %+v, want the review-verdict gate LAST in the free phase (after the frozen shift)", p2.free[8])
 	}
 	if len(p2.paid) != 3 {
 		t.Fatalf("paid gates = %d, want 3 (the paid chain, frozen off the free count)", len(p2.paid))
@@ -1628,14 +1700,17 @@ func TestPolicyGateChainConfig(t *testing.T) {
 	// Both set (the posture off AND the kill switch): the emergency
 	// keeps its gate-0 seat ahead of the off gate.
 	p3 := NewPolicy(Config{Token: "tok", Frozen: true}, nil, nil, discard)
-	if len(p3.free) != 9 {
-		t.Fatalf("free gates = %d, want 9 (frozen + off + the seven)", len(p3.free))
+	if len(p3.free) != 10 {
+		t.Fatalf("free gates = %d, want 10 (frozen + off + the eight)", len(p3.free))
 	}
 	if _, ok := p3.free[0].(frozenGate); !ok {
 		t.Fatalf("gate 0 = %+v, want frozenGate first (the emergency keeps its seat)", p3.free[0])
 	}
 	if _, ok := p3.free[1].(autoMergeOffGate); !ok {
 		t.Fatalf("gate 1 = %+v, want the off gate behind frozen", p3.free[1])
+	}
+	if _, ok := p3.free[2].(boardOffGate); !ok {
+		t.Fatalf("gate 2 = %+v, want boardOffGate behind the posture gates (LIA-968)", p3.free[2])
 	}
 }
 

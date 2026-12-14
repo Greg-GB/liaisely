@@ -1363,7 +1363,21 @@ func ReviewConfsEqual(a, b ReviewConf) bool {
 // relaxed tolerates absent proof, never counter-evidence.
 type AutoMergeConf struct {
 	Proof string `json:"proof,omitempty"`
+	// Enabled — the board's per-board posture (LIA-968): nil (absent)
+	// inherits the server-wide posture byte-for-byte; false is an
+	// explicit per-board OFF (the board refuses every row at the
+	// board-off gate even while the server posture is on and other
+	// boards merge); true is equivalent to absent — the server posture
+	// is the perimeter, a board cannot opt into a merge act the
+	// operator has not enabled. The public-repo case: the owner keeps
+	// merges human on one board without freezing the serve instance.
+	Enabled *bool `json:"enabled,omitempty"`
 }
+
+// BoardOff reports whether the board explicitly opts out of auto-merge
+// (auto_merge.enabled=false). Absent and true both inherit — the
+// server posture decides.
+func (c AutoMergeConf) BoardOff() bool { return c.Enabled != nil && !*c.Enabled }
 
 const (
 	// AutoMergeProofBar is the default proof mode: a green standing-bar
