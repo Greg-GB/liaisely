@@ -59,6 +59,8 @@ The extension also holds the board's long-poll for the life of the pi process (`
 
 The watcher starts only when `LIAISELY_AGENT` is set: without an agent identity it would hold a channel that matches no wake target — a hollow reachability proof — so it does not start. Set `LIAISELY_AGENT` to receive wakes.
 
+The watcher also carries the opt-in wake filter (LIA-978, docs/dispatcher-engagement.md §8): `LIAISELY_WAKE_FILTER=mention` (or `wake_filter` in the config file) injects only wakes triggered by a mention on a real comment — carrier mentions (review assignment) and every other decision-law rung are suppressed at the session boundary, counted, and pull-visible. The `before_agent_start` hook renders the suppression count and the elected poller's identity each turn. An unrecognized value fails open: it warns and injects everything.
+
 ## The tools
 
 Work loop:
