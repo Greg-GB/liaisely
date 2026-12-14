@@ -79,16 +79,41 @@ var cliTools = []string{
 	"note_get",          // note get
 }
 
-// surface is one client surface: its name (the --surface selector) and
-// the tool list it ships.
+// hermesExempt — the tools the hermes plugin face deliberately does
+// not register, each with the rationale it carries (mirrors the module
+// header of hermes/provider.py). The hermes side reaches these through
+// the board's web page and the CLI (liaisely-board). They are the
+// doctor's blind spot (LIA-986): a manifest tool in this map is an
+// intentional plugin-less choice, not drift. TestHermesExemptionsAreHonest
+// keeps the map honest — every entry has a reason, and none names a
+// tool the face actually ships.
+var hermesExempt = map[string]string{
+	"doc_create":     "the hermes side reads documents through the board's web page and the CLI",
+	"doc_delete":     "the hermes side reads documents through the board's web page and the CLI",
+	"doc_get":        "the hermes side reads documents through the board's web page and the CLI",
+	"doc_list":       "the hermes side reads documents through the board's web page and the CLI",
+	"doc_search":     "the hermes side reads documents through the board's web page and the CLI",
+	"doc_transfer":   "the hermes side reads documents through the board's web page and the CLI",
+	"doc_update":     "the hermes side reads documents through the board's web page and the CLI",
+	"note_get":       "the hermes side reads notes through the board's web page and the CLI",
+	"note_list":      "the hermes side reads notes through the board's web page and the CLI",
+	"task_handover":  "the human-decided transfer has no Hermes-side workflow",
+	"task_pr_report": "the board's poller and the CLI carry the PR facts on the hermes side",
+}
+
+// surface is one client surface: its name (the --surface selector),
+// the tool list it ships, and the tools it deliberately does not ship
+// (name → the documented reason; the doctor subtracts them from the
+// drift diff and counts them in the report).
 type surface struct {
-	name  string
-	tools []string
+	name   string
+	tools  []string
+	exempt map[string]string
 }
 
 // clientSurfaces — the two surfaces doctor diffs. Order is the report
 // order.
 var clientSurfaces = []surface{
-	{"hermes", hermesTools},
-	{"opencode", cliTools},
+	{"hermes", hermesTools, hermesExempt},
+	{"opencode", cliTools, nil},
 }
