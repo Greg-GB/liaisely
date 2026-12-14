@@ -995,6 +995,12 @@ export function createWatcher(opts: WatcherOptions): Watcher {
     start() {
       if (running) return;
       running = true;
+      // The start fingerprint (LIA-981): every instance logs its identity
+      // when it starts. The debug log is then the proof surface for WHICH
+      // instance holds the feed after a pi reload — a fresh `start` entry
+      // with a new instance is the replacement watcher taking over; the
+      // old instance's last entries are the record of what it did.
+      dbg({ start: { instance, pid: process.pid, wakeFilter } });
       startBeat(); // the decoupled heartbeat (the steal-race fix)
       void loop();
     },

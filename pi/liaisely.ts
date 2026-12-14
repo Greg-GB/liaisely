@@ -1101,6 +1101,23 @@ export default function (pi: ExtensionAPI) {
         (cfg.wakeFilter === "mention" ? ` (wake_filter=mention: only mention-triggered wakes inject; the rest are counted and pull-visible)` : ""),
     );
 
+    // Resident watcher lifecycle (LIA-981): pi emits session_shutdown
+    // BEFORE loading the replacement extension runtime — /reload, session
+    // switches, and exit all route through it. A watcher that is not
+    // stopped there survives the reload holding its old closure AND the
+    // fan-out lock: the replacement watcher starts as a follower behind
+    // the old leader, and the code update silently does not apply (the
+    // 2026-12-14 lesson: a reload was believed to have applied PR #8 while
+    // the old-code leader kept polling). Stopping here releases the lock
+    // for an immediate handover (the lock's own law: "a graceful stop
+    // releases it for an immediate handover") — the replacement watcher
+    // acquires it and leads with the new code. The start fingerprint in
+    // the debug log is the proof surface: a fresh `start` entry with a new
+    // instance means the replacement is live.
+    pi.on("session_shutdown", async () => {
+      await watcher.stop();
+    });
+
     // The per-turn backstop (LIA-978 decisions #2 + #5): the pi half's
     // "context hook" — a before_agent_start handler that surfaces the two
     // things the push path deliberately withholds from the session:

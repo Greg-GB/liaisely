@@ -532,5 +532,36 @@ const { resolveConfig, parseWatchFlag, parseWakeFilter } = jiti(path.resolve(her
   rmSync(tmp, { recursive: true, force: true });
 }
 
+// ---------------------------------------------------------------------------
+// 4. The resident watcher lifecycle (LIA-981)
+// ---------------------------------------------------------------------------
+// With watch enabled, the extension registers a session_shutdown handler
+// that stops the watcher and releases the fan-out lock — pi's replacement
+// runtime then acquires the lock and leads with the new code (a reload
+// activates the update instead of silently no-opping). Driven against a
+// hung fetch: the watcher holds the lock, the handler must release it.
+{
+  const lifeTmp = mkdtempSync(path.join(tmpdir(), "liaisely-life-"));
+  const scriptFile = path.join(lifeTmp, "script.json");
+  writeFileSync(scriptFile, JSON.stringify({ steps: [{ hang: true }] }));
+  const { code, out, raw } = runDrive(
+    {
+      LIAISELY_URL: "http://127.0.0.1:1",
+      LIAISELY_TOKEN: "lifecycle-test",
+      LIAISELY_AGENT: "pi-lifecycle-test",
+      LIAISELY_WATCH: "1",
+      LIAISELY_FETCH_SCRIPT: scriptFile,
+    },
+    "__watch_lifecycle",
+  );
+  check("watcher lifecycle: the run exits clean", code === 0, raw.slice(0, 300));
+  check("watcher lifecycle: the shutdown handler is registered", out?.hadShutdownHandler === true, JSON.stringify(out));
+  check("watcher lifecycle: the watcher holds the lock before shutdown", out?.lockBefore === true, JSON.stringify(out));
+  check("watcher lifecycle: shutdown releases the lock for handover", out?.lockAfter === false, JSON.stringify(out));
+  check("watcher lifecycle: the start fingerprint is logged", !!out?.fingerprint, JSON.stringify(out?.fingerprint));
+  check("watcher lifecycle: the fingerprint names the child process + instance", /^\d+:/.test(out?.fingerprint?.instance ?? ""), JSON.stringify(out?.fingerprint));
+  rmSync(lifeTmp, { recursive: true, force: true });
+}
+
 console.log(failures === 0 ? "\nall green" : `\n${failures} failure(s)`);
 process.exit(failures === 0 ? 0 : 1);

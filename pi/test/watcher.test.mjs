@@ -607,6 +607,23 @@ test("the persisted cursor round-trips; a missing or torn file is a first run", 
   assert.equal(loadCursor(dir, file), null, "a torn write → first run again");
 });
 
+// The start fingerprint (LIA-981): every instance logs its identity when it
+// starts — the debug log is the proof surface for WHICH instance holds the
+// feed after a pi reload (a fresh start entry = the replacement is live).
+test("the start fingerprint: an instance logs its identity (instance + pid) on start", async () => {
+  const dir = tmpDir();
+  const board = makeStubBoard();
+  const entries = [];
+  const w = makeWatcher(board, makeDeliverer(), dir, { debug: (e) => entries.push(e) });
+  w.start();
+  await waitFor(() => w.isLeader());
+  const start = entries.find((e) => e.start)?.start;
+  assert.ok(start, "a start fingerprint is logged");
+  assert.equal(start.pid, process.pid, "the fingerprint names the process");
+  assert.match(start.instance, /^\d+:[a-z0-9]+$/, "the fingerprint names a fresh instance");
+  await w.stop();
+});
+
 test("stateDirFor: an explicit dir wins, the default is the shared extension dir", () => {
   assert.equal(stateDirFor("/x/y", "http://b"), "/x/y");
   assert.ok(
