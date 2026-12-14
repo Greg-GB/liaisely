@@ -108,24 +108,33 @@
  *     session, and every wake in that window was marked undelivered).
  *   - the worker is serial (the pileup law survives): one delivery at a
  *     time, a backlog of batches queued behind the running one.
- *   - the cursor law adapts: the persisted cursor may pass only work
- *     that is DONE, so while the worker chews it holds just below the
- *     oldest in-system episode (a crash replays it: the restart's first
- *     poll resumes from the held cursor and re-fetches the episode's
- *     event). The FETCH position is separate: the loop keeps polling
- *     from the processed head (targetCursor — the highest event it has
- *     already turned into an episode, enqueued or skipped), never from
- *     the held cursor, so a poll never re-reads the in-flight episode
- *     (a re-read would return immediately from the board and spin the
- *     loop). Within one process a re-read is still deduped, for the
- *     paths that genuinely replay history: an episode is STAMPED the
- *     moment it is enqueued (the stamp law above) and tracked in the
- *     in-queue set for as long as it is in the system. A batch that
- *     needs no delivery at all (empty, or every episode already in the
- *     system) opens no gate of its own: the cursor may pass the whole
- *     batch — that is the re-fetch's path after a failed delivery (the
- *     episodes are stamped, the batch is a no-op, the cursor frees), and
- *     it is what keeps the cursor from stalling.
+ *   - the cursor law adapts — COMMITTED AT START: the persisted cursor
+ *     may pass an episode the moment its delivery STARTS (the host
+ *     session exists, and it outlives a plugin reload), and the cursor
+ *     holds only below the oldest NOT-YET-STARTED episode (the queued
+ *     remainder). A restart therefore re-fetches exactly the
+ *     never-started episodes — replay is the nothing-lost guarantee for
+ *     the queue — and never an in-flight one: re-delivering an episode
+ *     whose session is already running is pure duplication (the
+ *     2026-12-14 live incident: a reload during delivery multiplied one
+ *     wake into seven sessions). The honest cost: a CRASH (not a clean
+ *     reload) between session-start and completion can end the host
+ *     session with the process, and that wake is then pull-visible only
+ *     (attention/event_wait carry the row — the board's ack already
+ *     counted receipt, §10). Reload correctness (no duplication) is
+ *     traded for that rare crash case, deliberately. The FETCH position
+ *     is separate: the loop keeps polling from the processed head
+ *     (targetCursor — the highest event it has already turned into an
+ *     episode, enqueued or skipped), never from the held cursor, so a
+ *     poll never re-reads the in-flight episode (a re-read would return
+ *     immediately from the board and spin the loop). Within one process
+ *     a re-read is still deduped, for the paths that genuinely replay
+ *     history: an episode is STAMPED the moment it is enqueued (the
+ *     stamp law above) and tracked in the in-queue set for as long as it
+ *     is in the system. A failed delivery's episode leaves the system
+ *     and the cursor passes it (the retry path is the next event for the
+ *     row after the window — the pull-side backstop carries the row
+ *     until then).
  *
  * The watchdog law (a delivery is bounded, never permanent):
  *   - each delivery runs under a ceiling (default 2h). A hung or
@@ -735,13 +744,14 @@ export function createWatcher(opts: WatcherOptions): Watcher {
   // stamp and the set agree while the window is fresh; the set is what
   // keeps the law true past the window, for the delivery's whole life.
   const inQueue = new Set<string>();
-  // The cursor's gate (the cursor law, adapted): the seqs of the in-system
-  // episodes, oldest first (enqueue order = seq order; the worker
-  // completes in that order). The cursor may pass only work that is done,
-  // so it holds just below the oldest entry — a crash replays that episode
-  // (since = the held cursor re-fetches its event). With the gate empty
-  // the cursor advances to targetCursor (the highest processed feed head).
-  const openSeqs: number[] = [];
+  // The cursor's gate (the cursor law, COMMITTED AT START — see the header):
+  // the queue holds the NOT-YET-STARTED episodes (enqueue order = seq
+  // order; the worker starts them in that order). An episode commits at
+  // session START — the cursor may pass it while the worker chews it (the
+  // host session outlives a reload; re-delivering a running episode is
+  // pure duplication). The cursor holds only below the oldest queued
+  // entry: a restart re-fetches exactly the never-started remainder
+  // (replay = the nothing-lost guarantee for the queue).
   let targetCursor = cursor;
   let workerActive = false;
 
@@ -959,12 +969,12 @@ export function createWatcher(opts: WatcherOptions): Watcher {
     });
   }
 
-  // The cursor's gate (the cursor law, adapted): advance only past work
-  // that is done — the highest processed feed head, clamped just below the
-  // oldest in-system episode. Called after every batch and after every
-  // delivery settles.
+  // The cursor's gate (the cursor law, COMMITTED AT START): advance only
+  // past episodes whose delivery has STARTED — the highest processed feed
+  // head, clamped just below the oldest NOT-YET-STARTED (queued) episode.
+  // Called after every batch and after every delivery settles.
   function advanceCursor(): void {
-    const gate = openSeqs.length ? openSeqs[0] - 1 : Number.POSITIVE_INFINITY;
+    const gate = queue.length ? queue[0].seq - 1 : Number.POSITIVE_INFINITY;
     const adv = Math.min(targetCursor, gate);
     if (adv <= cursor) return;
     cursor = adv;
@@ -972,7 +982,7 @@ export function createWatcher(opts: WatcherOptions): Watcher {
     // The stamps are NOT cleared: they are time-based (the episode
     // window), not position-based — a cursor advance does not end an
     // episode.
-    dbg({ cursor, pending: openSeqs.length });
+    dbg({ cursor, pending: queue.length + (workerActive ? 1 : 0) });
   }
 
   // The delivery worker (the pileup law, decoupled from the loop): ONE
@@ -980,14 +990,22 @@ export function createWatcher(opts: WatcherOptions): Watcher {
   // non-empty and it is not already chewing. It stops at stop(): an
   // in-flight delivery runs out its (watchdog-bounded) life — the watcher
   // cannot kill the host's session — and the queued remainder is dropped;
-  // the cursor never advanced past it, so a restarting watcher re-fetches
-  // and re-delivers (nothing lost).
+  // the cursor never advanced past the remainder, so a restarting watcher
+  // re-fetches and re-delivers it (nothing lost). The in-flight episode is
+  // NOT re-delivered: it committed at session start (the cursor passed it),
+  // and its session outlives the reload — re-delivering it would be pure
+  // duplication (the 2026-12-14 spam incident).
   async function pump(): Promise<void> {
     if (workerActive) return;
     workerActive = true;
     try {
       while (queue.length && !stopped) {
         const { briefing, key, seq } = queue.shift()!;
+        // COMMITTED AT START: the episode leaves the queue the moment its
+        // delivery begins — re-evaluate the gate NOW, or the cursor keeps
+        // holding below an episode that has already started (the old law's
+        // duplication window: a restart during the delivery re-fetched it).
+        advanceCursor();
         try {
           await boundedDeliver(briefing, key, seq);
           sessions++;
@@ -1012,9 +1030,8 @@ export function createWatcher(opts: WatcherOptions): Watcher {
         }
         // Out of the system on EVERY outcome (delivered, failed, bounded):
         // the episode leaves the in-queue set and the cursor's gate opens
-        // by one — everything at or below its event is done.
+        // by one — everything at or below its event is done or started.
         inQueue.delete(key);
-        openSeqs.shift();
         advanceCursor();
       }
     } finally {
@@ -1028,7 +1045,8 @@ export function createWatcher(opts: WatcherOptions): Watcher {
     // backs off and retries).
     const longPollSec = Math.min(55, Math.floor(longPollMs / 1000));
     // Fetch from the PROCESSED head, not the persisted cursor: the cursor
-    // holds below an in-flight delivery (the replay point), and asking the
+    // holds below the oldest NOT-YET-STARTED episode (the replay point),
+    // and asking the
     // board for events the watcher already turned into an episode would
     // return them immediately on every poll — a re-fetch storm that also
     // starves the event loop while a delivery runs (the decoupling law
@@ -1140,16 +1158,17 @@ export function createWatcher(opts: WatcherOptions): Watcher {
                                // ceiling) stamps too
       inQueue.add(key);
       queue.push({ briefing, key, seq });
-      openSeqs.push(seq);
       dbg({ enqueue: true, episode: key, seq });
     }
     const newCursor = nextCursor(targetCursor, batch.last_seq, events);
     if (newCursor > targetCursor) targetCursor = newCursor;
     advanceCursor();
-    if (newCursor > cursor && openSeqs.length) {
-      // The fetch is ahead of the cursor and a delivery holds the gate:
-      // the cursor waits just below the oldest in-system episode.
-      dbg({ cursor, events: events.length, episodes: episodes.size, held: true, pending: openSeqs.length });
+    if (newCursor > cursor && queue.length) {
+      // The fetch is ahead of the cursor and a NOT-YET-STARTED episode
+      // holds the gate: the cursor waits just below the oldest queued
+      // episode (the in-flight one is committed at start — it is already
+      // behind the cursor).
+      dbg({ cursor, events: events.length, episodes: episodes.size, held: true, pending: queue.length + (workerActive ? 1 : 0) });
     }
     if (queue.length && !workerActive) void pump();
     return true;
