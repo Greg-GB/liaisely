@@ -507,8 +507,9 @@ test("a failed delivery is one attempt: no double-start, the batch is consumed",
 // sessions to ONE — the production wiring (index.ts) awaits
 // ctx.session.wait, which is exactly that. A wake landing behind a
 // running session does not start a second one; it waits in the worker's
-// queue (the loop keeps polling — the decoupling law — and the cursor
-// holds just below the in-flight episode, the replay point).
+// queue (the loop keeps polling — the decoupling law — and the cursor holds
+// just below the NOT-YET-STARTED remainder: the in-flight episode itself
+// committed at session start, the replay point is the queue).
 test("a running session blocks the next wake: one session at a time", async () => {
   const board = makeStubBoard();
   const dir = tmpDir();
@@ -549,18 +550,18 @@ test("a running session blocks the next wake: one session at a time", async () =
   board.post(3, { task: "LIA-B", target: "opencode" });
   await new Promise((r) => setTimeout(r, 30)); // let polls cycle
   assert.equal(calls.length, 1, "one session at a time: the second wake waits");
-  assert.equal(w.cursor(), 1, "the cursor holds behind the running session");
+  assert.equal(w.cursor(), 2, "the in-flight episode committed at start; the cursor holds below the queued remainder");
 
   // The first session completes: the queued wake delivers next.
   gates[0]();
   await waitFor(() => calls.length === 2);
   assert.equal(calls[1].key, "opencode|LIA-B");
   assert.equal(w.sessionsStarted(), 1, "the second session is running, not done");
-  assert.equal(w.cursor(), 2, "the cursor holds at the completed session");
+  assert.equal(w.cursor(), 3, "the queued episode committed at its start — the cursor passed it");
 
   gates[1]();
-  await waitFor(() => w.cursor() === 3);
-  assert.equal(w.sessionsStarted(), 2);
+  await waitFor(() => w.sessionsStarted() === 2);
+  assert.equal(w.cursor(), 3);
 
   w.stop();
 });
@@ -611,7 +612,7 @@ test("the channel stays held while a session runs: a mid-delivery wake is consum
   // The first session starts and holds.
   board.post(2, { task: "LIA-A", target: "opencode" });
   await waitFor(() => calls.length === 1 && w.delivering());
-  assert.equal(w.cursor(), 1, "the cursor holds below the in-flight episode");
+  assert.equal(w.cursor(), 2, "the in-flight episode committed at session start (cursor law: committed-at-start)");
   // The channel is still attached: the loop is sitting in a held long-poll
   // while the session runs (the not-reached storm's cause is gone).
   await waitFor(() => board.inFlight() === 1);
@@ -625,7 +626,7 @@ test("the channel stays held while a session runs: a mid-delivery wake is consum
   await waitFor(() => board.inFlight() === 1);
   assert.equal(calls.length, 1, "the running session is still the only one");
   assert.equal(w.sessionsStarted(), 0, "the first session has not completed");
-  assert.equal(w.cursor(), 1, "the cursor still holds below the first episode");
+  assert.equal(w.cursor(), 2, "the cursor holds below the not-yet-started remainder; the in-flight episode is committed");
   assert.ok(w.delivering(), "the worker is still on the first episode");
 
   // The first session completes: the consumed wake starts next, serially.
@@ -634,8 +635,8 @@ test("the channel stays held while a session runs: a mid-delivery wake is consum
   assert.equal(calls[1].key, "opencode|LIA-B");
   assert.equal(w.sessionsStarted(), 1, "one completed, one running");
   gates[1]();
-  await waitFor(() => w.cursor() === 3);
-  assert.equal(w.sessionsStarted(), 2);
+  await waitFor(() => w.sessionsStarted() === 2);
+  assert.equal(w.cursor(), 3);
   assert.equal(w.delivering(), false, "the worker idles when the queue drains");
 
   w.stop();
@@ -697,10 +698,11 @@ test("the watchdog bounds a hung delivery: it is logged, the cursor frees, the w
 });
 
 // The pileup law inside one batch: two episodes from the same fetch are
-// still delivered one at a time, in seq order, and the cursor opens by one
-// episode at a time — the second episode's event never rides past a
-// delivery that has not finished.
-test("a batch of two episodes delivers serially, the cursor opening one episode at a time", async () => {
+// still delivered one at a time, in seq order, and the cursor never rides
+// past an episode whose delivery has NOT started: it holds below the
+// not-yet-started remainder and passes each episode at its start (the
+// committed-at-start law — the 2026-12-14 spam fix).
+test("a batch of two episodes delivers serially, the cursor holding below the not-yet-started episode", async () => {
   const board = makeStubBoard();
   const dir = tmpDir();
   board.post(1, { task: "LIA-H" }); // history: baselined, not delivered
@@ -734,16 +736,17 @@ test("a batch of two episodes delivers serially, the cursor opening one episode 
   board.post(3, { task: "LIA-B", target: "opencode" });
   await waitFor(() => calls.length === 1);
   assert.equal(calls[0].seq, 2, "the oldest episode goes first");
-  assert.equal(w.cursor(), 1, "the cursor holds below the running episode");
+  assert.equal(w.cursor(), 2, "the running episode committed at start; the cursor holds below the queued one");
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(calls.length, 1, "one delivery at a time");
 
   gates[0]();
   await waitFor(() => calls.length === 2);
   assert.equal(calls[1].seq, 3, "the second episode follows in seq order");
-  assert.equal(w.cursor(), 2, "the cursor opened by exactly the completed episode");
+  assert.equal(w.cursor(), 3, "the queued episode committed at its start");
   gates[1]();
-  await waitFor(() => w.cursor() === 3);
+  await waitFor(() => w.sessionsStarted() === 2);
+  assert.equal(w.cursor(), 3);
   assert.equal(w.sessionsStarted(), 2);
 
   w.stop();
@@ -1311,4 +1314,84 @@ test("wake filter FAILS OPEN: a set-but-unknown value delivers every wake (the s
   assert.equal(w.suppressedCount(), 0);
 
   w.stop();
+});
+
+// --- the restart law, COMMITTED AT START (the 2026-12-14 spam fix) ------------
+// A plugin reload during an in-flight delivery must NOT re-deliver the
+// in-flight episode: its session started and outlives the reload, so a
+// re-delivery is pure duplication (the live incident: one wake became seven
+// sessions across a reload storm). The queued remainder has NO session —
+// the restart re-fetches and delivers it exactly once (the nothing-lost
+// guarantee for the queue). The cursor is the commitment ledger: it passes
+// started episodes at session-start and holds below the never-started.
+test("restart during an in-flight delivery: no duplicate session; the queued remainder replays exactly once", async () => {
+  const board = makeStubBoard();
+  const dir = tmpDir();
+  board.post(1, { task: "LIA-H" }); // history: baselined, not delivered
+  const gates: Array<() => void> = [];
+  const calls: Array<{ key: string; seq: number }> = [];
+  const deliver = (_b: WakeBriefing, key: string, seq: number) =>
+    new Promise<void>((resolve) => {
+      calls.push({ key, seq });
+      gates.push(() => resolve());
+    });
+  const mk = () =>
+    createWatcher({
+      url: "http://stub-board",
+      token: "t",
+      agent: "opencode",
+      board: "liaisely",
+      fetch: board.fetch as unknown as typeof fetch,
+      deliver,
+      longPollMs: 2000,
+      timeoutMs: 5000,
+      backoffBaseMs: 1,
+      backoffMaxMs: 10,
+      stateDir: dir,
+      sleep: fastSleep,
+      postCompletionGraceMs: 1000,
+    });
+
+  const w1 = mk();
+  w1.start();
+  await waitFor(() => w1.cursor() === 1);
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Wake A (seq 2): its session starts and stays running (the gate holds).
+  board.post(2, { task: "LIA-A", target: "opencode" });
+  await waitFor(() => calls.length === 1);
+  // COMMITTED AT START: the cursor passes the in-flight episode while the
+  // session runs (the old law held below it — the duplication window).
+  assert.equal(w1.cursor(), 2, "the in-flight episode commits at session start");
+
+  // Wake B (seq 3): queued behind the running one — NO session yet, and
+  // the cursor holds below it (the replay point).
+  board.post(3, { task: "LIA-B", target: "opencode" });
+  await new Promise((r) => setTimeout(r, 40)); // let the poll fetch + enqueue
+  assert.equal(calls.length, 1, "the queued episode has no session yet");
+  assert.equal(w1.cursor(), 2, "the gate holds below the never-started remainder");
+
+  // The plugin reloads (a clean stop): the in-flight session outlives it;
+  // the queued remainder is dropped by stop() and awaits replay.
+  await w1.stop();
+
+  // The restart: resumes from the persisted cursor (2 — past the in-flight
+  // episode, below the queued remainder).
+  const w2 = mk();
+  w2.start();
+  await new Promise((r) => setTimeout(r, 80)); // re-fetch + enqueue + delivery
+
+  // Wake A is NOT re-delivered (a second call for seq 2 would be the spam).
+  // Wake B IS delivered exactly once.
+  assert.deepEqual(
+    calls.map((c) => c.seq),
+    [2, 3],
+    "seq 2 delivered once (in-flight, never re-delivered); seq 3 replayed exactly once",
+  );
+  assert.equal(w2.cursor(), 3);
+
+  // Release every gate so no pending promise keeps the event loop alive.
+  for (const g of gates) g();
+  await new Promise((r) => setTimeout(r, 20));
+  await w2.stop();
 });
