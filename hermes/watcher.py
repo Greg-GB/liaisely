@@ -76,16 +76,17 @@ def wake_passes_filter(pack: dict, mode: str) -> bool:
 
     ``"mention"``: a wake is delivered ONLY when its trigger is a mention
     on a REAL comment — ``reason.kind == "mentioned"`` AND
-    ``reason.data.comment_id`` is a positive number. The engine carries
-    TWO mention shapes: comment mentions (``{at, comment_id: <non-zero>}``,
-    the comment path) and CARRIER mentions (``{at, comment_id: 0}`` — no
-    comment exists; written for review assignment and reviewer re-pick).
-    Carrier mentions FAIL: they are the decision law's review rung, which
-    the owner's ask suppresses — a bare kind check would let them through
-    and wake the reviewer on review assignment anyway. Comment mentions
-    survive (cross-review requests, stale-escalation re-pings, moot
-    exits). Every other rung (claim/move, review moves, terminal facts,
-    PR verdicts, fallback) fails.
+    ``reason.data.comment_id`` is a positive number (a float FAILS OPEN —
+    delivered, mirrored across adapters; a non-numeric id fails). The engine
+    carries TWO mention shapes: comment mentions (``{at, comment_id:
+    <non-zero>}``, the comment path) and CARRIER mentions (``{at,
+    comment_id: 0}`` — no comment exists; written for review assignment and
+    reviewer re-pick). Carrier mentions FAIL: they are the decision law's
+    review rung, which the owner's ask suppresses — a bare kind check would
+    let them through and wake the reviewer on review assignment anyway.
+    Comment mentions survive (cross-review requests, stale-escalation
+    re-pings, moot exits). Every other rung (claim/move, review moves,
+    terminal facts, PR verdicts, fallback) fails.
 
     ``"off"`` (the default): every wake passes (the historical behavior).
     Ambiguity is fail-OPEN at the config layer (provider resolves an
@@ -98,7 +99,11 @@ def wake_passes_filter(pack: dict, mode: str) -> bool:
     if reason.get("kind") != "mentioned":
         return False
     cid = (reason.get("data") or {}).get("comment_id")
-    return isinstance(cid, int) and not isinstance(cid, bool) and cid > 0
+    # Fail-open for a numeric id the predicate does not understand: a float
+    # comment_id (malformed, but numeric and positive) is DELIVERED, not
+    # suppressed — mirrored across adapters (pi: typeof number && > 0;
+    # opencode-plugin: the same). A non-numeric id ("7") fails.
+    return isinstance(cid, (int, float)) and not isinstance(cid, bool) and cid > 0
 
 
 class WakeWatcher:

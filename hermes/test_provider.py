@@ -924,11 +924,15 @@ def test_wake_passes_filter_two_shapes():
     assert watcher.wake_passes_filter(claim, m) is False
     assert watcher.wake_passes_filter(commented, m) is False
     assert watcher.wake_passes_filter({}, m) is False
-    # a zero/negative/non-int comment_id never passes as a mention
+    # a zero/negative/non-numeric comment_id never passes as a mention
     assert watcher.wake_passes_filter(
         {"reason": {"kind": "mentioned", "data": {"comment_id": -1}}}, m) is False
     assert watcher.wake_passes_filter(
         {"reason": {"kind": "mentioned", "data": {"comment_id": "7"}}}, m) is False
+    # a float comment_id FAILS OPEN (delivered — mirrored across adapters:
+    # pi's typeof-number && >0 delivers it; suppressing would diverge)
+    assert watcher.wake_passes_filter(
+        {"reason": {"kind": "mentioned", "data": {"comment_id": 7.5}}}, m) is True
 
 
 def test_watcher_wake_filter_mention_only(tmp_path_factory):
