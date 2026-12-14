@@ -342,6 +342,15 @@ cleared the very field the record wants to keep.
   1.26 does not stamp `vcs.tag` on main-module builds).
   The repo is public, so release assets are publicly downloadable —
   anonymous asset URLs and `gh release download` both work.
+- **Bump the version carriers before the tag.** The Go binary takes its
+  version from the tag; the faces carry their own `version` field (web,
+  pi and opencode-plugin: package.json + package-lock.json; hermes:
+  plugin.yaml + pyproject.toml — eight files). `./bump-version.sh
+  <version>` moves all eight in one commit — branch + PR like any
+  change, merged BEFORE the tag is cut. `docs/version_sync_test.go` is
+  the guard: a carrier that drifts from its siblings is a red bar on
+  every push and in CI (v0.1.1/v0.1.2 shipped while every carrier still
+  said 0.1.0).
 
 ## Guided review
 
