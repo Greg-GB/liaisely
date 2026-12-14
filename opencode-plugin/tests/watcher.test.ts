@@ -275,7 +275,7 @@ test("a burst of events for one row starts one session", async () => {
 test("an episode split across two batches starts one session (the episode window)", async () => {
   const board = makeStubBoard();
   const del = makeDeliverer();
-  const w = makeWatcher(board, del, tmpDir(), { episodeWindowMs: 60_000 });
+  const w = makeWatcher(board, del, tmpDir(), { episodeWindowMs: 60_000, postCompletionGraceMs: 60_000 });
   board.post(1, { task: "LIA-H" }); // history: baselined, not delivered
   w.start();
   await waitFor(() => w.cursor() === 1); // the baseline completed
@@ -290,7 +290,8 @@ test("an episode split across two batches starts one session (the episode window
   assert.equal(del.calls[0].seq, 3, "the newest briefing in the batch is the payload");
 
   // Batch 2: the rest of the burst, AFTER the cursor advanced. The
-  // stamp (time-based, not cleared on the advance) keeps it one episode.
+  // completion stamp + grace (not cleared on the advance) keeps it one
+  // episode — the straggler lands inside the grace from completion.
   board.post(4, { task: "T-9", target: "opencode" });
   board.post(5, { task: "T-9", target: "opencode" });
   await waitFor(() => w.cursor() === 5);
@@ -308,7 +309,7 @@ test("an episode split across two batches starts one session (the episode window
 test("inside the window no new session; after it expires, a fresh trigger wakes again", async () => {
   const board = makeStubBoard();
   const del = makeDeliverer();
-  const w = makeWatcher(board, del, tmpDir(), { episodeWindowMs: 1000 }); // the floor
+  const w = makeWatcher(board, del, tmpDir(), { episodeWindowMs: 1000, postCompletionGraceMs: 1000 }); // the floor
   board.post(1, { task: "LIA-H" }); // history: baselined, not delivered
   w.start();
   await waitFor(() => w.cursor() === 1);
@@ -317,17 +318,135 @@ test("inside the window no new session; after it expires, a fresh trigger wakes 
   board.post(2, { task: "T-W", target: "opencode" });
   await waitFor(() => del.calls.length === 1 && w.cursor() === 2);
 
-  // Inside the window: a new event for the same row is the same episode.
+  // Inside the grace (from completion): a new event for the same row is
+  // the same episode.
   board.post(3, { task: "T-W", target: "opencode" });
   await new Promise((r) => setTimeout(r, 50));
-  assert.equal(del.calls.length, 1, "inside the window: no new session");
+  assert.equal(del.calls.length, 1, "inside the grace: no new session");
   assert.equal(w.cursor(), 3, "the event is consumed (the cursor advances)");
 
-  // The window expires: the next event is a new episode.
+  // The grace (from completion) elapses: the next event is a new episode.
   await new Promise((r) => setTimeout(r, 1100));
   board.post(4, { task: "T-W", target: "opencode" });
   await waitFor(() => del.calls.length === 2 && w.cursor() === 4);
-  assert.equal(del.calls[1].seq, 4, "a fresh trigger after the window is a new episode");
+  assert.equal(del.calls[1].seq, 4, "a fresh trigger after completion + grace is a new episode");
+
+  w.stop();
+});
+
+// Completion-based expiry (the LIA-979 fix): the re-arm clock runs from
+// delivery COMPLETION (the deliverer resolving — the session ending), not
+// from first touch. The gate pins the clock to completion: the grace does
+// not start until the session ends, so a straggler inside the grace is
+// absorbed and a trigger after it re-arms — even though the episode was
+// first touched well before completion.
+test("an episode re-arms after completion + grace: the clock runs from completion", async () => {
+  const board = makeStubBoard();
+  const dir = tmpDir();
+  board.post(1, { task: "LIA-H" }); // history: baselined, not delivered
+  const gates: Array<() => void> = [];
+  const calls: Array<{ key: string; seq: number }> = [];
+  const deliver = (_b: WakeBriefing, key: string, seq: number) =>
+    new Promise<void>((resolve) => {
+      calls.push({ key, seq });
+      gates.push(() => resolve());
+    });
+  const w = createWatcher({
+    url: "http://stub-board",
+    token: "t",
+    agent: "opencode",
+    board: "liaisely",
+    fetch: board.fetch as unknown as typeof fetch,
+    deliver,
+    longPollMs: 2000,
+    timeoutMs: 5000,
+    backoffBaseMs: 1,
+    backoffMaxMs: 10,
+    stateDir: dir,
+    sleep: fastSleep,
+    postCompletionGraceMs: 1000,
+  });
+  w.start();
+  await waitFor(() => w.cursor() === 1);
+  await new Promise((r) => setTimeout(r, 10));
+
+  // The first wake: its session starts and stays running (the gate holds).
+  board.post(2, { task: "LIA-R", target: "opencode" });
+  await waitFor(() => calls.length === 1);
+
+  // Complete the session at T (the gate opens; the deliverer resolves).
+  gates[0]();
+  await waitFor(() => w.sessionsStarted() === 1);
+
+  // A straggler inside the grace — measured from COMPLETION, not from the
+  // first touch — is absorbed: no second session.
+  await new Promise((r) => setTimeout(r, 100));
+  board.post(3, { task: "LIA-R", target: "opencode" });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(calls.length, 1, "inside the grace from completion: no new session");
+
+  // The grace elapses: the next trigger is a NEW episode (re-armed).
+  await new Promise((r) => setTimeout(r, 1100));
+  board.post(4, { task: "LIA-R", target: "opencode" });
+  await waitFor(() => calls.length === 2);
+  assert.equal(calls[1].seq, 4, "after completion + grace, a fresh trigger re-arms");
+
+  // Drain: the re-armed delivery is gated too — release every gate so the
+  // worker finishes and no pending promise keeps the event loop alive.
+  for (const g of gates) g();
+  await new Promise((r) => setTimeout(r, 20));
+  w.stop();
+});
+
+// A FAILED delivery does NOT complete: its stamp keeps the FULL window as
+// the retry throttle, not the short post-completion grace. A failure may
+// mean an unhealthy host; retry-storm protection stays. The short grace
+// here proves the point — if the failure used the grace, the retry would
+// come early.
+test("a failed delivery keeps the full window as the retry throttle (not the grace)", async () => {
+  const board = makeStubBoard();
+  board.post(1, { task: "LIA-H" }); // history: baselined, not delivered
+  let attempts = 0;
+  const deliver = (_b: WakeBriefing, _k: string, _s: number) => {
+    attempts++;
+    throw new Error("host down");
+  };
+  const w = createWatcher({
+    url: "http://stub-board",
+    token: "t",
+    agent: "opencode",
+    board: "liaisely",
+    fetch: board.fetch as unknown as typeof fetch,
+    deliver,
+    longPollMs: 2000,
+    timeoutMs: 5000,
+    backoffBaseMs: 1,
+    backoffMaxMs: 10,
+    stateDir: tmpDir(),
+    sleep: fastSleep,
+    episodeWindowMs: 1000, // the floor
+    postCompletionGraceMs: 100, // short — a failure must NOT use it
+  });
+  w.start();
+  await waitFor(() => w.cursor() === 1);
+  await new Promise((r) => setTimeout(r, 10));
+
+  board.post(2, { task: "LIA-F", target: "opencode" });
+  await waitFor(() => attempts === 1); // the one failed attempt
+  await waitFor(() => w.cursor() === 2); // the re-fetch consumed the batch
+
+  // Inside the WINDOW but outside the (short) GRACE: the failure keeps the
+  // window, so NO retry yet. (If the grace governed, attempts would be 2.)
+  await new Promise((r) => setTimeout(r, 200));
+  board.post(3, { task: "LIA-F", target: "opencode" });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(attempts, 1, "the full window governs a failure, not the short grace");
+
+  // The window elapses: the next event is the retry path.
+  await new Promise((r) => setTimeout(r, 900));
+  board.post(4, { task: "LIA-F", target: "opencode" });
+  await waitFor(() => attempts === 2, 2000);
+  assert.equal(attempts, 2, "after the window, the next event retries");
 
   w.stop();
 });
