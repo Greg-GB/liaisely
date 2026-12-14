@@ -11,7 +11,11 @@
 // poller per state dir: N workspaces on one host elect ONE watcher, a
 // stopped or dead leader hands over, a stolen-from leader demotes itself
 // instead of double-polling, and the beat runs on its own clock so a
-// long delivery is never stolen).
+// long delivery is never stolen), and the wake-filter law (LIA-978:
+// mention-only is opt-in and fails open — comment mentions deliver, the
+// rest of the decision law is suppressed, counted, and pull-visible; the
+// filter runs BEFORE episode grouping so a mention in a burst is never
+// collapsed away by a later non-mention event).
 //
 // The board is stubbed (an in-memory durable log + a long-poll that holds
 // until a new event lands) and the session primitive is a recorder, so the
@@ -25,9 +29,12 @@ import {
   createWatcher,
   episodeKey,
   groupEpisodes,
+  isCommentMentionWake,
   loadCursor,
   nextCursor,
+  partitionByWakeFilter,
   persistCursor,
+  readPollerOwner,
   renderWake,
   stateDirFor,
   type WakeBriefing,
@@ -52,14 +59,17 @@ function makeStubBoard() {
   let down = false;
   let gen = 0;
 
-  function post(seq: number, opts: { task: string; target?: string; kind?: string }) {
+  function post(seq: number, opts: { task: string; target?: string; kind?: string; reasonData?: Record<string, unknown> }) {
     const kind = opts.kind ?? "task-moved";
     events.push({ seq, kind, task: opts.task, actor: "someone", data: {} });
     if (opts.target) {
       wakes[seq] = {
         target: opts.target,
         task: { key: opts.task, title: opts.task, status: "ready" },
-        reason: { seq, kind },
+        // The reason is the wake's triggering event (the pack's never-shed
+        // core); reasonData carries its data (e.g. a mention's
+        // {at, comment_id} — the wake filter reads exactly this).
+        reason: opts.reasonData ? { seq, kind, data: opts.reasonData } : { seq, kind },
       };
     }
     gen++;
@@ -1163,4 +1173,142 @@ test("renderWake: shed sections (absent from a budget-shed pack) are simply skip
   assert.ok(!out.includes("── blocked by ──"));
   assert.ok(!out.includes("── board law ──"));
   assert.ok(!out.includes("── related work ──"));
+});
+
+// --- the wake filter (LIA-978): mention-only, opt-in, FAILS OPEN ------------
+
+test("isCommentMentionWake: comment mentions pass; carrier mentions and every other kind fail", () => {
+  const b = (reason: WakeBriefing["reason"]): WakeBriefing => ({ target: "opencode", reason });
+  // the comment mention: kind "mentioned" with a REAL comment id (the
+  // comment path — internal/logic/task.go)
+  assert.equal(isCommentMentionWake(b({ seq: 1, kind: "mentioned", data: { at: "opencode", comment_id: 42 } })), true);
+  // the CARRIER mention: kind "mentioned" with comment_id 0 — review
+  // assignment / reviewer re-pick (LIA-697): no comment exists, the event
+  // itself carries the assignment. Suppressed: the owner's ask names
+  // "review move→reviewer" as suppressed, and this is that wake.
+  assert.equal(isCommentMentionWake(b({ seq: 2, kind: "mentioned", data: { at: "opencode", comment_id: 0 } })), false);
+  // the decision law's other kinds never pass (claim / move / terminal / verdict / fallback)
+  assert.equal(isCommentMentionWake(b({ seq: 3, kind: "task-moved", data: { from: "ready", to: "review" } })), false);
+  assert.equal(isCommentMentionWake(b({ seq: 4, kind: "claimed" })), false);
+  assert.equal(isCommentMentionWake(b(undefined)), false);
+  // a malformed comment_id fails — EXCEPT a numeric one: the mirrored
+  // predicate (typeof number && positive) delivers a malformed-but-numeric
+  // id (a float — never written by the wire): the filter fails open on
+  // anything it does not understand
+  assert.equal(isCommentMentionWake(b({ seq: 5, kind: "mentioned", data: { at: "opencode" } })), false);
+  assert.equal(isCommentMentionWake(b({ seq: 6, kind: "mentioned", data: { at: "opencode", comment_id: "42" } })), false);
+  assert.equal(isCommentMentionWake(b({ seq: 7, kind: "mentioned", data: { at: "opencode", comment_id: 4.2 } })), true);
+  assert.equal(isCommentMentionWake(b({ seq: 8, kind: "mentioned", data: { at: "opencode", comment_id: -1 } })), false);
+});
+
+test("partitionByWakeFilter: off keeps everything; on keeps comment mentions and suppresses the rest of OUR wakes; other agents' and wake-less events are untouched", () => {
+  const events: WakeEvent[] = [
+    { seq: 1, kind: "mentioned", task: "T-1" },
+    { seq: 2, kind: "task-moved", task: "T-1" },
+    { seq: 3, kind: "mentioned", task: "T-2" },
+    { seq: 4, kind: "task-moved", task: "T-3" }, // no wake at all
+  ];
+  const wakes: Record<string, WakeBriefing> = {
+    1: { target: "opencode", reason: { seq: 1, kind: "mentioned", data: { at: "opencode", comment_id: 9 } } },
+    2: { target: "opencode", reason: { seq: 2, kind: "task-moved", data: { from: "ready", to: "review" } } },
+    3: { target: "hermes", reason: { seq: 3, kind: "mentioned", data: { at: "hermes", comment_id: 0 } } },
+  };
+  // filter off (the status quo): everything is kept, nothing suppressed
+  const off = partitionByWakeFilter(events, wakes, "opencode", undefined);
+  assert.deepEqual(off.kept.map((e) => e.seq), [1, 2, 3, 4]);
+  assert.equal(off.suppressed.length, 0);
+  // filter on: our comment mention kept; our non-mention wake suppressed;
+  // another agent's wake and the wake-less event are NOT ours to filter
+  const on = partitionByWakeFilter(events, wakes, "opencode", "mention");
+  assert.deepEqual(on.kept.map((e) => e.seq), [1, 3, 4]);
+  assert.deepEqual(on.suppressed.map((e) => e.seq), [2]);
+});
+
+test("readPollerOwner: the lock's owner.json parses to {pid, instance, at}; no lock or a torn write → null", () => {
+  const dir = tmpDir();
+  mkdirSync(join(dir, "watcher.lock"), { recursive: true });
+  const ownerPath = join(dir, "watcher.lock", "owner.json");
+  writeFileSync(ownerPath, JSON.stringify({ pid: 42, instance: "1:w3wdmvph", at: 123 }));
+  assert.deepEqual(readPollerOwner(dir), { pid: 42, instance: "1:w3wdmvph", at: 123 });
+  // A torn write degrades to null, never throws (the diagnosis file is best-effort).
+  writeFileSync(ownerPath, "{not json");
+  assert.equal(readPollerOwner(dir), null);
+  // No lock at all: null.
+  assert.equal(readPollerOwner(tmpDir()), null);
+});
+
+test("wake filter on: comment mentions deliver; carrier mentions and decision-law wakes are suppressed, counted, and pulled past — another agent's wakes are not ours to count", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const w = makeWatcher(board, del, tmpDir(), { wakeFilter: "mention" });
+  board.post(1, { task: "LIA-H" }); // history: baselined, not delivered
+  w.start();
+  await waitFor(() => w.cursor() === 1); // the baseline completed
+  await new Promise((r) => setTimeout(r, 10)); // let the next poll attach
+
+  // a comment mention (real comment_id) → delivered
+  board.post(2, { task: "T-1", target: "opencode", kind: "mentioned", reasonData: { at: "opencode", comment_id: 42 } });
+  await waitFor(() => del.calls.length === 1);
+  assert.equal(del.calls[0].briefing.reason?.data?.["comment_id"], 42);
+
+  // a carrier mention (comment_id 0 — the review-assignment wake) → suppressed
+  board.post(3, { task: "T-2", target: "opencode", kind: "mentioned", reasonData: { at: "opencode", comment_id: 0 } });
+  // a move→assignee wake (the decision law) → suppressed
+  board.post(4, { task: "T-3", target: "opencode", kind: "task-moved" });
+  // another agent's carrier mention → not ours: never delivered, never counted
+  board.post(5, { task: "T-4", target: "hermes", kind: "mentioned", reasonData: { at: "hermes", comment_id: 0 } });
+  await waitFor(() => w.cursor() === 5);
+
+  assert.equal(del.calls.length, 1, "the suppressed wakes started no session");
+  assert.equal(w.suppressedCount(), 2, "the two suppressed wakes are counted (the pull-side accounting)");
+  assert.equal(w.takeSuppressedCount(), 2, "the take reads the count");
+  assert.equal(w.suppressedCount(), 0, "and resets it — it renders once per turn");
+  // The suppressed wakes are PROCESSED: the cursor passes them (received,
+  // counted, never re-fetched) — the pull-side backstop carries the rows.
+  assert.equal(w.cursor(), 5);
+
+  w.stop();
+});
+
+test("wake filter on: the filter runs BEFORE episode grouping — a mention in a burst is not collapsed away by a later non-mention event on the same row", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const w = makeWatcher(board, del, tmpDir(), { wakeFilter: "mention" });
+  board.post(1, { task: "LIA-H" });
+  w.start();
+  await waitFor(() => w.cursor() === 1);
+  await new Promise((r) => setTimeout(r, 10));
+
+  // ONE (target,row) burst: the mention (seq 2), then a move (seq 3) on the
+  // SAME row. Without the ordering law, groupEpisodes would collapse the
+  // burst to the NEWEST briefing (the move) and the mention would never
+  // deliver. Either batch shape (one batch or two) must deliver the mention.
+  board.post(2, { task: "T-1", target: "opencode", kind: "mentioned", reasonData: { at: "opencode", comment_id: 7 } });
+  board.post(3, { task: "T-1", target: "opencode", kind: "task-moved" });
+  await waitFor(() => del.calls.length === 1 && w.cursor() === 3);
+
+  assert.equal(del.calls[0].briefing.reason?.kind, "mentioned");
+  assert.equal(del.calls[0].briefing.reason?.data?.["comment_id"], 7);
+  assert.equal(w.suppressedCount(), 1, "the move was suppressed + counted, not collapsed away");
+
+  w.stop();
+});
+
+test("wake filter FAILS OPEN: a set-but-unknown value delivers every wake (the status quo) and counts nothing", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  // "all" is not a mode: an ambiguous value must never silently swallow
+  // wakes — it is NO filter (the inverse of watch's fail-closed).
+  const w = makeWatcher(board, del, tmpDir(), { wakeFilter: "all" as unknown as WatcherOptions["wakeFilter"] });
+  board.post(1, { task: "LIA-H" });
+  w.start();
+  await waitFor(() => w.cursor() === 1);
+  await new Promise((r) => setTimeout(r, 10));
+
+  board.post(2, { task: "T-1", target: "opencode", kind: "task-moved" });
+  await waitFor(() => del.calls.length === 1 && w.cursor() === 2);
+  assert.equal(del.calls[0].briefing.reason?.kind, "task-moved", "the move delivered: the filter is off");
+  assert.equal(w.suppressedCount(), 0);
+
+  w.stop();
 });

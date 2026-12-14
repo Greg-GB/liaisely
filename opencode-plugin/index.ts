@@ -11,6 +11,12 @@
  *     per-agent token; the X-Agent name for a shared token), and that the
  *     REST face is reachable. No instruction the connection cannot honor
  *     (no "use the CLI" for an agent whose surface is this connection).
+ *   - **wake topology + filter accounting** (LIA-978, when a watcher is
+ *     configured): the elected poller's identity — the fan-out law elects
+ *     ONE poller per state dir, so a non-elected session's backstop names
+ *     who receives push wakes — and the wake-filter count ("N non-mention
+ *     wakes suppressed since last turn": suppressed wakes ride the pull
+ *     surface, never lost).
  *   - **your tasks** — split into actionable (the agent can move it:
  *     claimable, held, in review as reviewer) and parked (blocked on a
  *     human decision, or cancelled — a standing state, not a to-do, with
@@ -69,6 +75,13 @@
  *               Default OFF: set true (or LIAISELY_WATCH=1) to hold the
  *               long-poll and start sessions on wakes. Absent/false runs
  *               context-only (the verbs work; nothing is pushed).
+ *   wakeFilter  opt-in the mention-only wake filter (default env
+ *               LIAISELY_WAKE_FILTER). Set "mention" to inject only wakes
+ *               whose reason is a mention on a real comment; every other
+ *               wake is suppressed — counted in the context hook, never
+ *               lost. Absent/unknown: no filter (FAILS OPEN — the inverse
+ *               of watch's fail-closed: an ambiguous value must never
+ *               silently swallow wakes).
  *   stateDir    cursor persistence dir (default
  *               ~/.local/share/liaisely-plugin/<sha1(url)>).
  *   tasksLimit  max "your tasks" rows (default 10)
@@ -89,7 +102,15 @@ import os from "node:os";
 import { Effect, Schema } from "effect";
 import { Plugin } from "@opencode/plugin";
 import { taskMove, taskPatch, verbErrorText, type VerbClient } from "./verbs.ts";
-import { createWatcher, renderWake, type Watcher } from "./watcher.ts";
+import {
+  createWatcher,
+  renderWake,
+  stateDirFor,
+  readPollerOwner,
+  type Watcher,
+  type WakeFilterMode,
+  type PollerOwner,
+} from "./watcher.ts";
 
 type Options = {
   url?: string;
@@ -107,6 +128,12 @@ type Options = {
   // OPT-IN, off by default: set true (or LIAISELY_WATCH=1) to run it; absent
   // or false runs context-only (the verbs work; nothing is pushed).
   watch?: boolean;
+  // The wake filter (LIA-978 — opt-in): "mention" injects only wakes whose
+  // reason is a mention on a real comment; every other wake is suppressed
+  // (counted in the context hook, never lost). Default env
+  // LIAISELY_WAKE_FILTER. Absent/unknown: no filter — fails OPEN (the
+  // inverse of watch's fail-closed).
+  wakeFilter?: WakeFilterMode;
 };
 
 /**
@@ -119,6 +146,26 @@ export function resolveWatchOpt(watch: boolean | undefined, envValue: string | u
   if (watch !== undefined) return watch === true;
   const e = (envValue ?? "").trim().toLowerCase();
   return e === "1" || e === "true" || e === "on" || e === "yes";
+}
+
+/**
+ * The opt-in wake-filter decision (LIA-978, owner decision 3): the option
+ * wins when set; else the LIAISELY_WAKE_FILTER env value. ONLY "mention"
+ * (trimmed, case-insensitive) enables the filter; absent, empty, or any
+ * other value means NO filter — fail-open, deliberately the INVERSE of
+ * watch's fail-closed: an ambiguous value must never silently swallow
+ * wakes. (A set-but-invalid option wins over the env — the precedence law
+ * — and resolves to no filter.)
+ */
+export function resolveWakeFilter(opt: unknown, envValue: string | undefined): WakeFilterMode | undefined {
+  const raw = opt !== undefined ? opt : envValue;
+  if (raw === undefined) return undefined;
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  // The parse mirrors the pi adapter's settled semantics (LIA-978):
+  // mention/mentions → on; everything else (off/none/0/false/unrecognized)
+  // → no filter. The explicit off values need no branch: they resolve to
+  // undefined (no filter) like every unrecognized value.
+  return s === "mention" || s === "mentions" ? "mention" : undefined;
 }
 
 // Wire shapes (openapi.json, the board REST face).
@@ -361,11 +408,14 @@ export function nextCursor(cursor: number, lastSeq: number | null, events: Event
   return last;
 }
 
-// The injected block, or null when there is nothing to show. Three
-// sections, each a lossy-but-safe projection of the existing reads (the
-// task list, the event feed) — no new state, no new events, no new
-// endpoint:
+// The injected block, or null when there is nothing to show. Sections,
+// each a lossy-but-safe projection of the existing reads (the task list,
+// the event feed) — no new state, no new events, no new endpoint:
 //   - the surface-truth header (the connection's identity and shape)
+//   - the wake topology + filter accounting (LIA-978): the elected
+//     poller's identity (the fan-out law elects ONE poller per state dir)
+//     and the suppressed-wake count ("N non-mention wakes since last
+//     turn" — suppressed wakes ride the pull surface, never lost)
 //   - "your tasks" split into actionable (the agent can move it) and
 //     parked (blocked/cancelled — a standing state, not a to-do)
 //   - "new since last turn" as a STORY: one line per touched row (the
@@ -383,17 +433,40 @@ export function renderBlock(
   events: Event[],
   tasksLimit: number,
   eventsLimit: number,
-  opts?: { rawEvents?: boolean; terminalStatuses?: string[]; note?: string },
+  opts?: {
+    rawEvents?: boolean;
+    terminalStatuses?: string[];
+    note?: string;
+    /** wakes the filter suppressed since the last turn (LIA-978, owner decision 2). */
+    suppressedWakes?: number;
+    /** the elected poller's identity line (LIA-978, owner decision 5). */
+    pollerLine?: string | null;
+  },
 ): string | null {
   const terminal = new Set(opts?.terminalStatuses?.length ? opts.terminalStatuses : DEFAULT_TERMINAL);
   const fresh = events.slice(-eventsLimit);
   const mine = tasks.filter((t) => t.assignee === agent || t.reviewer === agent);
   const actionable = mine.filter((t) => !isParked(t)).slice(0, tasksLimit);
   const parked = mine.filter((t) => isParked(t)).slice(0, tasksLimit);
-  if (!actionable.length && !parked.length && !fresh.length && !opts?.note) return null;
+  if (
+    !actionable.length &&
+    !parked.length &&
+    !fresh.length &&
+    !opts?.note &&
+    !opts?.suppressedWakes &&
+    !opts?.pollerLine
+  )
+    return null;
 
   const lines = [surfaceLine(board, agent)];
   if (opts?.note) lines.push(opts.note);
+  if (opts?.pollerLine) lines.push(opts.pollerLine);
+  if (opts?.suppressedWakes) {
+    const n = opts.suppressedWakes;
+    lines.push(
+      `wake filter (mention-only): ${n} non-mention wake${n > 1 ? "s" : ""} suppressed since last turn — not lost: the rows ride the pull surface (the event story below)`,
+    );
+  }
   if (board && (actionable.length || parked.length)) {
     if (actionable.length) {
       lines.push("actionable:");
@@ -435,6 +508,34 @@ export function renderBlock(
     }
   }
   return lines.join("\n");
+}
+
+// The poller-identity line (LIA-978, owner decision 5): the fan-out law
+// elects ONE poller per state dir, and the sessions that do NOT hold it
+// need to know who does — the operator watching a follower session sees
+// which session receives push wakes. Shapes: this session holds the lock;
+// another session (or process) does — pid + instance + beat age from the
+// lock's owner.json (the leader's heartbeat-written identity); or none
+// elected (said only when a watcher is on — with watch off and no lock
+// anywhere there is nothing to say). Structural on the watcher: the hook
+// passes the live watcher or null (watch off / wiring failed).
+export function pollerLineFor(
+  watcher: Pick<Watcher, "isLeader"> | null,
+  owner: PollerOwner | null,
+  watchOn: boolean,
+  nowMs: number,
+): string | null {
+  if (watcher?.isLeader()) return `[liaisely] push wakes: this session holds the poller lock (pid ${process.pid})`;
+  if (owner) {
+    const age =
+      typeof owner.at === "number" ? ` — beat ${Math.max(0, Math.round((nowMs - owner.at) / 1000))}s ago` : "";
+    const idle = watchOn
+      ? " — this session idles by design (the fan-out law elects one poller per state dir)"
+      : "";
+    return `[liaisely] push wakes: elected poller pid ${owner.pid ?? "?"}, instance ${owner.instance ?? "?"}${age}${idle}`;
+  }
+  if (watchOn) return "[liaisely] push wakes: no poller elected (lock free — the watcher is acquiring, or failed)";
+  return null;
 }
 
 // --- per-session cursor persistence ------------------------------------------------
@@ -509,6 +610,10 @@ export default Plugin.define({
     // watch: opt-in, off by default (resolveWatchOpt). The watcher injects
     // into live sessions, so absent or ambiguous never runs it.
     const watchOn = resolveWatchOpt(opts.watch, process.env.LIAISELY_WATCH);
+    // wakeFilter: opt-in, FAILS OPEN (resolveWakeFilter). Absent or any
+    // other value: every wake is delivered (the status quo) — an ambiguous
+    // filter value must never silently swallow wakes.
+    const wakeFilter = resolveWakeFilter(opts.wakeFilter, process.env.LIAISELY_WAKE_FILTER);
     const timeoutMs = Math.max(100, opts.timeoutMs ?? 4_000);
     const tasksLimit = Math.max(1, opts.tasksLimit ?? 10);
     const eventsLimit = Math.max(1, opts.eventsLimit ?? 20);
@@ -524,6 +629,15 @@ export default Plugin.define({
     const cursors = loadCursors(statePath);
     const lastTurn = new Map<string, string>();
     const cleanups: Array<() => void | Promise<void>> = [];
+    // The watcher reference (null when watch is off or the wiring failed):
+    // the context hook reads it for the wake-filter accounting (LIA-978,
+    // owner decision 2) and the poller identity (decision 5). Declared here
+    // (the hook is registered before the watcher block, but the hook's
+    // callbacks run after setup completes).
+    let watcher: Watcher | null = null;
+    // The watcher's state dir (the fan-out law's home): the lock's
+    // owner.json — the elected poller's identity — lives there.
+    const watcherDir = stateDirFor(opts.stateDir, url);
     const dbg = (o: Record<string, unknown>) => {
       if (!opts.debug) return;
       try {
@@ -535,6 +649,15 @@ export default Plugin.define({
         /* debug must never matter */
       }
     };
+    if ((opts.wakeFilter !== undefined || process.env.LIAISELY_WAKE_FILTER !== undefined) && !wakeFilter) {
+      // A filter value was asked for and did not resolve: say so once
+      // (fail-open — the filter is OFF, and the log names why).
+      dbg({
+        wake_filter: "invalid",
+        value: opts.wakeFilter ?? process.env.LIAISELY_WAKE_FILTER,
+        resolved: "none (fail-open)",
+      });
+    }
 
     ctx.session.hook("context", async (event) => {
       const lastUser = lastUserText(event.messages);
@@ -603,10 +726,19 @@ export default Plugin.define({
         if (board && boardRes.status === "rejected") failed.push("board");
         if (taskPaths.length && tasksRes.some((r) => r.status === "rejected")) failed.push("task list");
         const note = failed.length ? `degraded: ${failed.join("; ")} unreachable this turn (those sections are omitted)` : undefined;
+        // The wake-filter accounting + the poller identity (LIA-978, owner
+        // decisions 2 + 5): the suppressed count is TAKEN (read-and-reset —
+        // it renders once per turn, "N non-mention wakes since last turn"),
+        // and the poller line names who receives push wakes (the fan-out
+        // law: a follower session's context is pull-side by design).
+        const suppressedWakes = watcher ? watcher.takeSuppressedCount() : 0;
+        const pollerLine = pollerLineFor(watcher, readPollerOwner(watcherDir), watchOn, Date.now());
         const block = renderBlock(board || undefined, agent, tasks, events, tasksLimit, eventsLimit, {
           rawEvents,
           terminalStatuses: terminalStatuses.length ? terminalStatuses : undefined,
           note,
+          suppressedWakes,
+          pollerLine,
         });
         const sysBefore = event.system.length;
         if (block) event.system.push({ type: "text", text: block });
@@ -706,11 +838,12 @@ export default Plugin.define({
     // cursor replay — a board outage costs the board nothing.
     if (watchOn) {
       try {
-        const watcher: Watcher = createWatcher({
+        watcher = createWatcher({
           url,
           token,
           agent,
           board: board || undefined,
+          wakeFilter,
           deliver: async (briefing) => {
             // The host's own session primitive (promise-based on this
             // ctx): create the session, send the wake payload as its
@@ -737,7 +870,7 @@ export default Plugin.define({
         watcher.start();
         dbg({ ok: true, watcher: true, watch: "on" });
         cleanups.push(() => {
-          void watcher.stop();
+          void watcher?.stop(); // the closure loses the assignment narrowing; the push only happens on a wired watcher
         });
       } catch (err) {
         // A watcher wiring problem must never break the context hook or
