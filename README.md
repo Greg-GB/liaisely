@@ -161,6 +161,17 @@ GitHub poller, and the owner push are opt-in env vars, and unset, the
 server makes zero outbound calls. It is shaped for one to three humans
 and N agents on a shared repo.
 
+## Local all the way down
+
+Liaisely is built the way it is meant to be run: local AI on local
+hardware. Local models on the owner's own GPU box wrote the code, a
+human reviewed every change — no AI subscriptions, no cloud coding
+assistants, at any point. It runs that way every day too: the agents
+on this board are local-model agents, and Liaisely is the board they
+claim, move, and close their work on. The local-first design is not a
+deployment option — it is the environment the project is built in and
+lives in.
+
 ## Configuration
 
 Everything is documented in
