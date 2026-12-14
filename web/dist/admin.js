@@ -268,7 +268,16 @@ export async function renderAdmin(d) {
             kv(bd, "retention", bInfo.retention + "s (read-only: set at board create)");
         // The auto-merge bounds: the effective read (the board override,
         // or the inheritance) + the control (two number inputs + save).
-        const am = card("admin-sec-bounds", "Auto-merge bounds", "live, operator-only override of the diff-bound gate's bounds — board > startup env > constant; 0 clears a bound back to the inheritance", "bounds");
+        const am = card("admin-sec-bounds", "Auto-merge", "the per-board posture and the live, operator-only override of the diff-bound gate's bounds — board > startup env > constant; 0 clears a bound back to the inheritance", "bounds");
+        // The effective posture read (LIA-968): the board's workflow
+        // auto_merge.enabled — off stands this board's merge act down
+        // alone; the write path is the workflow editor above.
+        const posture = bInfo.workflow?.auto_merge?.enabled;
+        kv(am, "posture", posture === false
+            ? "OFF for this board (auto_merge.enabled=false — other boards keep merging)"
+            : posture === true
+                ? "on (explicit — still subject to the server posture)"
+                : "inherit (the server posture decides)");
         kv(am, "effective", (bInfo.automerge_max_files ? bInfo.automerge_max_files + " files" : "inherit (startup env)") +
             " / " +
             (bInfo.automerge_max_lines ? bInfo.automerge_max_lines + " lines" : "inherit (startup env)"));
@@ -635,6 +644,16 @@ export const WF_PROOF_OPTIONS = [
     ["", "default (bar)"],
     ["bar", "bar"],
     ["relaxed", "relaxed"],
+];
+// The per-board auto-merge posture (LIA-968): tri-state — inherit (the
+// field absent, the server posture decides byte-for-byte), explicit on
+// (equivalent to inherit — the server posture is the perimeter), and
+// explicit off (this board refuses every row at the board-off gate).
+// The select offers exactly these three and nothing else.
+export const WF_ENABLED_OPTIONS = [
+    ["", "inherit (server posture)"],
+    ["true", "on (explicit)"],
+    ["false", "off (this board only)"],
 ];
 // The engine's attention defaults (internal/logic/attention.go): shown
 // as an absent field's placeholder, never written to the wire.
@@ -1010,7 +1029,7 @@ const WF_ATTENTION_FIELDS = [
     "due_overdue",
     "cost_bound",
 ];
-const WF_AUTO_MERGE_FIELDS = ["proof"];
+const WF_AUTO_MERGE_FIELDS = ["proof", "enabled"];
 // wfDiff — the draft against the loaded workflow, every category the
 // whole-replace carries: statuses added/removed (by key), role changes,
 // the end-role flag changes (requires_note/requires_artifact/gate), the
@@ -1575,6 +1594,37 @@ function mountWorkflowEditor(d, cardEl, loaded) {
     });
     syncs.push(() => { proofSel.value = draft.auto_merge?.proof ?? ""; });
     row("proof mode", proofSel);
+    // The per-board posture (LIA-968): the tri-state select beside the
+    // proof mode — the same draft, the same save path. Off stands the
+    // merge act down for THIS board alone; the engine stays the referee
+    // (an operator-class save; an agent-class refusal renders verbatim).
+    const enabledSel = d.el("select");
+    for (const [v, label] of WF_ENABLED_OPTIONS) {
+        const o = d.el("option", label);
+        o.value = v;
+        enabledSel.appendChild(o);
+    }
+    const enabledKey = () => draft.auto_merge?.enabled === undefined ? "" : String(draft.auto_merge.enabled);
+    enabledSel.value = enabledKey();
+    enabledSel.setAttribute("aria-label", "auto-merge per-board posture");
+    enabledSel.addEventListener("change", () => {
+        const v = enabledSel.value;
+        if (v === "") {
+            if (draft.auto_merge) {
+                delete draft.auto_merge.enabled;
+                if (Object.keys(draft.auto_merge).length === 0)
+                    delete draft.auto_merge;
+            }
+        }
+        else {
+            if (!draft.auto_merge)
+                draft.auto_merge = {};
+            draft.auto_merge.enabled = v === "true";
+        }
+        markDirty(null);
+    });
+    syncs.push(() => { enabledSel.value = enabledKey(); });
+    row("per-board posture", enabledSel);
     // --- the visual builder (LIA-941) ---------------------------------------
     // The same nodes the Flow view renders (flowNodes — labels, role, rule
     // badges, live counts), in workflow order. Drag to reorder (native

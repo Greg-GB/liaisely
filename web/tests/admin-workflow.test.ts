@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import {
   WF_ROLES,
   WF_PROOF_OPTIONS,
+  WF_ENABLED_OPTIONS,
   WF_ATTENTION_DEFAULTS,
   wfClone,
   setWfNum,
@@ -274,6 +275,7 @@ test("the emitted dist carries the editor's controls and the in-use lock", () =>
     "in use: ",
     "raw JSON (advanced",
     "one list, two readers",
+    "per-board posture",
   ]) {
     assert.ok(adminJs.includes(s), `the editor must emit ${JSON.stringify(s)}`);
   }
@@ -282,6 +284,7 @@ test("the emitted dist carries the editor's controls and the in-use lock", () =>
 test("the closed vocabularies match the engine's", () => {
   assert.deepEqual(WF_ROLES, ["start", "ready", "active", "review", "end", "blocked"]);
   assert.deepEqual(WF_PROOF_OPTIONS, [["", "default (bar)"], ["bar", "bar"], ["relaxed", "relaxed"]]);
+  assert.deepEqual(WF_ENABLED_OPTIONS, [["", "inherit (server posture)"], ["true", "on (explicit)"], ["false", "off (this board only)"]]);
   assert.deepEqual(WF_ATTENTION_DEFAULTS, {
     active_stale_min: 240,
     blocked_stale_min: 720,

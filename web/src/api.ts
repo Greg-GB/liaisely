@@ -199,10 +199,16 @@ export interface ReviewRule {
   class: string;
 }
 
-// AutoMergeConf — the board's auto-merge policy (M11, LIA-130): the
-// proof mode of the gate chain the policy runs before merging.
+// AutoMergeConf — the board's auto-merge policy (M11, LIA-130):
+// the proof mode of the gate chain the policy runs before merging,
+// and the per-board posture (LIA-968).
 export interface AutoMergeConf {
   proof?: string; // absent = the server default
+  // enabled — the per-board posture (LIA-968): absent or true inherit
+  // the server-wide LIAISELY_AUTO_MERGE posture; false is an explicit
+  // per-board OFF (the board-off gate refuses every row on THIS board
+  // while other boards on the same instance keep merging).
+  enabled?: boolean;
 }
 
 export interface Workflow {

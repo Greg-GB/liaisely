@@ -259,6 +259,34 @@ test("wfDiff: gated_by and the proof mode", () => {
   assert.deepEqual([clearedProof?.from, clearedProof?.to], ["relaxed", undefined]);
 });
 
+test("wfDiff: the per-board posture (enabled, LIA-968)", () => {
+  const base = wf();
+  // absent → explicit false (the board stands its merge act down).
+  const draft = clone(base);
+  draft.auto_merge.enabled = false;
+  const d = diffOf(base, draft);
+  const en = field(d.auto_merge, "enabled");
+  assert.deepEqual([en?.field, en?.from, en?.to], ["enabled", undefined, false]);
+  // false → absent (inherit again).
+  const cleared = clone(draft);
+  delete cleared.auto_merge.enabled;
+  const d2 = diffOf(draft, cleared);
+  const un = field(d2.auto_merge, "enabled");
+  assert.deepEqual([un?.field, un?.from, un?.to], ["enabled", false, undefined]);
+  // The diff tracks the STORED JSON: absent → true is a field change
+  // even though both inherit behaviorally (the engine's law — a board
+  // cannot opt in — is pinned on the Go side). true → false is a
+  // real posture change.
+  const on = clone(base);
+  on.auto_merge.enabled = true;
+  const dOn = diffOf(base, on);
+  assert.deepEqual([field(dOn.auto_merge, "enabled")?.from, field(dOn.auto_merge, "enabled")?.to], [undefined, true]);
+  const off = clone(on);
+  off.auto_merge.enabled = false;
+  const d3 = diffOf(on, off);
+  assert.deepEqual([field(d3.auto_merge, "enabled")?.from, field(d3.auto_merge, "enabled")?.to], [true, false]);
+});
+
 test("wfDiff: the routing table's shape", () => {
   const base = wf();
   const draft = clone(base);
