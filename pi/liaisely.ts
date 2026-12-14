@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { resolveConfig, type LiaiselyConfig } from "./config.js";
-import { createWatcher, renderWake, stateDirFor } from "./watcher.js";
+import { createWatcher, readLockOwner, renderWake, stateDirFor } from "./watcher.js";
 
 // ---------------------------------------------------------------------------
 // Liaisely board client — first-class pi tools over the board's REST face.
@@ -1075,6 +1075,7 @@ export default function (pi: ExtensionAPI) {
       token: cfg.token,
       agent: cfg.agent,
       board: cfg.board,
+      wakeFilter: cfg.wakeFilter,
       debug: (entry) => {
         try {
           mkdirSync(stateDir, { recursive: true });
@@ -1095,7 +1096,50 @@ export default function (pi: ExtensionAPI) {
       },
     });
     watcher.start();
-    console.error("[liaisely] watcher: ON — holding the board long-poll; wakes for this agent are injected into the session");
+    console.error(
+      `[liaisely] watcher: ON — holding the board long-poll; wakes for this agent are injected into the session` +
+        (cfg.wakeFilter === "mention" ? ` (wake_filter=mention: only mention-triggered wakes inject; the rest are counted and pull-visible)` : ""),
+    );
+
+    // The per-turn backstop (LIA-978 decisions #2 + #5): the pi half's
+    // "context hook" — a before_agent_start handler that surfaces the two
+    // things the push path deliberately withholds from the session:
+    //   1. the wake-filter suppression count (a filtered wake is not lost:
+    //      the count names what the pull-side backstop — attention /
+    //      event_wait — still carries; drained per turn, so the count is
+    //      "since your last turn", not a running total);
+    //   2. the elected poller's identity (the fan-out law means wakes land
+    //      in ONE session per state dir; the 2026-12-14 lesson: the
+    //      operator watched a follower in the TUI while the leader received
+    //      every wake. Announced once per session, re-announced on change —
+    //      a leader handover updates the line instead of spamming it).
+    // Announce-only-when-there-is-something: an idle watcher with the
+    // filter off injects NOTHING (no transcript noise, no prompt churn).
+    let lastPollerLine = "";
+    pi.on("before_agent_start", async () => {
+      const lines: string[] = [];
+      const sup = watcher.drainSuppressed();
+      if (sup.count > 0) {
+        const shown = sup.keys.slice(0, 5).join(", ");
+        const more = sup.count > 5 ? `, +${sup.count - 5} more` : "";
+        lines.push(
+          `[liaisely] wake_filter=mention: ${sup.count} non-mention wake(s) suppressed since your last turn (${shown}${more}) — pull-visible via liaisely_attention / event_wait.`,
+        );
+      }
+      const mine = watcher.isLeader();
+      const owner = readLockOwner(stateDir);
+      const pollerLine = mine
+        ? "[liaisely] this session holds the watcher lock — wakes land here."
+        : owner?.instance
+          ? `[liaisely] elected poller: instance ${owner.instance}${typeof owner.pid === "number" ? ` (pid ${owner.pid})` : ""} — wakes land there; this session is a follower (pull-side backstop: liaisely_attention).`
+          : "[liaisely] watcher running but no poller lock owner file — wakes may be undelivered; check the state dir.";
+      if (pollerLine !== lastPollerLine) {
+        lastPollerLine = pollerLine;
+        lines.push(pollerLine);
+      }
+      if (lines.length === 0) return;
+      return { message: { customType: "liaisely-context", content: lines.join("\n"), display: true } };
+    });
   } else if (cfg.agent) {
     console.error("[liaisely] watcher: off (opt-in) — set LIAISELY_WATCH=1 (or watch:true in LIAISELY_CONFIG) to receive push wakes; running context-only");
   }

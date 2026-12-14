@@ -13,7 +13,24 @@ export interface LiaiselyConfig {
    *  holds a long-poll and injects into the live session, so it starts only on
    *  an explicit watch:true (config) or a truthy LIAISELY_WATCH. */
   watch: boolean;
+  /** Opt-in wake filter (LIA-978): "mention" injects ONLY wakes whose trigger
+   *  event is a mention on a REAL comment (reason.kind === "mentioned" AND
+   *  reason.data.comment_id > 0 — the engine's comment-mention shape);
+   *  CARRIER mentions (comment_id 0 — review assignment / reviewer re-pick)
+   *  and every other wake rung (claim/move, review moves, terminal facts,
+   *  PR verdicts, fallback) are suppressed at the session boundary — NOT
+   *  lost: suppressed wakes stay pull-visible (attention window,
+   *  event_wait, the per-turn count in the context hook). Default "off":
+   *  every delivered wake injects (the historical behavior). An
+   *  UNRECOGNIZED value never suppresses — it warns and resolves to "off"
+   *  (the fail-safe direction: an ambiguous filter must not silently
+   *  swallow wakes). */
+  wakeFilter: WakeFilterMode;
 }
+
+/** The wake filter modes (LIA-978). "off" = inject every delivered wake
+ *  (historical); "mention" = inject only mention-triggered wakes. */
+export type WakeFilterMode = "off" | "mention";
 
 /** Shape of the optional JSON config file (LIAISELY_CONFIG). */
 export interface ConfigSource {
@@ -26,6 +43,8 @@ export interface ConfigSource {
   tokenFile?: string;
   /** Opt-in the resident watcher (see LiaiselyConfig.watch). */
   watch?: boolean;
+  /** Opt-in wake filter (see LiaiselyConfig.wakeFilter): "mention" or "off". */
+  wake_filter?: string;
 }
 
 /**
@@ -44,6 +63,29 @@ export function parseWatchFlag(v: string | undefined): boolean | undefined {
 }
 
 /**
+ * Parse a wake_filter value (LIA-978) into a mode decision. Recognized:
+ * "mention"/"mentions" → "mention"; "off"/"none"/"0"/"false" → "off".
+ * Unset/empty or UNRECOGNIZED returns undefined — "no decision from this
+ * source" (the same shape as parseWatchFlag), so the caller can fall
+ * through to the next source and, on a non-empty unrecognized value, WARN.
+ * The fail-safe polarity: an ambiguous value must never silently suppress
+ * wakes — the final fallback is "off" (inject everything, the historical
+ * behavior). This is the opposite ambiguity direction from the watch flag
+ * (there, ambiguous never STARTS the watcher; here, ambiguous never STOPS
+ * the wakes).
+ */
+export function parseWakeFilter(v: string | undefined): WakeFilterMode | undefined {
+  // typeof guard: a non-string value in the JSON config (e.g. `true`) is
+  // UNRECOGNIZED, not a crash — the caller warns and resolves "off" (the
+  // fail-safe direction). `(v || "").trim()` would throw on a boolean.
+  const s = typeof v === "string" ? v.trim().toLowerCase() : "";
+  if (!s) return undefined;
+  if (s === "mention" || s === "mentions") return "mention";
+  if (s === "off" || s === "none" || s === "0" || s === "false") return "off";
+  return undefined; // unrecognized — caller warns, resolves to "off"
+}
+
+/**
  * Resolve the board client config from environment variables and an optional
  * JSON config file. There are NO defaults anywhere: every value must come
  * from the environment (`LIAISELY_*`) or the config file (`LIAISELY_CONFIG`),
@@ -59,7 +101,13 @@ export function parseWatchFlag(v: string | undefined): boolean | undefined {
  *   LIAISELY_WATCH       opt-in the resident watcher: "1"/"true"/"on"/"yes"
  *                        (default OFF — the watcher holds a long-poll and
  *                        injects into your live session; it must be asked for)
- *   LIAISELY_CONFIG      path to a JSON file: {url, board, agent, token, tokenFile, watch}
+ *   LIAISELY_WAKE_FILTER opt-in wake filter (LIA-978): "mention" injects only
+ *                        wakes triggered by a mention on a real comment
+ *                        (comment_id > 0; carrier mentions — review
+ *                        assignment — are suppressed); unset/"off" injects
+ *                        every delivered wake. An unrecognized value warns
+ *                        and degrades to "off" (never silently suppresses).
+ *   LIAISELY_CONFIG      path to a JSON file: {url, board, agent, token, tokenFile, watch, wake_filter}
  *
  * `readText` is injectable so the resolver is unit-testable without a disk.
  */
@@ -120,11 +168,32 @@ export function resolveConfig(
   const watchEnv = parseWatchFlag(env.LIAISELY_WATCH);
   const watch = watchEnv !== undefined ? watchEnv : file.watch === true;
 
+  // wake_filter (LIA-978): opt-in, "off" by default. Same precedence as the
+  // other keys (env wins when it carries a decision; else the config file's
+  // `wake_filter`; else "off"). Fail-SAFE polarity: an unrecognized value
+  // warns (to stderr — the extension's log channel) and degrades to "off",
+  // never suppresses; a filter that swallows wakes on a typo is worse than
+  // one that did not filter.
+  let wakeFilter = parseWakeFilter(env.LIAISELY_WAKE_FILTER);
+  if (wakeFilter === undefined) {
+    wakeFilter = parseWakeFilter(file.wake_filter);
+    if (wakeFilter === undefined) {
+      const bad = (env.LIAISELY_WAKE_FILTER || "").trim() ? env.LIAISELY_WAKE_FILTER : file.wake_filter;
+      if (bad) {
+        console.error(
+          `[liaisely] wake_filter "${bad}" is not recognized (expected "mention" or "off") — ignoring it, injecting every wake (the fail-safe direction).`,
+        );
+      }
+      wakeFilter = "off";
+    }
+  }
+
   return {
     url: url.replace(/\/+$/, ""),
     board: pick(env.LIAISELY_BOARD, file.board),
     agent: pick(env.LIAISELY_AGENT, file.agent),
     token,
     watch,
+    wakeFilter,
   };
 }

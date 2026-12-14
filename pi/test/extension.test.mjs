@@ -51,7 +51,7 @@ function runDrive(env, tool, args) {
 // 1. The config resolver (pure)
 // ---------------------------------------------------------------------------
 const jiti = createJiti(import.meta.url);
-const { resolveConfig, parseWatchFlag } = jiti(path.resolve(here, "../config.ts"));
+const { resolveConfig, parseWatchFlag, parseWakeFilter } = jiti(path.resolve(here, "../config.ts"));
 
 {
   let msg = "";
@@ -138,6 +138,46 @@ const { resolveConfig, parseWatchFlag } = jiti(path.resolve(here, "../config.ts"
   check("watch: config file watch:false stays off", resolveConfig({ ...base, LIAISELY_CONFIG: cfgFile }).watch === false, "file off");
   writeFileSync(cfgFile, JSON.stringify({ watch: true }));
   check("watch: env 0 overrides a config watch:true (env precedence)", resolveConfig({ ...base, LIAISELY_CONFIG: cfgFile, LIAISELY_WATCH: "0" }).watch === false, "env wins");
+  rmSync(tmp, { recursive: true, force: true });
+}
+
+// --- the wake filter: opt-in, fail-SAFE (LIA-978) ------------------------------
+// "mention" injects only mention-triggered wakes; "off" (default) injects
+// every delivered wake (the historical behavior). The ambiguity direction is
+// the OPPOSITE of the watch flag's: an unrecognized value must never
+// silently suppress wakes, so it degrades to "off" (warn + inject
+// everything), while an ambiguous WATCH value never starts the watcher.
+{
+  check("wake_filter: parseWakeFilter — mention/mentions opt in; off-family off; unset/unrecognized are not decisions",
+    parseWakeFilter(undefined) === undefined && parseWakeFilter("") === undefined && parseWakeFilter("banana") === undefined &&
+      parseWakeFilter("mention") === "mention" && parseWakeFilter("Mentions") === "mention" &&
+      parseWakeFilter("off") === "off" && parseWakeFilter("NONE") === "off" && parseWakeFilter("0") === "off" && parseWakeFilter("false") === "off",
+    "parseWakeFilter");
+  check("wake_filter: a non-string value (bool/number) is unrecognized, not a crash (the typeof guard)",
+    parseWakeFilter(true) === undefined && parseWakeFilter(42) === undefined,
+    "non-string -> no decision");
+}
+{
+  const base = { LIAISELY_URL: "http://127.0.0.1:8790", LIAISELY_TOKEN: "t" };
+  const c = resolveConfig(base);
+  check("wake_filter: default off (no env decision, no config)", c.wakeFilter === "off", String(c.wakeFilter));
+  check("wake_filter: env mention opts in", resolveConfig({ ...base, LIAISELY_WAKE_FILTER: "mention" }).wakeFilter === "mention", "env on");
+  check("wake_filter: env off stays off", resolveConfig({ ...base, LIAISELY_WAKE_FILTER: "off" }).wakeFilter === "off", "env off");
+  check("wake_filter: an unrecognized env value degrades to off (fail-safe — never silently suppresses)",
+    resolveConfig({ ...base, LIAISELY_WAKE_FILTER: "bananas" }).wakeFilter === "off", "ambiguous -> off");
+}
+{
+  const base = { LIAISELY_URL: "http://127.0.0.1:8790", LIAISELY_TOKEN: "t" };
+  const tmp = mkdtempSync(path.join(tmpdir(), "liaisely-wakefilter-"));
+  const cfgFile = path.join(tmp, "cfg.json");
+  writeFileSync(cfgFile, JSON.stringify({ wake_filter: "mention" }));
+  check("wake_filter: config file wake_filter:mention opts in", resolveConfig({ ...base, LIAISELY_CONFIG: cfgFile }).wakeFilter === "mention", "file on");
+  writeFileSync(cfgFile, JSON.stringify({ wake_filter: "banana" }));
+  check("wake_filter: an unrecognized config value degrades to off (fail-safe)",
+    resolveConfig({ ...base, LIAISELY_CONFIG: cfgFile }).wakeFilter === "off", "ambiguous -> off");
+  writeFileSync(cfgFile, JSON.stringify({ wake_filter: "off" }));
+  check("wake_filter: env mention overrides a config wake_filter:off (env precedence)",
+    resolveConfig({ ...base, LIAISELY_CONFIG: cfgFile, LIAISELY_WAKE_FILTER: "mention" }).wakeFilter === "mention", "env wins");
   rmSync(tmp, { recursive: true, force: true });
 }
 
