@@ -1,8 +1,10 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { resolveConfig, type LiaiselyConfig } from "./config.js";
-import { createWatcher, renderWake } from "./watcher.js";
+import { createWatcher, renderWake, stateDirFor } from "./watcher.js";
 
 // ---------------------------------------------------------------------------
 // Liaisely board client — first-class pi tools over the board's REST face.
@@ -1058,11 +1060,36 @@ export default function (pi: ExtensionAPI) {
   // child-process tests run without an agent and so never start a watcher
   // (their short-lived processes must exit cleanly).
   if (cfg.agent && cfg.watch) {
+    // Diagnostic sink (LIA-979): the watcher's decisions (enqueue/skip/
+    // deliver/fail/cursor) append as JSON lines to
+    // <stateDir>/watcher-debug.log. The pi half previously had NO debug
+    // sink (the OpenCode plugin wires one; pi did not), so skip/deliver
+    // decisions were invisible — the LIA-978 wake diagnosis had no pi-side
+    // log to read. Best-effort: a debug write must never break the
+    // watcher, and the log is capped (rotate at ~2 MB) so a long-lived
+    // process cannot grow it without bound.
+    const stateDir = stateDirFor(undefined, cfg.url);
+    const debugLog = join(stateDir, "watcher-debug.log");
     const watcher = createWatcher({
       url: cfg.url,
       token: cfg.token,
       agent: cfg.agent,
       board: cfg.board,
+      debug: (entry) => {
+        try {
+          mkdirSync(stateDir, { recursive: true });
+          try {
+            if (statSync(debugLog).size > 2 * 1024 * 1024) {
+              renameSync(debugLog, debugLog + ".1"); // rotate: keep one generation
+            }
+          } catch {
+            // no file yet (or stat failed) — nothing to rotate
+          }
+          appendFileSync(debugLog, JSON.stringify(entry) + "\n");
+        } catch {
+          // diagnostic-only: never let a debug write break the watcher
+        }
+      },
       deliver: (briefing) => {
         pi.sendUserMessage(renderWake(briefing), { deliverAs: "followUp" });
       },

@@ -52,18 +52,30 @@
  *     (a cold replay of the whole log is the spawn storm).
  *
  * The episode window law (one session per episode, across batches):
- *   - an episode is (target, row). A delivered episode stays STAMPED for
- *     the window (default 15 min). A new event for a stamped episode
- *     starts NO session — the agent is engaged with that row, and the
+ *   - an episode is (target, row). It is ACTIVE while its delivery is in
+ *     the system (queued or in flight) or within the post-completion
+ *     grace (default 60s) of its last successful delivery. A new event
+ *     for an ACTIVE episode starts NO session — the agent is engaged
+ *     with that row (a session is running, or just finished), and the
  *     new event reaches it in the next turn's context hook (the
- *     pull-side backstop). After the window the same episode may wake
- *     again: a fresh trigger is a new episode, not a duplicate.
+ *     pull-side backstop). Once the delivery has COMPLETED and the grace
+ *     has elapsed the episode is RE-ARMED: a fresh trigger is a new
+ *     episode and wakes again. The expiry is completion-based, not
+ *     wall-clock: engagement ends when the session ends (the deliverer
+ *     resolves), so a second mention to an IDLE agent on a recently-woken
+ *     row is no longer swallowed for the full window (the 2026-12-14
+ *     LIA-978 diagnosis — the old time-based stamp treated "delivered 5
+ *     min ago" as "still engaged" even though the session had completed
+ *     and the agent had gone idle).
  *   - the stamp is what makes "one session per wake episode" hold ACROSS
  *     batch boundaries: a row's events split over two long-poll batches
  *     (the board's cap lets them arrive in pieces) are one episode, not
- *     two sessions. A FAILED delivery stamps too (no in-process
- *     double-start, no partial-failure second session); the stamp
- *     expires, and a later event for the row is the retry path.
+ *     two sessions — the in-queue set covers the in-flight half and the
+ *     grace covers a straggler that lands just after completion. A FAILED
+ *     delivery does NOT complete: its stamp keeps the FULL window
+ *     (default 15 min) as the retry throttle (a failure may mean an
+ *     unhealthy host; retry-storm protection stays), and a later event
+ *     for the row after the window is the retry path.
  *   - the stamp is process-local (like the cursor's in-batch window): a
  *     restart re-reads the shared cursor, which already sits past the
  *     stamped events — no cross-process duplication, no cross-process
@@ -227,17 +239,29 @@ export type WatcherOptions = {
   /** the session-start seam (tests record; index.ts wires ctx.session). */
   deliver?: WakeDeliverer;
   /**
-   * the episode window (ms; default 900000 — 15 minutes). A delivered
-   * episode (target, row) stays stamped for this long: a new event for a
-   * stamped episode starts no session — the agent is engaged with that
-   * row, and the event reaches it in the next turn's context hook (the
-   * pull-side backstop). After the window the same episode may wake
-   * again: a fresh trigger is a new episode, not a duplicate. The stamp
-   * is what makes "one session per wake episode" hold across batch
-   * boundaries (a burst the board's cap splits over two long-polls is
-   * one episode, not two sessions).
+   * the episode window (ms; default 900000 — 15 minutes). The RETRY
+   * throttle for a FAILED delivery: a failure does not complete the
+   * episode, so its stamp keeps the full window before a later event for
+   * the row may retry (a failure may mean an unhealthy host; retry-storm
+   * protection). For a SUCCESSFUL delivery the window does NOT govern —
+   * completion does; see postCompletionGraceMs.
    */
   episodeWindowMs?: number;
+  /**
+   * the post-completion grace (ms; default 60000 — 60s). After a delivery
+   * COMPLETES (the deliverer resolves — the session is done), the episode
+   * stays active for this long: a straggler from a burst the board's cap
+   * split over batches is absorbed (one episode, not two sessions). Once
+   * the grace elapses the episode is RE-ARMED and a fresh trigger wakes
+   * again. This is what keeps a second mention to an IDLE agent on a
+   * recently-woken row from being swallowed for the full window: the
+   * clock runs from session COMPLETION (engagement end), not from first
+   * touch. The deliverer contract matters: it must resolve at session
+   * completion for this to mean "engagement end" (OpenCode's does; pi's
+   * resolves at queue time — pi is a single-session host and the turn
+   * loop is the serialization point, so the grace runs from queue).
+   */
+  postCompletionGraceMs?: number;
   /** long-poll hold, ms (default 25000; sent as whole seconds, must be < the server's 55s cap). */
   longPollMs?: number;
   /** per-request abort, ms (default 30000; must exceed longPollMs so a healthy hold is not cut). */
@@ -557,6 +581,12 @@ export function createWatcher(opts: WatcherOptions): Watcher {
   // contract: no decision, no routing, no board data model).
   const episodeWindowMs = Math.max(1000, opts.episodeWindowMs ?? 900_000);
   const stamped = new Map<string, number>();
+  // Completion-aware expiry: a SUCCESSFUL delivery records its completion
+  // time here; the episode then re-arms after postCompletionGraceMs (not
+  // the full window). A FAILED delivery never records completion — its
+  // stamp keeps the full window as the retry throttle.
+  const postCompletionGraceMs = Math.max(0, opts.postCompletionGraceMs ?? 60_000);
+  const completedAt = new Map<string, number>();
 
   // The decoupling law, as machinery: the loop never blocks on a delivery
   // (a delivery is a session running to completion; blocking the loop on
@@ -830,6 +860,10 @@ export function createWatcher(opts: WatcherOptions): Watcher {
         try {
           await boundedDeliver(briefing, key, seq);
           sessions++;
+          // Completion-aware stamp: the grace clock starts HERE (session
+          // completion), not at first touch. A failure path never reaches
+          // this line — its stamp keeps the full window (retry throttle).
+          completedAt.set(key, now());
           dbg({ deliver: true, episode: key, seq });
         } catch (err) {
           // One attempt: a failure — or a watchdog ceiling — stamps too
@@ -900,9 +934,19 @@ export function createWatcher(opts: WatcherOptions): Watcher {
       return true;
     }
     const episodes = groupEpisodes(events, batch.wakes, opts.agent);
-    // Prune expired stamps: the map is bounded by the window (one entry
-    // per recent episode, never the whole log).
-    for (const [k, t] of stamped) if (now() - t >= episodeWindowMs) stamped.delete(k);
+    // Prune expired stamps: the map is bounded (one entry per recent
+    // episode, never the whole log). A stamped episode is expired when it
+    // COMPLETED and the grace elapsed, or (never completed — a failure)
+    // when the full window elapsed.
+    for (const [k, t] of stamped) {
+      const done = completedAt.get(k);
+      const expired =
+        done !== undefined ? now() - done >= postCompletionGraceMs : now() - t >= episodeWindowMs;
+      if (expired) {
+        stamped.delete(k);
+        completedAt.delete(k);
+      }
+    }
     // Enqueue in seq order (deterministic). The worker delivers ONE AT A
     // TIME (the pileup law) — the loop does not wait for any of it (the
     // decoupling law: the channel stays held). A burst for one episode
@@ -911,16 +955,29 @@ export function createWatcher(opts: WatcherOptions): Watcher {
     for (const { briefing, seq } of ordered) {
       const key = episodeKey(briefing.target ?? opts.agent, briefing.task?.key ?? "");
       const stamp = stamped.get(key);
-      if (stamp !== undefined && now() - stamp < episodeWindowMs) {
-        // The episode window: this (target, row) was stamped within the
-        // window — the agent is engaged with the row (or the delivery is
-        // queued, running, or just happened), and this event reaches it
-        // in the next turn's context hook (the pull-side backstop). No
-        // session: a burst the board's cap split over two batches is one
-        // episode, and a routing echo is not a wake. A skip is a
-        // PROCESSED event — the cursor may pass it.
-        dbg({ skip: "stamped", episode: key, seq, ageMs: now() - stamp });
-        continue;
+      if (stamp !== undefined) {
+        const done = completedAt.get(key);
+        const active =
+          done !== undefined
+            ? now() - done < postCompletionGraceMs // completed: grace from completion
+            : now() - stamp < episodeWindowMs; // failed/in-flight: full window
+        if (active) {
+          // The episode is ACTIVE: queued, in flight, or completed within
+          // the grace. The agent is engaged with the row (or the delivery
+          // just happened), and this event reaches it in the next turn's
+          // context hook (the pull-side backstop). No session: a burst the
+          // board's cap split over two batches is one episode, and a
+          // routing echo is not a wake. A skip is a PROCESSED event — the
+          // cursor may pass it.
+          dbg({ skip: "stamped", episode: key, seq, ageMs: now() - stamp, completed: done !== undefined });
+          continue;
+        }
+        // Completed + grace elapsed (or a failure's window elapsed): the
+        // episode is RE-ARMED. This trigger is a new episode — a fresh
+        // session, not a duplicate. Drop the stale stamp so the enqueue
+        // below re-stamps it.
+        stamped.delete(key);
+        completedAt.delete(key);
       }
       if (inQueue.has(key)) {
         // The in-queue set (the decoupling law): this episode is already
