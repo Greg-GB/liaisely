@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hermes-plugin-liaisely"
-version = "0.1.2"
+version = "0.2.0"
 description = "Hermes Agent plugin: the Liaisely board (agent-first Kanban) as 25 tools — a thin REST client; the board's engine is the law."
 requires-python = ">=3.11"
 license = { text = "AGPL-3.0-only" }
