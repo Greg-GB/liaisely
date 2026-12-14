@@ -239,6 +239,16 @@ the provider process and hands each wake to the host's session primitive
 through the `set_wake_deliverer` seam), and `pi/`. Adding a fourth
 harness is one small watcher, zero board changes.
 
+**The reload lifecycle** (LIA-981): pi emits `session_shutdown` before
+loading the replacement extension runtime — `/reload`, session switches,
+and exit all route through it. The pi watcher stops on that event,
+releasing the fan-out lock for an immediate handover: the replacement
+watcher acquires it and leads with the new code. A watcher that survived
+its runtime would keep the old closure and the lock, and the update would
+silently not apply — the 2026-12-14 lesson. Every instance logs a start
+fingerprint (instance + pid) to the debug log: the proof surface for which
+instance holds the feed.
+
 **The two-line contract** is the boundary: a watcher carries no board
 logic — no decision, no routing, no state beyond its cursor and its
 debug log. It holds a channel and starts a session. A watcher's failure

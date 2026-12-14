@@ -14,7 +14,7 @@
 // `calls` counts the fetches, so a test can assert no retry happened.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { createJiti } from "jiti";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -28,6 +28,7 @@ if (scriptPath) {
     const step = script[calls];
     calls++;
     if (!step) throw new Error("fetch script exhausted — unexpected extra call");
+    if (step.hang) return new Promise(() => {}); // a held long-poll: never resolves
     const body = JSON.stringify(step.body ?? {});
     return {
       ok: step.status >= 200 && step.status < 300,
@@ -41,9 +42,59 @@ const ext = jiti(path.resolve(here, "../liaisely.ts"));
 const init = ext.default ?? ext;
 
 const tools = {};
-init({ registerTool: (def) => { tools[def.name] = def; } });
+const handlers = {};
+const sent = [];
+init({
+  registerTool: (def) => { tools[def.name] = def; },
+  on: (ev, h) => { handlers[ev] = h; },
+  sendUserMessage: (msg) => { sent.push(msg); },
+});
 
 const [name, argsJson] = process.argv.slice(2);
+
+if (name === "__watch_lifecycle") {
+  // LIA-981: with watch enabled, the extension registers a
+  // session_shutdown handler that stops the resident watcher and releases
+  // the fan-out lock — pi's replacement runtime then acquires the lock and
+  // leads with the new code (a reload activates the update instead of
+  // silently no-opping). Driven against a hung fetch (a held long-poll):
+  // the watcher acquires the lock, blocks in onePoll, and the shutdown
+  // handler must release it. The start fingerprint in the debug log is the
+  // proof surface a reload handover leaves behind.
+  const { resolveConfig } = jiti(path.resolve(here, "../config.ts"));
+  const { stateDirFor } = jiti(path.resolve(here, "../watcher.ts"));
+  const cfg = resolveConfig(process.env);
+  const stateDir = stateDirFor(undefined, cfg.url);
+  const lockDir = path.join(stateDir, "watcher.lock");
+  await new Promise((r) => setTimeout(r, 80)); // let the first loop iteration run
+  const lockBefore = existsSync(lockDir);
+  let fingerprint = null;
+  try {
+    const log = readFileSync(path.join(stateDir, "watcher-debug.log"), "utf8");
+    for (const line of log.split("\n")) {
+      if (!line) continue;
+      const e = JSON.parse(line);
+      if (e.start) fingerprint = e.start;
+    }
+  } catch {
+    /* no log yet */
+  }
+  const hadShutdownHandler = typeof handlers.session_shutdown === "function";
+  if (hadShutdownHandler) await handlers.session_shutdown({ reason: "reload" });
+  await new Promise((r) => setTimeout(r, 30));
+  const lockAfter = existsSync(lockDir);
+  rmSync(stateDir, { recursive: true, force: true });
+  console.log(JSON.stringify({
+    ok: lockBefore && !lockAfter && hadShutdownHandler && !!fingerprint,
+    lockBefore,
+    lockAfter,
+    hadShutdownHandler,
+    fingerprint,
+    handlers: Object.keys(handlers),
+    calls,
+  }));
+  process.exit(0);
+}
 
 if (name === "__list") {
   console.log(JSON.stringify({ ok: true, tools: Object.keys(tools), calls }));
