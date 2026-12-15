@@ -164,7 +164,12 @@ def test_verdict_counts():
     recs = [{"verdict": "delivered"}, {"verdict": "delivered"}, {"verdict": "failed"},
             {"verdict": "suppressed-filter"}, {"verdict": "skipped-stamped"},
             {"verdict": "skipped-same-turn"}]
-    assert receipts.verdict_counts(recs) == {"delivered": 2, "skipped": 2, "failed": 1, "suppressed": 1}
+    assert receipts.verdict_counts(recs) == {"delivered": 2, "skipped": 2, "failed": 1,
+                                             "suppressed": 1, "unknown": 0}
+    # PR #20 review: an unknown verdict is NOT silently folded into skipped
+    # — the CLOSED vocabulary (§2) is counted by explicit membership.
+    assert receipts.verdict_counts([{"verdict": "delivered"}, {"verdict": "bogus"}]) == \
+        {"delivered": 1, "skipped": 0, "failed": 0, "suppressed": 0, "unknown": 1}
 
 
 def test_parse_receipt_lines_skips_fences_and_prose():
@@ -210,8 +215,14 @@ def test_render_digest_overflow_law():
 
 
 def test_resolve_build_id_from_repo():
+    # PR #20 review: the version is PARSED from the nearest pyproject.toml,
+    # not pinned — the next version bump must not break the test.
+    import re as _re
+    m = _re.search(r'^version\s*=\s*"([^"]+)"',
+                   (HERE / "pyproject.toml").read_text(), _re.MULTILINE)
+    assert m, "no version in hermes/pyproject.toml"
     bid = receipts.resolve_build_id("hermes-watcher", HERE)
-    assert bid.startswith("hermes-watcher@0.2.0+")
+    assert bid.startswith(f"hermes-watcher@{m.group(1)}+")
     # the repo carries a VCS stamp (or the deployment pins +dev — either is
     # a legal §4 shape; the repo checkout carries one).
     assert not bid.endswith("+dev") or os.environ.get("LIAISELY_NO_VCS")
@@ -440,3 +451,85 @@ def test_digest_overflow_rides_the_next_digest(tmp_path):
     posts = [c for c in client.calls if c["method"] == "POST" and "/LIA-995/" in c["path"]]
     assert len(posts) == 1
     assert "ride the next digest" in posts[0]["body"]["body"]
+
+
+# --- the PR #20 review round: the race laws -----------------------------------------
+
+
+def test_digest_clear_is_subtractive_not_truncating(tmp_path):
+    # WARNING 1 (receipts.py:469): a receipt appended DURING the fold+post
+    # window must SURVIVE the clear — the old blind truncate wiped it
+    # silently (not overflow, never listed, emit had succeeded).
+    client = _StubClient()
+    sink = _sink(client, tmp_path)
+    sink.emit_decision(episode="hermes|A", seq=1, verdict="delivered", completed=True,
+                       session=None, reason="r1")
+    orig_post = sink._post_comment
+
+    def racing_post(row_key, body):
+        ok = orig_post(row_key, body)
+        # the watcher thread's exact shape: a decision lands inside the window
+        sink.emit_decision(episode="hermes|A", seq=2, verdict="delivered", completed=True,
+                           session=None, reason="r2")
+        return ok
+
+    sink._post_comment = racing_post
+    assert sink.maybe_digest(True) is True
+    buf = receipts.read_receipt_buffer(str(tmp_path))
+    # seq 1 was listed (dropped); seq 2 arrived in-window and SURVIVES
+    assert [r["seq"] for r in buf] == [2]
+    assert buf[0]["episode"] == "hermes|A"
+
+
+def test_day_claim_blocks_a_second_poster(tmp_path):
+    # WARNING 2 (receipts.py:460): two processes sharing a state dir must
+    # not both post the day's digest — the O_EXCL claim is the gate, and
+    # it holds even when the marker JSON is gone (the claim survives).
+    client = _StubClient()
+    sink_a = _sink(client, tmp_path)
+    sink_a.emit_decision(episode="hermes|A", seq=1, verdict="delivered", completed=True,
+                         session=None, reason="r")
+    assert sink_a.maybe_digest(True) is True
+    (tmp_path / receipts.MARKER_FILE).unlink()  # the marker gone; the claim remains
+    sink_b = _sink(client, tmp_path)
+    sink_b.emit_decision(episode="hermes|A", seq=2, verdict="delivered", completed=True,
+                         session=None, reason="r2")
+    assert sink_b.maybe_digest(True) is False  # the CLAIM gates, not the marker
+    posts = [c for c in client.calls if c["method"] == "POST" and "/LIA-995/" in c["path"]]
+    assert len(posts) == 1  # exactly one digest for the day
+
+
+def test_claim_released_on_post_failure(tmp_path):
+    # the retry semantics (PR #20 review): a failed post RELEASES the claim,
+    # so the next tick may digest again.
+    client = _StubClient()
+    sink = _sink(client, tmp_path)
+    sink.emit_decision(episode="hermes|A", seq=1, verdict="delivered", completed=True,
+                       session=None, reason="r")
+    orig_call = client.call
+
+    def failing(method, path, body=None, **kw):
+        if method == "POST" and "/comments" in path:
+            return json.dumps({"error": {"code": "BOARD_DOWN", "message": "x"}})
+        return orig_call(method, path, body=body, **kw)
+
+    client.call = failing
+    assert sink.maybe_digest(True) is False  # the post failed — nothing posted
+    client.call = orig_call
+    day = receipts.utc_day(FIXED_NOW_MS)
+    assert not (tmp_path / f"{receipts.MARKER_FILE}.{day}").exists()  # the claim released
+    assert sink.maybe_digest(True) is True   # the retry posts
+
+
+def test_state_dir_keyed_by_url_and_agent(tmp_path, monkeypatch):
+    # WARNING 2 (provider.py:1052): the state dir keys on the (url, agent)
+    # PAIR — two profiles on one host must not share a buffer or marker.
+    import provider as provider_mod
+    monkeypatch.setenv("LIAISELY_STATE_DIR", str(tmp_path))
+    d1 = provider_mod._receipts_state_dir("http://board:8790", "hermes")
+    d2 = provider_mod._receipts_state_dir("http://board:8790", "other")
+    d3 = provider_mod._receipts_state_dir("http://board2:8790", "hermes")
+    assert len({d1, d2, d3}) == 3  # the pair, not the url alone
+    # the separator keeps the hash injective (no url+agent concatenation collision)
+    assert provider_mod._receipts_state_dir("http://a", "bc") != \
+        provider_mod._receipts_state_dir("http://ab", "c")

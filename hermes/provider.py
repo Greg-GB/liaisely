@@ -991,13 +991,19 @@ def _receipts_row(cfg: dict) -> str:
     return str(v).strip() if isinstance(v, str) else ""
 
 
-def _receipts_state_dir(url: str) -> str:
-    """The buffer + day-marker home (the same derivation the TS adapters
-    use: a per-board dir under the user's share dir)."""
+def _receipts_state_dir(url: str, agent: str = "") -> str:
+    """The buffer + day-marker home: a per-(board, agent) dir under the
+    user's share dir. Keyed by the PAIR (PR #20 review): the state dir
+    keys on ``sha1(url + "\\n" + agent)`` — the separator keeps the hash
+    injective, and the agent in the key means two profiles on one host
+    (different agents, same board) cannot share a buffer or a day
+    marker. The TS adapters key on url alone; hermes carries the pair —
+    the carrier is per-adapter in shape, and the reference deployment
+    runs multiple watcher processes per host (see _start_watcher)."""
     import hashlib
     home = os.environ.get("LIAISELY_STATE_DIR") or os.path.join(
         os.path.expanduser("~"), ".local", "share", "liaisely-hermes")
-    return os.path.join(home, hashlib.sha1((url or "").encode()).hexdigest())
+    return os.path.join(home, hashlib.sha1(f"{url or ''}\n{agent}".encode()).hexdigest())
 
 
 def _start_watcher(client: BoardClient, wake_filter: str = "off",
@@ -1036,7 +1042,7 @@ def _start_watcher(client: BoardClient, wake_filter: str = "off",
             from . import receipts as receipts_mod
         except ImportError:
             import receipts as receipts_mod
-        sdir = state_dir or _receipts_state_dir(client.url)
+        sdir = state_dir or _receipts_state_dir(client.url, client.agent)
         receipts = receipts_mod.ReceiptSink(
             client=client, board=client.board, row=receipts_row,
             agent=client.agent,
@@ -1049,10 +1055,24 @@ def _start_watcher(client: BoardClient, wake_filter: str = "off",
     t = threading.Thread(target=w.run, name="liaisely-watcher", daemon=True)
     t.start()
     _watcher_thread, _watcher_stop = t, stop
-    # The daily digest (DOC-3 §5): hermes runs ONE watcher per host (no
-    # fan-out lock — the provider process IS the leader), so the digest is
-    # leader-only by construction; the day-marker file is the gate. The
-    # tick rides its own clock (a slow digest never delays the poll).
+    # The daily digest (DOC-3 §5): the gate is the ATOMIC day claim in
+    # receipts.py (O_EXCL per-day file), NOT a premise about process
+    # count — the reference host runs TWO watcher processes for this
+    # agent (gateway-default + the dashboard service, confirmed
+    # 2026-12-14; both logs carry "liaisely watcher: ON"), sharing one
+    # config and one state dir. What that costs and what covers it:
+    #   - duplicate start receipts per restart: inherent to two starts
+    #     (§4 mints one per watcher start — each process DID start);
+    #     the digest folds the LATEST start build, so the count is honest.
+    #   - the day-marker read-check-post race: CLOSED by the O_EXCL claim
+    #     (receipts.py _claim_day) — one process posts, the other skips.
+    #   - the buffer truncation race: CLOSED by the subtractive clear —
+    #     a decision appended during the fold+post window survives.
+    #   - double-counted verdicts if both pollers see the same wake: a
+    #     WATCHER-level fan-out question (hermes carries no fan-out lock —
+    #     the contract's lock law; recorded divergence, not a receipts
+    #     concern). The receipts module counts what this process decided.
+    # The tick rides its own clock (a slow digest never delays the poll).
     if receipts is not None:
         dstop = threading.Event()
 

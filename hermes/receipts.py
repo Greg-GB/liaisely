@@ -100,8 +100,15 @@ def attention_summary(counts: dict) -> str:
 
 
 def verdict_counts(receipts: list) -> dict:
-    """The verdict-group counts for a set of decision receipts (§5)."""
-    out = {"delivered": 0, "skipped": 0, "failed": 0, "suppressed": 0}
+    """The verdict-group counts for a set of decision receipts (§5).
+
+    The CLOSED vocabulary (§2) is counted by EXPLICIT membership: an
+    unknown verdict string is NOT folded into ``skipped`` (PR #20 review)
+    — it lands in ``unknown``, which the summary line deliberately does
+    not show (the settled §5 shape has no slot for it; an unknown verdict
+    is a contract violation, and it is loudest where it belongs — in the
+    receipt lines themselves, listed verbatim in the digest body)."""
+    out = {"delivered": 0, "skipped": 0, "failed": 0, "suppressed": 0, "unknown": 0}
     for r in receipts:
         v = r.get("verdict")
         if v == "delivered":
@@ -110,8 +117,10 @@ def verdict_counts(receipts: list) -> dict:
             out["failed"] += 1
         elif v == "suppressed-filter":
             out["suppressed"] += 1
-        else:  # skipped-stamped | skipped-same-turn
+        elif v in ("skipped-stamped", "skipped-same-turn"):
             out["skipped"] += 1
+        else:
+            out["unknown"] += 1
     return out
 
 
@@ -146,7 +155,11 @@ def render_digest(agent: str, day: str, receipts: list, surfacing: dict,
     The overflow law, measured: reserve the overflow note's room, then
     list receipts until the next line would breach the cap; the overflow
     rides the NEXT digest (the buffer is not lost — the row is the
-    queryable surface, the digest the reading surface)."""
+    queryable surface, the digest the reading surface).
+
+    ``listed_receipts`` are the receipt objects behind ``listed`` — the
+    digest clear subtracts exactly these keys and nothing else (PR #20
+    review: the truncation race)."""
     sorted_recs = sorted(receipts, key=lambda r: r.get("seq", 0))
     reconciled = []
     for r in sorted_recs:
@@ -186,7 +199,8 @@ def render_digest(agent: str, day: str, receipts: list, surfacing: dict,
             f"\n… {len(overflow)} more receipt(s) buffered — they ride the next"
             " digest (the overflow law, DOC-3 §5).\n"
         )
-    return {"body": body, "listed": listed, "overflow": overflow}
+    return {"body": body, "listed": listed, "listed_receipts": reconciled[:listed],
+            "overflow": overflow}
 
 
 # --- the build identity resolver (§4) --------------------------------------------
@@ -404,11 +418,13 @@ class ReceiptSink:
     # -- the daily digest (§5) -------------------------------------------------------
 
     def maybe_digest(self, is_leader: bool) -> bool:
-        """ONE comment per agent per UTC day — leader-only (the caller
-        gates on leadership; the day marker is the second gate — the
-        marker file is shared through the state dir, so a handover cannot
-        double-post), day-marker gated, buffered receipts in seq order,
-        the attention summary at the head.
+        """ONE comment per agent per UTC day — the caller gates on
+        leadership, and the day CLAIM is the process-safe second gate: an
+        O_EXCL per-day marker file (PR #20 review — the reference host
+        runs TWO watcher processes for one agent, sharing one state dir,
+        so the marker cannot be a read-check-post; the claim makes the
+        once-per-day law hold across processes and restarts). Buffered
+        receipts in seq order, the attention summary at the head.
 
         The fold: the row's own comments carry the surfacing attestations
         (§3) and the start-receipt sequence (§4) — both are read back and
@@ -455,22 +471,48 @@ class ReceiptSink:
         except Exception as err:  # best-effort: the digest proceeds without the fold
             self._debug({"receipt": "fold-failed", "error": str(err)})
         rendered = render_digest(self.agent, day, buffered, surfacing, latest_start_build)
+        # The claim comes AFTER the fold+render (its window is the post
+        # itself): a crash between claim and post burns the day's digest
+        # (the receipts ride the next one) — strictly better than the
+        # read-check-post shape, which double-posts on the same crash.
+        if not self._claim_day(day):
+            return False  # another process holds today's claim (the §5 law, process-safe)
         if not self._post_comment(self.row, rendered["body"]):
-            return False  # the buffer stays; the next tick retries (the marker unwritten)
+            self._release_claim(day)
+            return False  # the buffer stays; the next tick retries (the claim released)
         self._write_marker(day)
-        # The buffer: the overflow rides the next digest; the rest is
-        # carried by the digest comment (the row is the durable carrier).
+        self._prune_claims(day)
+        # The buffer clear — SUBTRACTIVE, never a blind truncate (PR #20
+        # review): the fold+post window is seconds of wall time, and the
+        # watcher thread (or a second process on the shared state dir)
+        # appends decisions inside it. Re-read the buffer and drop ONLY
+        # the lines the digest listed (the (episode, seq) keying — the
+        # replay-safe one, §5); everything else stays: the overflow
+        # (rides the next digest), the in-window arrivals (ride this
+        # agent's next digest), other agents' lines (not ours to clear),
+        # torn lines (cost the line, never the buffer).
         try:
-            if rendered["overflow"]:
-                (self.state_dir / BUFFER_FILE).write_text(
-                    "\n".join(json.dumps(r, separators=(",", ":"))
-                              for r in rendered["overflow"]) + "\n")
-            else:
-                (self.state_dir / BUFFER_FILE).write_text("")
+            listed_keys = {(r.get("episode"), r.get("seq"))
+                           for r in rendered["listed_receipts"]}
+            kept = []
+            for line in (self.state_dir / BUFFER_FILE).read_text().split("\n"):
+                t = line.strip()
+                if not t:
+                    continue
+                try:
+                    o = json.loads(t)
+                except (ValueError, TypeError):
+                    continue  # torn — the reader skips it anyway
+                if isinstance(o, dict) and o.get("receipt") == 1 \
+                        and (o.get("episode"), o.get("seq")) in listed_keys:
+                    continue  # listed in the digest — the row carries it
+                kept.append(t)
+            (self.state_dir / BUFFER_FILE).write_text(
+                ("\n".join(kept) + "\n") if kept else "")
         except OSError as err:
             self._debug({"receipt": "buffer-clear-failed", "error": str(err)})
             # A failed clear costs at most a re-list in the next digest —
-            # the (agent, seq, schema) keying is replay-safe (§5).
+            # the (episode, seq) keying is replay-safe (§5).
         self._debug({"receipt": "digest-posted", "day": day,
                      "listed": rendered["listed"], "overflow": len(rendered["overflow"])})
         return True
@@ -523,6 +565,50 @@ class ReceiptSink:
             (self.state_dir / MARKER_FILE).write_text(json.dumps({"day": day}))
         except OSError as err:
             self._debug({"receipt": "marker-failed", "error": str(err)})
+
+    # -- the atomic day claim (PR #20 review) ----------------------------------------
+
+    def _claim_day(self, day: str) -> bool:
+        """Atomically claim the UTC day (the §5 once-per-day law made
+        process-safe): O_CREAT|O_EXCL on ``receipts-digest.json.<day>``.
+        True when this process holds the claim; False when another
+        process (or an earlier tick) already holds it. A claim FAULT
+        (anything but FileExistsError) degrades to held — a wedged digest
+        is worse than a possible double-post, and the marker JSON + the
+        subtractive clear still protect the common path."""
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(self.state_dir / f"{MARKER_FILE}.{day}"),
+                         os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            os.write(fd, day.encode())
+            os.close(fd)
+            return True
+        except FileExistsError:
+            return False
+        except OSError as err:
+            self._debug({"receipt": "claim-failed", "error": str(err)})
+            return True  # degrade: proceed without the claim (the old shape)
+
+    def _release_claim(self, day: str) -> None:
+        """Release the day's claim after a failed post — the retry
+        semantics (the next tick may claim again)."""
+        try:
+            (self.state_dir / f"{MARKER_FILE}.{day}").unlink()
+        except OSError:
+            pass  # never claimed (the degrade path) — nothing to release
+
+    def _prune_claims(self, day: str) -> None:
+        """Drop other days' claim files (best-effort — one tiny file per
+        claimed day otherwise lingers forever). Today's claim stays."""
+        try:
+            for p in self.state_dir.glob(f"{MARKER_FILE}.*"):
+                if p.name != f"{MARKER_FILE}.{day}":
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+        except OSError:
+            pass
 
 
 def _q(s: str) -> str:
