@@ -53,15 +53,19 @@ export const DIGEST_MARKER_FILE = "receipts-digest.json";
 
 /** The board caps comment bodies at 65536 UTF-8 BYTES (MaxInputLen, LIA-318;
  *  checkInputLen counts bytes, not runes — logic.go). The digest caps BELOW
- *  that with a margin (the hermes DIGEST_BODY_CAP precedent, PR #20) and
- *  reserves room for the overflow note, so a busy day's digest can never
- *  breach the cap — the POST stops failing-forever and the overflow rides the
- *  next digest (§5). pi measures in UTF-8 bytes (Buffer.byteLength): the
- *  receipt lines carry ·/…/— (multi-byte), so .length (UTF-16) would undercount. */
+ *  that with a margin (the hermes DIGEST_BODY_CAP precedent, PR #20), so a
+ *  busy day's digest can never breach the cap — the POST stops failing-forever.
+ *  A day that would breach the cap splits into the §5 NUMBERED SERIES
+ *  ((1/N)…(N/N), same-day — DOC-3 §5 v4): every receipt of the day still
+ *  posts, every part is postable, the split is visible. pi measures in UTF-8
+ *  bytes (Buffer.byteLength): the receipt lines carry ·/…/— (multi-byte), so
+ *  .length (UTF-16) would undercount. */
 export const DIGEST_BODY_CAP = 60000;
-/** Room reserved for the overflow note at the cap (fixed-format, ~100 bytes
- *  + the count). */
-const OVERFLOW_RESERVE = 220;
+/** Room reserved per series part for the position marker ("— part k of N")
+ *  + the continuation note (~84 bytes worst case; the final part carries no
+ *  note and only gains room). Sized with margin so every part is postable by
+ *  construction. */
+const PART_RESERVE = 192;
 
 // --- the local buffer ---------------------------------------------------------
 
@@ -207,20 +211,31 @@ function renderReceiptLine(r: Receipt, currentBuild: string): string {
   return `- ${t}Z seq ${r.seq} · ${r.episode} · ${r.verdict}${extras.length ? ` (${extras.join("; ")})` : ""} · build ${r.build}${r.session ? ` · session ${r.session}` : ""}${skew}`;
 }
 
-export type DigestPlan = {
+export type DigestPart = {
   /** The postable body — guaranteed <= DIGEST_BODY_CAP UTF-8 bytes. */
   body: string;
-  /** The receipts that fit (seq order). The watermark is the max seq here. */
-  listed: Receipt[];
-  /** The receipts that did not fit — they ride the NEXT digest (§5). */
-  overflow: Receipt[];
+  /** The receipts this part lists (seq order). */
+  receipts: Receipt[];
 };
 
-/** The §5 overflow cap, measured in UTF-8 BYTES (the board counts bytes): reserve
- *  the overflow note's room, list receipts in seq order until the next line would
- *  breach the cap, report the remainder. The attention summary counts the WHOLE
- *  day (its format is unchanged — acceptance (iv)); only the LISTING is capped.
- *  Pure — the posting + the watermark are the wiring's job. */
+export type DigestPlan = {
+  /** The bodies to post, in order. A normal day is ONE part (the classic
+   *  single-comment shape, format unchanged); a day that would breach the cap
+   *  splits into the §5 numbered series — (1/N)…(N/N), same-day, each part
+   *  under the cap, the union the day's full receipt set. */
+  parts: DigestPart[];
+};
+
+/** The §5 overflow law (LIA-1001), measured in UTF-8 BYTES (the board counts
+ *  bytes): a day that would breach DIGEST_BODY_CAP splits into the numbered
+ *  SAME-DAY series (DOC-3 §5 v4). The at-day filter makes a next-digest
+ *  carry-over unsatisfiable (a day-D remainder is filtered out of day D+1 and
+ *  strands), so there is NO cross-day watermark: the day posts as (1/N)…(N/N),
+ *  each part under the cap, the attention summary in the first part only, the
+ *  day's receipts in seq order across the series, the union the full set — the
+ *  remainder is never silently dropped. The summary format, field order, and
+ *  verdict vocabulary are unchanged (the amendment names the transport
+ *  mechanism only). Pure — the posting is the wiring's job. */
 function planDigest(
   agent: string,
   day: string,
@@ -229,47 +244,82 @@ function planDigest(
 ): DigestPlan {
   const header = `**Watcher receipts — ${agent} — ${day} (UTC)**`;
   const summary = attentionSummary(receipts, currentBuild);
-  const base = `${header}\n\n${summary}\n\n`;
   const sorted = [...receipts].sort((a, b) => a.seq - b.seq);
+
   if (sorted.length === 0) {
-    return { body: `${base}(no episode decisions this day)`, listed: [], overflow: [] };
+    return { parts: [{ body: `${header}\n\n${summary}\n\n(no episode decisions this day)`, receipts: [] }] };
   }
-  let used = Buffer.byteLength(base, "utf8");
-  let listed = 0;
-  let firstOverflow = -1;
-  for (let i = 0; i < sorted.length; i++) {
-    const lineBytes = Buffer.byteLength(renderReceiptLine(sorted[i], currentBuild), "utf8");
-    if (used + lineBytes + 1 > DIGEST_BODY_CAP - OVERFLOW_RESERVE) {
-      firstOverflow = i;
-      break;
+
+  const lines = sorted.map((r) => renderReceiptLine(r, currentBuild));
+
+  // The normal day: the whole listing fits one postable body — the classic
+  // single-comment shape, format unchanged (acceptance (iii)/(iv)).
+  const classicBody = `${header}\n\n${summary}\n\n${lines.join("\n")}`;
+  if (Buffer.byteLength(classicBody, "utf8") <= DIGEST_BODY_CAP) {
+    return { parts: [{ body: classicBody, receipts: sorted }] };
+  }
+
+  // Overflow — the §5 v4 numbered series. Each part: the header + its position
+  // ("— part k of N"), the summary in the FIRST part only, its receipts in seq
+  // order, the continuation note on every non-final part. Reserve the position +
+  // note's room per part (the final part carries no note — it only gains room),
+  // so every part is postable by construction.
+  const headerBytes = Buffer.byteLength(header, "utf8");
+  const summaryBytes = Buffer.byteLength(summary, "utf8");
+  const partCapacity = DIGEST_BODY_CAP - headerBytes - PART_RESERVE - 2; // the blank-line separator
+  const firstPartCapacity = partCapacity - summaryBytes - 2; // the blank lines after the summary
+
+  const chunks: Receipt[][] = [];
+  let i = 0;
+  let first = true;
+  while (i < sorted.length) {
+    const capacity = first ? firstPartCapacity : partCapacity;
+    const chunk: Receipt[] = [];
+    let used = 0;
+    while (i < sorted.length) {
+      const lineBytes = Buffer.byteLength(lines[i], "utf8");
+      const need = chunk.length === 0 ? lineBytes : used + 1 + lineBytes; // the line-join newline
+      if (need > capacity) break;
+      used = need;
+      chunk.push(sorted[i]);
+      i++;
     }
-    used += lineBytes + 1;
-    listed++;
+    if (chunk.length === 0) {
+      // A single line larger than a whole part's capacity is pathological (the
+      // reserve makes it unreachable for real receipt lines); park it alone so
+      // the loop always advances.
+      chunk.push(sorted[i]);
+      i++;
+    }
+    chunks.push(chunk);
+    first = false;
   }
-  const overflow = firstOverflow === -1 ? [] : sorted.slice(firstOverflow);
-  const listedReceipts = sorted.slice(0, listed);
-  let body = base + listedReceipts.map((r) => renderReceiptLine(r, currentBuild)).join("\n");
-  if (overflow.length > 0) {
-    body += `\n… ${overflow.length} more receipt(s) buffered — they ride the next digest (the overflow law, DOC-3 §5).`;
-  }
-  return { body, listed: listedReceipts, overflow };
+
+  const n = chunks.length;
+  const parts: DigestPart[] = chunks.map((chunk, k) => {
+    let body = `${header} — part ${k + 1} of ${n}\n\n`;
+    if (k === 0) body += `${summary}\n\n`;
+    body += chunk.map((r) => renderReceiptLine(r, currentBuild)).join("\n");
+    if (k < n - 1) body += `\n… continues in part ${k + 2} of ${n} (the overflow law, DOC-3 §5).`;
+    return { body, receipts: chunk };
+  });
+  return { parts };
 }
 
-/** Compile one agent's daily digest: the attention summary, then the
- *  receipts in seq order — CAPPED at DIGEST_BODY_CAP (the §5 overflow law,
- *  LIA-1001): a busy day's listing stops at the cap and the remainder is
- *  reported (it rides the next digest via the runner's watermark). `day` is
- *  the UTC date (YYYY-MM-DD) the receipts belong to; `currentBuild` is the
- *  build running at compile time (the build-skew reference). Pure — the
- *  posting is the wiring's job. Returns the body string; the runner uses
- *  planDigest for the listed/overflow split (the watermark). */
+/** Compile one agent's daily digest: the attention summary, then the receipts
+ *  in seq order — a SINGLE postable body for a normal day. A day that would
+ *  breach the cap splits into the §5 numbered series (planDigest's parts); this
+ *  returns the FIRST part's body (a normal day is one part, so this is the full
+ *  digest). `day` is the UTC date (YYYY-MM-DD) the receipts belong to;
+ *  `currentBuild` is the build running at compile time (the build-skew
+ *  reference). Pure — the posting is the wiring's job. */
 export function compileDigest(
   agent: string,
   day: string,
   receipts: Receipt[],
   currentBuild: string,
 ): string {
-  return planDigest(agent, day, receipts, currentBuild).body;
+  return planDigest(agent, day, receipts, currentBuild).parts[0].body;
 }
 
 // --- the daily digest runner (the pi wiring, made testable — LIA-999) ----------------
@@ -347,16 +397,21 @@ export type DigestDeps = {
  *  process-safe: a leadership handover mid-window cannot double-post; a
  *  failed post RELEASES the claim (the next tick retries).
  *
- *  The buffer is NEVER cleared (pi's law — the at-day filter PLUS the
- *  overflow watermark are the listing paths; the buffer rotates at 1 MB).
- *  A receipt appended during the fold+post window is not lost: it stays in
- *  the buffer and rides the NEXT day's digest (its `at` is the next day); an
- *  OVERFLOW remainder (LIA-1001) rides the next digest via the watermark (the
- *  day filter alone would strand it). The claim comes
- *  AFTER the fold+compile (its window is the post itself): a crash
- *  between claim and post burns the day's digest — the receipts stay
- *  buffer-pullable (pi's at-day filter means they do not ride the next
- *  digest); strictly better than the read-check-post shape, which
+ *  The buffer is NEVER cleared (pi's law — the at-day filter is the only
+ *  listing path; the buffer rotates at 1 MB). A receipt appended during the
+ *  fold+post window is not lost: it stays in the buffer and rides the NEXT
+ *  day's digest (its `at` is the next day). A day that would breach the cap
+ *  posts as the §5 NUMBERED SERIES (planDigest's parts) — ONE claim window
+ *  covers the whole series (claimDigestDay before part 1, NOT per part); the
+ *  day marker (postedDay) writes only after the FINAL part lands, so a failed
+ *  part can never leave the day reading as posted while the remainder is
+ *  stranded (the hazard this row exists to fix); any part's failure releases
+ *  the claim + rethrows, so the next tick retries the WHOLE series (the at-day
+ *  filter lists the same deterministic set → the same parts → replay-safe,
+ *  §5). The claim comes AFTER the fold+compile (its window is the post
+ *  itself): a crash between claim and post burns the day's digest — the
+ *  receipts stay buffer-pullable (pi's at-day filter means they do not ride
+ *  the next digest); strictly better than the read-check-post shape, which
  *  double-posts on the same crash.
  *
  *  Returns true when a digest posted. Empty days are silence (false),
@@ -365,25 +420,22 @@ export async function runDailyDigest(deps: DigestDeps): Promise<boolean> {
   if (!deps.isLeader()) return false;
   const { stateDir, day } = deps;
   const digestDayFile = join(stateDir, DIGEST_MARKER_FILE);
-  let lastListedSeq: number | undefined;
   try {
-    const st = JSON.parse(readFileSync(digestDayFile, "utf8")) as { postedDay?: string; lastListedSeq?: number };
+    const st = JSON.parse(readFileSync(digestDayFile, "utf8")) as { postedDay?: string };
     if (st.postedDay && st.postedDay >= day) return false; // this day is already posted
-    if (typeof st.lastListedSeq === "number") lastListedSeq = st.lastListedSeq;
   } catch {
     /* no marker — first run for this day */
   }
   const buffer = readReceiptBuffer(stateDir);
-  // The listing (§5 + LIA-1001): the day's receipts PLUS any prior day's
-  // remainder (seq > the watermark) — the overflow rides the NEXT digest. The
-  // buffer is NEVER cleared (pi's law); the watermark is what carries the
-  // remainder across the at-day filter that would otherwise strand it.
+  // The listing (§5 + LIA-1001): the day's receipts ONLY — pi's at-day filter
+  // is the sole listing path. The buffer is NEVER cleared; a day that would
+  // breach the cap splits into a same-day numbered series (planDigest), so
+  // there is no cross-day remainder to carry (the at-day filter would strand
+  // one anyway).
   const receipts = buffer.filter(
     (r): r is Receipt => {
       if (isStartReceipt(r) || typeof r.at !== "string") return false;
-      const d = r.at.slice(0, 10);
-      if (d === day) return true;
-      return lastListedSeq !== undefined && d < day && r.seq > lastListedSeq;
+      return r.at.slice(0, 10) === day;
     },
   );
   if (receipts.length === 0) return false; // silence, not an outage
@@ -406,19 +458,19 @@ export async function runDailyDigest(deps: DigestDeps): Promise<boolean> {
   );
   if (!claimDigestDay(stateDir, day)) return false; // another process holds the day
   try {
-    await deps.postDigest(plan.body);
+    // The series posts as ONE claim window: every part, in order. The marker
+    // writes only after the FINAL part (a marker after part 1 would read the
+    // day as posted while the remainder never lands — the stranding hazard
+    // this row exists to fix); any part's failure releases the claim + rethrows.
+    for (const part of plan.parts) {
+      await deps.postDigest(part.body);
+    }
   } catch (err) {
     releaseDigestDay(stateDir, day); // the retry semantics: the next tick may claim again
     throw err;
   }
   mkdirSync(stateDir, { recursive: true });
-  // The watermark: the max seq LISTED — the next digest's remainder is the
-  // seq > this (the overflow, if any, rides it). Held unchanged when nothing
-  // fit (unreachable in practice — the first line always fits under the cap —
-  // but the hold keeps the law honest).
-  const watermark =
-    plan.listed.length > 0 ? Math.max(...plan.listed.map((r) => r.seq)) : lastListedSeq;
-  writeFileSync(digestDayFile, JSON.stringify({ postedDay: day, lastListedSeq: watermark }));
+  writeFileSync(digestDayFile, JSON.stringify({ postedDay: day }));
   pruneDigestClaims(stateDir, day);
   return true;
 }
