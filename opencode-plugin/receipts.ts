@@ -24,7 +24,7 @@
  * the receipt, never the watcher (the two-line contract stands).
  */
 
-import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -168,6 +168,11 @@ const DIGEST_BODY_CAP = 60_000;
  * one comment body lists the most recent receipts that fit and reports the
  * remainder — the overflow rides the NEXT digest (the buffer is not lost;
  * the row is the queryable surface, the digest the reading surface).
+ *
+ * ``listedReceipts`` are the receipt objects behind ``listed`` — the
+ * digest clear subtracts exactly these keys and nothing else (the
+ * truncation race, closed: an in-window append is NOT listed, so it
+ * survives the clear).
  */
 export function renderDigest(opts: {
   agent: string;
@@ -175,7 +180,7 @@ export function renderDigest(opts: {
   receipts: DecisionReceipt[];
   surfacing: Map<string, { surfacing: ReceiptSurfacing; at?: string }>;
   latestStartBuild: string | null;
-}): { body: string; listed: number; overflow: DecisionReceipt[] } {
+}): { body: string; listed: number; listedReceipts: DecisionReceipt[]; overflow: DecisionReceipt[] } {
   const { agent, day, surfacing, latestStartBuild } = opts;
   // Seq order (the contract's listing order).
   const sorted = [...opts.receipts].sort((a, b) => a.seq - b.seq);
@@ -207,12 +212,13 @@ export function renderDigest(opts: {
     listed++;
   }
   const overflow = firstOverflow === -1 ? [] : reconciled.slice(firstOverflow);
+  const listedReceipts = reconciled.slice(0, listed);
   let body = base;
-  if (listed) body += "\n" + reconciled.slice(0, listed).map((r) => JSON.stringify(r)).join("\n") + "\n";
+  if (listed) body += "\n" + listedReceipts.map((r) => JSON.stringify(r)).join("\n") + "\n";
   if (overflow.length) {
     body += `\n… ${overflow.length} more receipt(s) buffered — they ride the next digest (the overflow law, DOC-3 §5).\n`;
   }
-  return { body, listed, overflow };
+  return { body, listed, listedReceipts, overflow };
 }
 
 /**
@@ -337,6 +343,62 @@ export function readReceiptsMarker(stateDir: string): string | null {
   }
 }
 
+// --- the atomic day claim (the PR #20 precedent, ported) -------------------------
+
+/**
+ * The atomic per-day claim (the §5 once-per-day law made process-safe):
+ * O_EXCL on ``receipts-digest.json.<day>``. True when this process holds
+ * the day; false when another process (or an earlier tick) already holds
+ * it — a state dir can be shared by more than one watcher process, so the
+ * marker JSON cannot be a read-check-post gate. A claim FAULT (anything
+ * but EEXIST) degrades to held — a wedged digest is worse than a possible
+ * double-post, and the marker JSON + the subtractive clear still protect
+ * the common path.
+ */
+export function claimDigestDay(dir: string, day: string): boolean {
+  try {
+    mkdirSync(dir, { recursive: true });
+    const fd = openSync(join(dir, `${MARKER_FILE}.${day}`), "wx");
+    try {
+      writeFileSync(fd, day);
+    } finally {
+      closeSync(fd);
+    }
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    return true; // degrade: proceed without the claim (the old shape)
+  }
+}
+
+/** Release the day's claim after a failed post — the retry semantics
+ *  (the next tick may claim again). */
+export function releaseDigestDay(dir: string, day: string): void {
+  try {
+    unlinkSync(join(dir, `${MARKER_FILE}.${day}`));
+  } catch {
+    /* never claimed (the degrade path) — nothing to release */
+  }
+}
+
+/** Drop other days' claim files (best-effort — one tiny file per claimed
+ *  day otherwise lingers forever). Today's claim stays. */
+export function pruneDigestClaims(dir: string, day: string): void {
+  try {
+    for (const f of readdirSync(dir)) {
+      if (f.startsWith(`${MARKER_FILE}.`) && f !== `${MARKER_FILE}.${day}`) {
+        try {
+          unlinkSync(join(dir, f));
+        } catch {
+          /* best-effort */
+        }
+      }
+    }
+  } catch {
+    /* best-effort */
+  }
+}
+
 // --- the sink (the carrier mechanics; posting is best-effort) ----------------
 
 export type ReceiptSinkOptions = {
@@ -446,14 +508,23 @@ export class ReceiptSink {
 
   /**
    * The daily digest (§5): ONE comment per agent per UTC day — leader-only
-   * (the caller gates on leadership; the day marker is the second gate),
-   * day-marker gated (the marker file is shared through the state dir, so
-   * a handover cannot double-post), buffered receipts in seq order, the
-   * attention summary at the head. The fold: the row's own comments carry
-   * the surfacing attestations (§3) and the start-receipt sequence (§4) —
-   * both are read back and folded (the LATEST value per (episode, seq);
-   * the latest start build for the build-skew count). A fold fault is
-   * degraded, not fatal: the digest posts with what the buffer holds.
+   * (the caller gates on leadership; the day CLAIM is the process-safe
+   * second gate), day-marker gated (the marker file is shared through the
+   * state dir, so a handover cannot double-post), buffered receipts in seq
+   * order, the attention summary at the head. The fold: the row's own
+   * comments carry the surfacing attestations (§3) and the start-receipt
+   * sequence (§4) — both are read back and folded (the LATEST value per
+   * (episode, seq); the latest start build for the build-skew count). A
+   * fold fault is degraded, not fatal: the digest posts with what the
+   * buffer holds.
+   *
+   * The ATOMIC DAY CLAIM (O_EXCL per-day file) makes the once-per-day law
+   * hold across processes and restarts: a second watcher on the shared
+   * state dir cannot double-post the day; a failed post RELEASES the
+   * claim (the next tick retries). The buffer clear is SUBTRACTIVE: after
+   * the post the buffer is re-read and ONLY the listed (episode, seq) keys
+   * drop — in-window arrivals, the overflow, other agents' lines, and torn
+   * lines all survive (the truncation race, closed).
    */
   async maybeDigest(isLeader: boolean): Promise<void> {
     if (!isLeader) return;
@@ -498,28 +569,52 @@ export class ReceiptSink {
       // Best-effort: the digest proceeds without the fold (surfacing reads
       // unknown, build-skew reads 0 — the honest degraded shape).
     }
-    const { body, listed, overflow } = renderDigest({
+    const { body, listed, overflow, listedReceipts } = renderDigest({
       agent: this.opts.agent,
       day,
       receipts: buffered,
       surfacing,
       latestStartBuild,
     });
+    // The claim comes AFTER the fold+render (its window is the post itself):
+    // a crash between claim and post burns the day's digest (the receipts
+    // ride the next one) — strictly better than the read-check-post shape,
+    // which double-posts on the same crash.
+    if (!claimDigestDay(this.opts.stateDir, day)) return; // another process holds the day
     const ok = await this.postComment(this.opts.row, body);
-    if (!ok) return; // the buffer stays; the next tick retries (the marker is unwritten)
+    if (!ok) {
+      releaseDigestDay(this.opts.stateDir, day);
+      return; // the buffer stays; the next tick retries (the claim released)
+    }
     this.writeMarker(day);
-    // The buffer: the overflow rides the next digest; the rest is carried
-    // by the digest comment (the row is the durable carrier — §10).
+    pruneDigestClaims(this.opts.stateDir, day);
+    // The buffer clear — SUBTRACTIVE, never a blind truncate: the fold+post
+    // window is seconds of wall time, and the watcher's decision points (or
+    // a second process on the shared state dir) append receipts inside it.
+    // Re-read the buffer and drop ONLY the lines the digest listed (the
+    // (episode, seq) keying — the replay-safe one, §5); everything else
+    // stays: the overflow (rides the next digest), the in-window arrivals
+    // (ride this agent's next digest), other agents' lines (not ours to
+    // clear), torn lines (cost the line, never the buffer).
     try {
-      if (overflow.length) {
-        writeFileSync(join(this.opts.stateDir, BUFFER_FILE), overflow.map((r) => JSON.stringify(r)).join("\n") + "\n");
-      } else {
-        writeFileSync(join(this.opts.stateDir, BUFFER_FILE), "");
+      const listedKeys = new Set(listedReceipts.map((r) => `${r.episode}|${r.seq}`));
+      const kept: string[] = [];
+      for (const line of readFileSync(join(this.opts.stateDir, BUFFER_FILE), "utf8").split("\n")) {
+        const t = line.trim();
+        if (!t) continue;
+        try {
+          const o = JSON.parse(t) as DecisionReceipt;
+          if (o && o.receipt === 1 && listedKeys.has(`${o.episode}|${o.seq}`)) continue; // listed — the row carries it
+        } catch {
+          /* torn — the reader skips it anyway; the line stays */
+        }
+        kept.push(t);
       }
+      writeFileSync(join(this.opts.stateDir, BUFFER_FILE), kept.length ? kept.join("\n") + "\n" : "");
     } catch (err) {
       this.opts.debug({ receipt: "buffer-clear-failed", error: String(err) });
       // A failed clear costs at most a re-list in the next digest — the
-      // (agent, seq, schema) keying is replay-safe (§5).
+      // (episode, seq) keying is replay-safe (§5).
     }
     this.opts.debug({ receipt: "digest-posted", day, listed, overflow: overflow.length });
   }

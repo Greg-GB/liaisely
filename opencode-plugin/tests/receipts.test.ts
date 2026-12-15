@@ -4,22 +4,26 @@
 // grouping, the receipt-line parser, the digest renderer (seq order, the
 // surfacing fold, the overflow law), the build identity resolver, and the
 // sink's carrier mechanics (buffer, start receipt, landing spot, the
-// day-marker gate, the fold, the failed-post retry).
+// day-marker gate, the atomic day claim, the subtractive clear — the
+// racing-append pin, the fold, the failed-post retry).
 //
 // The board is stubbed (an in-memory fetch that records POSTs and serves
 // seeded comments), the clock is injectable, so the suite drives the real
 // sink with no network.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   ReceiptSink,
   attentionSummary,
+  claimDigestDay,
   parseReceiptLines,
+  pruneDigestClaims,
   readReceiptBuffer,
   readReceiptsMarker,
+  releaseDigestDay,
   renderDigest,
   resolveBuildId,
   utcDay,
@@ -124,7 +128,7 @@ test("renderDigest: seq order, the surfacing fold, the unknowns + build-skew cou
     // The attestation reconciles seq 2; seq 5 and 9 stay unknown.
     ["opencode|T-2|2", { surfacing: "confirmed" as const, at: "2026-12-15T00:01:00Z" }],
   ]);
-  const { body, listed, overflow } = renderDigest({
+  const { body, listed, listedReceipts, overflow } = renderDigest({
     agent: "opencode",
     day: "2026-12-15",
     receipts,
@@ -133,6 +137,9 @@ test("renderDigest: seq order, the surfacing fold, the unknowns + build-skew cou
   });
   assert.equal(listed, 3);
   assert.equal(overflow.length, 0);
+  // The listed receipts are the objects behind the count — the digest clear
+  // subtracts exactly these keys.
+  assert.deepEqual(listedReceipts.map((r) => r.seq), [2, 5, 9]);
   // Seq order: 2, 5, 9.
   const lines = body.split("\n").filter((l) => l.startsWith("{"));
   assert.deepEqual(
@@ -158,7 +165,7 @@ test("renderDigest: the overflow law — a too-large digest lists what fits and 
   for (let i = 0; i < 30; i++) {
     receipts.push({ ...mk("delivered", i + 1), reason: "x".repeat(4000) });
   }
-  const { body, listed, overflow } = renderDigest({
+  const { body, listed, listedReceipts, overflow } = renderDigest({
     agent: "opencode",
     day: "2026-12-15",
     receipts,
@@ -167,6 +174,7 @@ test("renderDigest: the overflow law — a too-large digest lists what fits and 
   });
   assert.ok(listed > 0 && listed < 30, `some receipts listed, some overflowed (listed=${listed})`);
   assert.equal(listed + overflow.length, 30, "nothing lost — listed + overflow = the buffer");
+  assert.equal(listedReceipts.length, listed, "the listed receipts are the objects behind the count");
   assert.ok(body.length <= 65536, "the body stays inside the comment cap");
   assert.match(body, /more receipt\(s\) buffered/, "the overflow is reported");
   // The overflow is the TAIL (the seq order is preserved; the next digest
@@ -351,6 +359,119 @@ test("sink.maybeDigest: once per UTC day — the marker gates, the buffer clears
   await sink.maybeDigest(true); // the retry
   assert.equal(board.posts.length, 1);
   assert.equal(readReceiptsMarker(dir), "2026-12-17");
+  assert.deepEqual(readReceiptBuffer(dir), []);
+});
+
+// --- the race laws (the PR #20 precedent, ported) ----------------------------------
+
+test("sink.maybeDigest: a receipt appended during the fold+post window SURVIVES the clear (the subtractive-clear pin)", async () => {
+  // The fold+post window is real across awaits, and the blind truncate wiped
+  // a decision landing inside it silently (not overflow, never listed, its
+  // emit had succeeded). The clear is SUBTRACTIVE: only the LISTED
+  // (episode, seq) keys drop — in-window arrivals survive and ride the next
+  // digest.
+  const dir = tmpDir();
+  const board = makeSinkFetch();
+  let raced = false;
+  const racingFetch = (async (url: string, init?: { method?: string; body?: string }) => {
+    const res = await board.fetch(url, init);
+    if (!raced && (init?.method ?? "GET") === "POST") {
+      raced = true;
+      // The watcher thread's exact shape: a decision lands inside the window
+      // (the append is synchronous — the buffer holds it before the clear
+      // re-reads).
+      appendFileSync(join(dir, "receipts.jsonl"), JSON.stringify(mk("delivered", 3)) + "\n");
+    }
+    return res;
+  }) as unknown as typeof fetch;
+  const { sink, setClock } = makeSink({ stateDir: dir, fetch: racingFetch });
+  sink.emit(mk("delivered", 2));
+  await sink.maybeDigest(true);
+  assert.equal(board.posts.length, 1);
+  const digest = board.posts[0].body;
+  assert.ok(digest.includes('"seq":2'), "the pre-window receipt was listed");
+  assert.ok(!digest.includes('"seq":3'), "the in-window arrival was NOT listed (it rides the next digest)");
+  const buf = readReceiptBuffer(dir);
+  assert.deepEqual(buf.map((r) => r.seq), [3], "seq 2 was listed (dropped); seq 3 arrived in-window and SURVIVES");
+  assert.equal(buf[0].episode, "opencode|T-3");
+  // It rides the next digest (the marker gates today; tomorrow lists it).
+  setClock(Date.parse("2026-12-16T00:00:01Z"));
+  await sink.maybeDigest(true);
+  assert.equal(board.posts.length, 2, "the in-window receipt rides the next digest");
+  assert.ok(board.posts[1].body.includes('"seq":3'));
+  assert.deepEqual(readReceiptBuffer(dir), []);
+});
+
+test("sink.maybeDigest: the overflow rides the next digest — the clear keeps it (§5)", async () => {
+  // ~4KB receipts × 20 > the 60KB body cap: the digest lists what fits and
+  // reports the remainder — the overflow stays buffered (the clear is
+  // subtractive: unlisted lines survive) and rides the NEXT digest.
+  const dir = tmpDir();
+  const board = makeSinkFetch();
+  const { sink, setClock } = makeSink({ stateDir: dir, fetch: board.fetch });
+  for (let i = 0; i < 20; i++) sink.emit({ ...mk("delivered", i + 1), reason: "x".repeat(4000) });
+  await sink.maybeDigest(true);
+  assert.equal(board.posts.length, 1);
+  assert.match(board.posts[0].body, /more receipt\(s\) buffered/);
+  const remaining = readReceiptBuffer(dir);
+  assert.ok(remaining.length > 0 && remaining.length < 20, `the overflow stayed buffered (${remaining.length})`);
+  setClock(Date.parse("2026-12-16T00:00:01Z"));
+  await sink.maybeDigest(true);
+  assert.equal(board.posts.length, 2);
+  assert.deepEqual(readReceiptBuffer(dir), [], "the overflow rode the next digest — nothing lost");
+});
+
+test("claimDigestDay/releaseDigestDay/pruneDigestClaims: O_EXCL per-day claim — one holder, release re-arms, prune keeps today", () => {
+  const dir = tmpDir();
+  assert.equal(claimDigestDay(dir, "2026-12-14"), true);
+  assert.equal(claimDigestDay(dir, "2026-12-14"), false, "EEXIST — the second holder is refused");
+  assert.equal(claimDigestDay(dir, "2026-12-15"), true, "a different day claims independently");
+  releaseDigestDay(dir, "2026-12-14");
+  assert.equal(claimDigestDay(dir, "2026-12-14"), true, "released — reclaimable");
+  pruneDigestClaims(dir, "2026-12-14");
+  assert.ok(existsSync(join(dir, "receipts-digest.json.2026-12-14")), "today's claim stays");
+  assert.ok(!existsSync(join(dir, "receipts-digest.json.2026-12-15")), "the other day's claim is pruned");
+});
+
+test("sink.maybeDigest: a second process cannot double-post — the atomic day claim holds the day", async () => {
+  // The marker JSON is gone; the CLAIM remains — a second watcher on the
+  // shared state dir must not post the same day's digest again.
+  const dir = tmpDir();
+  const board = makeSinkFetch();
+  const { sink } = makeSink({ stateDir: dir, fetch: board.fetch });
+  sink.emit(mk("delivered", 2));
+  await sink.maybeDigest(true);
+  assert.equal(board.posts.length, 1);
+  unlinkSync(join(dir, "receipts-digest.json")); // the marker gone; the claim remains
+  const { sink: sinkB } = makeSink({ stateDir: dir, fetch: board.fetch });
+  sinkB.emit(mk("delivered", 5));
+  await sinkB.maybeDigest(true);
+  assert.equal(board.posts.length, 1, "the CLAIM gates, not the marker — no double post");
+  assert.equal(readReceiptBuffer(dir).length, 1, "B's receipt stays buffered (it rides a later digest)");
+  // The claim also gates BEFORE the fold: a day claimed by another process
+  // posts nothing even from a clean start.
+  const dir2 = tmpDir();
+  const board2 = makeSinkFetch();
+  assert.equal(claimDigestDay(dir2, "2026-12-15"), true);
+  const { sink: sinkC } = makeSink({ stateDir: dir2, fetch: board2.fetch });
+  sinkC.emit(mk("delivered", 2));
+  await sinkC.maybeDigest(true);
+  assert.equal(board2.posts.length, 0, "another process holds the day");
+});
+
+test("sink.maybeDigest: a failed post RELEASES the claim — the retry semantics", async () => {
+  const dir = tmpDir();
+  const board = makeSinkFetch();
+  const { sink } = makeSink({ stateDir: dir, fetch: board.fetch });
+  sink.emit(mk("delivered", 2));
+  board.fail();
+  await sink.maybeDigest(true);
+  assert.equal(board.posts.length, 0);
+  assert.ok(!existsSync(join(dir, "receipts-digest.json.2026-12-15")), "the claim is released");
+  assert.equal(readReceiptsMarker(dir), null, "the marker stays unwritten");
+  await sink.maybeDigest(true); // the retry: the claim is reclaimable, the post lands
+  assert.equal(board.posts.length, 1);
+  assert.equal(readReceiptsMarker(dir), "2026-12-15");
   assert.deepEqual(readReceiptBuffer(dir), []);
 });
 
