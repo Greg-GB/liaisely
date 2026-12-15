@@ -36,6 +36,15 @@ with a warning, so a filter never silently swallows wakes.
 The deliverer is a seam: ``set_wake_deliverer(fn)`` wires the host's
 session primitive (the gateway wires its own). A bare import degrades to
 a logged receipt — degrade, never silence.
+
+The receipt contract (DOC-3 settled v1, LIA-990/LIA-997): an optional
+``receipts`` sink (``receipts.ReceiptSink``) receives one compact receipt
+per decision — ``delivered`` / ``suppressed-filter`` / ``failed`` (hermes
+has no episode state, so the skip classes do not exist here — the
+divergence registry, contract §9 D2) — plus the start receipt at watcher
+start. The sink is INERT when unset (zero behavior change): the carrier
+row + board key are the deployment's to set, and a receipt fault must
+never cost a wake (every emission is best-effort by construction).
 """
 
 from __future__ import annotations
@@ -111,7 +120,7 @@ class WakeWatcher:
 
     def __init__(self, client, agent: str, deliver=None,
                  poll_timeout_s: int = 30, backoff_s=(0.5, 1, 2, 5, 10),
-                 stop=None, wake_filter: str = "off"):
+                 stop=None, wake_filter: str = "off", receipts=None):
         self.client = client
         self.agent = agent
         self.deliver = deliver if deliver is not None else _deliver_now
@@ -119,6 +128,11 @@ class WakeWatcher:
         self.backoff_s = tuple(backoff_s)
         self.stop = stop
         self.cursor = 0
+        # The receipt sink (DOC-3, LIA-997): None = inert (zero behavior
+        # change — the carrier row + board key are the deployment's to
+        # set). Every emission is best-effort: the sink swallows its own
+        # faults, and the decision path never inspects a receipt outcome.
+        self.receipts = receipts
         # The wake filter (LIA-978, opt-in): "mention" delivers only wakes
         # triggered by a mention on a real comment; the rest are suppressed
         # (logged + counted, never lost — the pull-side backstop carries
@@ -132,6 +146,25 @@ class WakeWatcher:
 
     def _stopped(self) -> bool:
         return bool(self.stop and self.stop())
+
+    def _episode(self, pack: dict) -> str:
+        """The episode key (§2): ``<target>|<row-key>`` — the same shape
+        the TS adapters stamp."""
+        return "{}|{}".format(self.agent, (pack.get("task") or {}).get("key", ""))
+
+    def _emit(self, pack: dict, seq, verdict: str, completed: bool,
+              session, reason: str) -> None:
+        """One decision receipt (§1 field order lives in the sink). The
+        session field is as far as the deliverer seam carries it (a wired
+        primitive may return a session id; the default returns None)."""
+        if self.receipts is None:
+            return
+        try:
+            self.receipts.emit_decision(
+                episode=self._episode(pack), seq=seq, verdict=verdict,
+                completed=completed, session=session, reason=reason)
+        except Exception as exc:  # best-effort: a receipt fault never costs a wake
+            logger.warning("watcher: receipt emission failed (%s): %s", verdict, exc)
 
     def _backoff_step(self, i: int) -> float:
         return self.backoff_s[min(i, len(self.backoff_s) - 1)]
@@ -159,6 +192,14 @@ class WakeWatcher:
         return json.loads(out)
 
     def run(self) -> None:
+        # The start receipt (§4): one per agent per watcher start, posted
+        # IMMEDIATELY (never digest-batched — the kit reads it between
+        # digests). Inert when no sink is wired.
+        if self.receipts is not None:
+            try:
+                self.receipts.emit_start()
+            except Exception as exc:  # best-effort: the wake chain stands alone
+                logger.warning("watcher: start receipt failed: %s", exc)
         backoff_i = 0
         while not self._stopped():
             try:
@@ -211,11 +252,35 @@ class WakeWatcher:
                             self.suppressed,
                             (pack.get("task") or {}).get("key"),
                             (pack.get("reason") or {}).get("kind"))
+                        self._emit(
+                            pack, ev.get("seq"), "suppressed-filter", False, None,
+                            'wake filter "{}" suppressed the event (kind: {})'.format(
+                                self.wake_filter,
+                                (pack.get("reason") or {}).get("kind", "?")))
                         continue
                     try:
-                        self.deliver(pack)
-                    except Exception:
+                        session = self.deliver(pack)
+                        if not isinstance(session, str):
+                            session = None  # the seam carries no session id
+                        self._emit(pack, ev.get("seq"), "delivered", True, session,
+                                   "delivery resolved (session started)")
+                    except Exception as exc:
                         logger.exception(
                             "watcher: delivery failed (seq %s); the board's ack "
                             "already counted receipt, so no re-injection",
                             ev.get("seq"))
+                        # One attempt, no retry storm: the failed verdict
+                        # lands on the TARGET row's own thread (§6) so the
+                        # target can retry without a human; the digest
+                        # counts it too (§5).
+                        self._emit(pack, ev.get("seq"), "failed", False, None,
+                                   "delivery failed: {}".format(exc)[:400])
+                        if self.receipts is not None:
+                            try:
+                                self.receipts.landing_spot(
+                                    (pack.get("task") or {}).get("key", ""),
+                                    self._episode(pack), ev.get("seq"), exc)
+                            except Exception as land_exc:  # best-effort
+                                logger.warning(
+                                    "watcher: failed landing spot post failed: %s",
+                                    land_exc)

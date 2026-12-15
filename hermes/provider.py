@@ -25,6 +25,12 @@ Config: $HERMES_HOME/config.yaml under ``plugins.liaisely``::
                                       # wakes triggered by a mention on a real
                                       # comment (or LIAISELY_WAKE_FILTER).
                                       # Off = inject every delivered wake.
+        receipts_row: ""              # opt-in (DOC-3 §5, LIA-997): the standing
+                                      # receipts channel row the daily digest +
+                                      # start receipts post to (or
+                                      # LIAISELY_RECEIPTS_ROW). Unset = the
+                                      # receipt carrier is INERT (zero behavior
+                                      # change).
 
 The config fields also fall back to the LIAISELY_URL / LIAISELY_TOKEN /
 LIAISELY_AGENT / LIAISELY_WATCH environment variables (the same controls the
@@ -964,9 +970,45 @@ def build_tools(c: BoardClient) -> list:
 
 _watcher_thread = None
 _watcher_stop = None
+_digest_thread = None
+_digest_stop = None
+
+# The daily-digest tick (DOC-3 §5): the digest rides its OWN clock — a slow
+# digest (a network fetch + POST) must never delay the poll loop, and a
+# digest is not a heartbeat (an empty day posts nothing). The day-marker
+# file is the once-per-UTC-day gate; the tick only bounds the latency.
+_DIGEST_INTERVAL_S = 600
 
 
-def _start_watcher(client: BoardClient, wake_filter: str = "off") -> threading.Thread:
+def _receipts_row(cfg: dict) -> str:
+    """The receipts row key (DOC-3 §5, LIA-997): the standing channel row
+    the deployment sets (config ``receipts_row`` field, else the
+    LIAISELY_RECEIPTS_ROW env). Empty = the carrier is INERT — the watchers
+    stay quiet and the row stays untouched (zero behavior change)."""
+    v = cfg.get("receipts_row")
+    if v is None:
+        v = os.environ.get("LIAISELY_RECEIPTS_ROW")
+    return str(v).strip() if isinstance(v, str) else ""
+
+
+def _receipts_state_dir(url: str, agent: str = "") -> str:
+    """The buffer + day-marker home: a per-(board, agent) dir under the
+    user's share dir. Keyed by the PAIR (PR #20 review): the state dir
+    keys on ``sha1(url + "\\n" + agent)`` — the separator keeps the hash
+    injective, and the agent in the key means two profiles on one host
+    (different agents, same board) cannot share a buffer or a day
+    marker. The TS adapters key on url alone; hermes carries the pair —
+    the carrier is per-adapter in shape, and the reference deployment
+    runs multiple watcher processes per host (see _start_watcher)."""
+    import hashlib
+    home = os.environ.get("LIAISELY_STATE_DIR") or os.path.join(
+        os.path.expanduser("~"), ".local", "share", "liaisely-hermes")
+    return os.path.join(home, hashlib.sha1(f"{url or ''}\n{agent}".encode()).hexdigest())
+
+
+def _start_watcher(client: BoardClient, wake_filter: str = "off",
+                   receipts_row: str = "", digest_interval_s: int = _DIGEST_INTERVAL_S,
+                   state_dir: str = "") -> threading.Thread:
     """Start the watcher thread (idempotent while one is alive).
 
     The provider holds the long-poll for the life of the host process:
@@ -976,9 +1018,13 @@ def _start_watcher(client: BoardClient, wake_filter: str = "off") -> threading.T
     no board logic, no state beyond the cursor. ``wake_filter`` (LIA-978)
     is the opt-in session-boundary policy: "mention" delivers only wakes
     triggered by a mention on a real comment; the rest are logged and
-    counted, never lost. The 25-tool face is
+    counted, never lost. ``receipts_row`` (DOC-3 §5, LIA-997) activates
+    the receipt carrier: the watcher then emits a start receipt at start,
+    a decision receipt at every decision point, and the daily digest
+    posts from the local buffer — INERT (zero behavior change) when the
+    row or the board key is unset. The 25-tool face is
     untouched — the watcher is a thread, not a tool."""
-    global _watcher_thread, _watcher_stop
+    global _watcher_thread, _watcher_stop, _digest_thread, _digest_stop
     if _watcher_thread is not None and _watcher_thread.is_alive():
         return _watcher_thread
     try:
@@ -986,18 +1032,75 @@ def _start_watcher(client: BoardClient, wake_filter: str = "off") -> threading.T
     except ImportError:
         import watcher  # top-level load (tests): plugin dir on sys.path
     stop = threading.Event()
+    # The receipt carrier (DOC-3, LIA-997): inert unless a receipts row AND
+    # a board key are set (the hot-reload law — an unknown row key never
+    # posts to a guessed row). Every sink method is best-effort by
+    # construction: a receipt fault never costs a wake.
+    receipts = None
+    if receipts_row and client.board:
+        try:
+            from . import receipts as receipts_mod
+        except ImportError:
+            import receipts as receipts_mod
+        sdir = state_dir or _receipts_state_dir(client.url, client.agent)
+        receipts = receipts_mod.ReceiptSink(
+            client=client, board=client.board, row=receipts_row,
+            agent=client.agent,
+            build=receipts_mod.resolve_build_id("hermes-watcher"),
+            instance=receipts_mod.new_instance(),
+            wake_filter=wake_filter,
+            state_dir=sdir)
     w = watcher.WakeWatcher(client, agent=client.agent, stop=stop.is_set,
-                            wake_filter=wake_filter)
+                            wake_filter=wake_filter, receipts=receipts)
     t = threading.Thread(target=w.run, name="liaisely-watcher", daemon=True)
     t.start()
     _watcher_thread, _watcher_stop = t, stop
+    # The daily digest (DOC-3 §5): the gate is the ATOMIC day claim in
+    # receipts.py (O_EXCL per-day file), NOT a premise about process
+    # count — the reference host runs TWO watcher processes for this
+    # agent (gateway-default + the dashboard service, confirmed
+    # 2026-12-14; both logs carry "liaisely watcher: ON"), sharing one
+    # config and one state dir. What that costs and what covers it:
+    #   - duplicate start receipts per restart: inherent to two starts
+    #     (§4 mints one per watcher start — each process DID start);
+    #     the digest folds the LATEST start build, so the count is honest.
+    #   - the day-marker read-check-post race: CLOSED by the O_EXCL claim
+    #     (receipts.py _claim_day) — one process posts, the other skips.
+    #   - the buffer truncation race: CLOSED by the subtractive clear —
+    #     a decision appended during the fold+post window survives.
+    #   - double-counted verdicts if both pollers see the same wake: a
+    #     WATCHER-level fan-out question (hermes carries no fan-out lock —
+    #     the contract's lock law; recorded divergence, not a receipts
+    #     concern). The receipts module counts what this process decided.
+    # The tick rides its own clock (a slow digest never delays the poll).
+    if receipts is not None:
+        dstop = threading.Event()
+
+        def _digest_tick():
+            while not dstop.wait(max(1, digest_interval_s)):
+                if stop.is_set():
+                    return
+                try:
+                    receipts.maybe_digest(True)
+                except Exception as exc:  # best-effort: the next tick retries
+                    logger.warning("liaisely: digest tick failed (%s)", exc)
+
+        dt = threading.Thread(target=_digest_tick, name="liaisely-receipts-digest",
+                              daemon=True)
+        dt.start()
+        _digest_thread, _digest_stop = dt, dstop
     return t
 
 
 def shutdown() -> None:
     """Stop the watcher thread (gateway teardown; the tests)."""
-    global _watcher_thread, _watcher_stop
+    global _watcher_thread, _watcher_stop, _digest_thread, _digest_stop
     t, stop, _watcher_thread, _watcher_stop = _watcher_thread, _watcher_stop, None, None
+    dt, dstop, _digest_thread, _digest_stop = _digest_thread, _digest_stop, None, None
+    if dstop is not None:
+        dstop.set()
+    if dt is not None:
+        dt.join(timeout=2)
     if stop is not None:
         stop.set()
     if t is not None:
@@ -1040,7 +1143,8 @@ def register(ctx=None, config: dict | None = None) -> None:
                 len(tools), TOOLSET, client.url or "<unconfigured>")
     if client.configured():
         if _watch_enabled(cfg):
-            _start_watcher(client, wake_filter=_wake_filter_mode(cfg))
+            _start_watcher(client, wake_filter=_wake_filter_mode(cfg),
+                           receipts_row=_receipts_row(cfg))
             logger.info("liaisely watcher: ON — holding the board long-poll; wakes for this agent are injected into sessions")
         else:
             logger.info("liaisely watcher: off (opt-in) — set watch:true under plugins.liaisely (or LIAISELY_WATCH=1) to receive push wakes; running context-only")
