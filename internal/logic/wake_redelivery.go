@@ -189,6 +189,21 @@ func (c *Core) drainCappedWakes(ctx context.Context) {
 	if q == nil || q.empty() {
 		return
 	}
+	// Serialize the beat (LIA-1005 review): the drain below peeks, spends
+	// the window, pops, and writes across several separate queue-mutex
+	// acquisitions — not one atomic step. Every page composition rides a
+	// beat on its own goroutine (withWakes), so two beats racing on the same
+	// key both peek the head, both pass the prechecks and the limiter, then
+	// one pops the head while the other pops the successor with its local
+	// wake still pointing at the head — double-delivering the head and
+	// silently stranding the successor (the exact LIA-999 strand class).
+	// The process-wide TryLock makes the beat single-flight: a beat that
+	// finds one in flight skips — the in-flight beat drains the whole queue,
+	// so the skipped beat adds nothing (the cadence is the read cadence).
+	if !c.drainMu.TryLock() {
+		return
+	}
+	defer c.drainMu.Unlock()
 	now := c.clock.Now()
 	for _, key := range q.keys() {
 		for {
