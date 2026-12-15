@@ -42,11 +42,12 @@
  * parse that does not match is not an attestation (never a guess).
  */
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Receipt, ReceiptSurfacing, StartReceipt } from "./watcher.js";
 
 export const RECEIPTS_FILE = "receipts.jsonl";
+export const DIGEST_MARKER_FILE = "receipts-digest.json";
 
 // --- the local buffer ---------------------------------------------------------
 
@@ -212,4 +213,137 @@ export function compileDigest(
     }
   }
   return lines.join("\n");
+}
+
+// --- the daily digest runner (the pi wiring, made testable — LIA-999) ----------------
+
+/** The atomic per-day claim (PR #20 precedent, hermes @ 8dd5485): O_EXCL
+ *  on ``receipts-digest.json.<day>``. True when this process holds the
+ *  day; false when another process (or an earlier tick) already holds it.
+ *  A claim FAULT (anything but EEXIST) degrades to held — a wedged digest
+ *  is worse than a possible double-post, and the marker JSON + the
+ *  never-clear buffer still protect the common path. */
+export function claimDigestDay(dir: string, day: string): boolean {
+  try {
+    mkdirSync(dir, { recursive: true });
+    const fd = openSync(join(dir, `${DIGEST_MARKER_FILE}.${day}`), "wx");
+    try {
+      writeFileSync(fd, day);
+    } finally {
+      closeSync(fd);
+    }
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    return true; // degrade: proceed without the claim (the old shape)
+  }
+}
+
+/** Release the day's claim after a failed post — the retry semantics
+ *  (the next tick may claim again). */
+export function releaseDigestDay(dir: string, day: string): void {
+  try {
+    unlinkSync(join(dir, `${DIGEST_MARKER_FILE}.${day}`));
+  } catch {
+    /* never claimed (the degrade path) — nothing to release */
+  }
+}
+
+/** Drop other days' claim files (best-effort — one tiny file per claimed
+ *  day otherwise lingers forever). Today's claim stays. */
+export function pruneDigestClaims(dir: string, day: string): void {
+  try {
+    for (const f of readdirSync(dir)) {
+      if (f.startsWith(`${DIGEST_MARKER_FILE}.`) && f !== `${DIGEST_MARKER_FILE}.${day}`) {
+        try {
+          unlinkSync(join(dir, f));
+        } catch {
+          /* best-effort */
+        }
+      }
+    }
+  } catch {
+    /* best-effort */
+  }
+}
+
+export type DigestDeps = {
+  stateDir: string;
+  row: string;
+  agent: string;
+  /** The UTC day (YYYY-MM-DD) whose receipts the digest compiles — pi's
+   *  law: the digest is the PREVIOUS day's (the current day is still
+   *  being written; the marker gates re-posts of the same day). */
+  day: string;
+  isLeader: () => boolean;
+  /** The receipts row's comments (the attestation fold source). */
+  fetchRowComments: () => Promise<Array<{ body?: string }>>;
+  /** Post the compiled digest to the receipts row. Throws on failure
+   *  (the claim releases — the retry semantics). */
+  postDigest: (body: string) => Promise<void>;
+};
+
+/** Run one day's digest (the §5 shape, pi half): leader-gated, day-marker
+ *  gated, the day's buffered receipts compiled with the attestations
+ *  folded from the row, posted to the receipts row. The ATOMIC DAY CLAIM
+ *  (O_EXCL per-day file, PR #20 precedent) makes the once-per-day law
+ *  process-safe: a leadership handover mid-window cannot double-post; a
+ *  failed post RELEASES the claim (the next tick retries).
+ *
+ *  The buffer is NEVER cleared (pi's law — the at-day filter is the only
+ *  listing path; the buffer rotates at 1 MB). A receipt appended during
+ *  the fold+post window is not lost: it stays in the buffer and rides
+ *  the NEXT day's digest (its `at` is the next day). The claim comes
+ *  AFTER the fold+compile (its window is the post itself): a crash
+ *  between claim and post burns the day's digest — the receipts stay
+ *  buffer-pullable (pi's at-day filter means they do not ride the next
+ *  digest); strictly better than the read-check-post shape, which
+ *  double-posts on the same crash.
+ *
+ *  Returns true when a digest posted. Empty days are silence (false),
+ *  not an outage. */
+export async function runDailyDigest(deps: DigestDeps): Promise<boolean> {
+  if (!deps.isLeader()) return false;
+  const { stateDir, day } = deps;
+  const digestDayFile = join(stateDir, DIGEST_MARKER_FILE);
+  try {
+    const st = JSON.parse(readFileSync(digestDayFile, "utf8")) as { postedDay?: string };
+    if (st.postedDay && st.postedDay >= day) return false; // this day is already posted
+  } catch {
+    /* no marker — first run for this day */
+  }
+  const buffer = readReceiptBuffer(stateDir);
+  const receipts = buffer.filter(
+    (r): r is Receipt =>
+      !isStartReceipt(r) && typeof r.at === "string" && r.at.slice(0, 10) === day,
+  );
+  if (receipts.length === 0) return false; // silence, not an outage
+  // Fold in every attestation posted on the row so far (best-effort: an
+  // unfetchable row digests unknowns).
+  let attestations: Attestation[] = [];
+  try {
+    for (const c of await deps.fetchRowComments()) {
+      const a = parseAttestation(c.body ?? "");
+      if (a) attestations.push(a);
+    }
+  } catch {
+    /* attestations are best-effort */
+  }
+  const digest = compileDigest(
+    deps.agent,
+    day,
+    applyAttestations(receipts, attestations),
+    currentBuild(buffer),
+  );
+  if (!claimDigestDay(stateDir, day)) return false; // another process holds the day
+  try {
+    await deps.postDigest(digest);
+  } catch (err) {
+    releaseDigestDay(stateDir, day); // the retry semantics: the next tick may claim again
+    throw err;
+  }
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(digestDayFile, JSON.stringify({ postedDay: day }));
+  pruneDigestClaims(stateDir, day);
+  return true;
 }

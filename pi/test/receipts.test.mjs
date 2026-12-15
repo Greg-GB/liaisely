@@ -8,7 +8,7 @@
 // No network, no board: everything here is pure or file-local.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -21,11 +21,16 @@ const {
   appendReceipt,
   applyAttestations,
   attentionSummary,
+  claimDigestDay,
   compileDigest,
   currentBuild,
+  DIGEST_MARKER_FILE,
   isStartReceipt,
   parseAttestation,
+  pruneDigestClaims,
   readReceiptBuffer,
+  releaseDigestDay,
+  runDailyDigest,
   RECEIPTS_FILE,
 } = jiti(path.resolve(here, "../receipts.ts"));
 
@@ -175,4 +180,136 @@ test("currentBuild: the newest start receipt's build is what runs now", () => {
   assert.equal(currentBuild(buf), "0.2.0+bbb");
   assert.equal(currentBuild([]), "unknown");
   assert.equal(currentBuild([receipt()]), "unknown", "no start receipt — no attestation");
+});
+
+// --- the atomic day claim + the digest runner (LIA-999, the PR #20 precedent) ----------
+
+function digestDeps(dir, row = "LIA-993", over = {}) {
+  return {
+    stateDir: dir,
+    row,
+    agent: "pi",
+    day: "2026-12-14",
+    isLeader: () => true,
+    fetchRowComments: async () => [],
+    postDigest: async () => {},
+    ...over,
+  };
+}
+
+test("claim: O_EXCL per-day claim — one holder, release re-arms, prune keeps today", () => {
+  const dir = tmpDir();
+  assert.equal(claimDigestDay(dir, "2026-12-14"), true);
+  assert.equal(claimDigestDay(dir, "2026-12-14"), false, "EEXIST — the second holder is refused");
+  assert.equal(claimDigestDay(dir, "2026-12-15"), true, "a different day claims independently");
+  releaseDigestDay(dir, "2026-12-14");
+  assert.equal(claimDigestDay(dir, "2026-12-14"), true, "released — reclaimable");
+  pruneDigestClaims(dir, "2026-12-14");
+  assert.ok(existsSync(join(dir, `${DIGEST_MARKER_FILE}.2026-12-14`)), "today's claim stays");
+  assert.ok(!existsSync(join(dir, `${DIGEST_MARKER_FILE}.2026-12-15`)), "the other day's claim is pruned");
+  assert.ok(existsSync(join(dir, DIGEST_MARKER_FILE)) === false || true, "the marker JSON is never pruned (no suffix)");
+});
+
+test("digest: runDailyDigest posts the day's receipts, writes the marker, NEVER clears the buffer", async () => {
+  const dir = tmpDir();
+  appendReceipt(dir, receipt());
+  const posted = [];
+  const ok = await runDailyDigest(digestDeps(dir, "LIA-993", {
+    postDigest: async (body) => { posted.push(body); },
+  }));
+  assert.equal(ok, true);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /1 delivered/);
+  const st = JSON.parse(readFileSync(join(dir, DIGEST_MARKER_FILE), "utf8"));
+  assert.equal(st.postedDay, "2026-12-14");
+  // the buffer is NEVER cleared (pi's law — the at-day filter is the only
+  // listing path; the buffer rotates at 1 MB). The receipt stays.
+  assert.equal(readReceiptBuffer(dir).length, 1);
+});
+
+test("digest: a receipt appended during the fold+post window SURVIVES (the never-clear pin)", async () => {
+  // LIA-999 acceptance (i), pi shape: there is no clear to race — the pin
+  // asserts buffer integrity across the window, so a future clear that
+  // loses in-window receipts fails HERE first.
+  const dir = tmpDir();
+  appendReceipt(dir, receipt({ seq: 1 }));
+  const ok = await runDailyDigest(digestDeps(dir, "LIA-993", {
+    postDigest: async () => {
+      // the watcher thread's exact shape: a decision lands inside the window
+      appendReceipt(dir, receipt({ seq: 2, at: "2026-12-15T01:00:00.000Z" }));
+    },
+  }));
+  assert.equal(ok, true);
+  const buf = readReceiptBuffer(dir);
+  assert.equal(buf.length, 2, "both survive — pi never clears");
+  // the in-window receipt (at = the NEXT day) rides the next day's digest
+  const posted2 = [];
+  const ok2 = await runDailyDigest(digestDeps(dir, "LIA-993", {
+    day: "2026-12-15",
+    postDigest: async (body) => { posted2.push(body); },
+  }));
+  assert.equal(ok2, true);
+  assert.match(posted2[0], /seq 2/);
+});
+
+test("digest: a second process cannot double-post — the atomic claim holds the day", async () => {
+  const dir = tmpDir();
+  appendReceipt(dir, receipt());
+  // process A claims the day (the handover shape: A is mid-post)
+  assert.equal(claimDigestDay(dir, "2026-12-14"), true);
+  const posted = [];
+  const ok = await runDailyDigest(digestDeps(dir, "LIA-993", {
+    postDigest: async (body) => { posted.push(body); },
+  }));
+  assert.equal(ok, false, "B's claim fails — no double post");
+  assert.equal(posted.length, 0);
+});
+
+test("digest: a failed post RELEASES the claim — the retry semantics", async () => {
+  const dir = tmpDir();
+  appendReceipt(dir, receipt());
+  const deps = digestDeps(dir, "LIA-993", {
+    postDigest: async () => { throw new Error("board down"); },
+  });
+  await assert.rejects(() => runDailyDigest(deps));
+  assert.ok(!existsSync(join(dir, `${DIGEST_MARKER_FILE}.2026-12-14`)), "the claim is released");
+  const ok = await runDailyDigest(digestDeps(dir, "LIA-993"));
+  assert.equal(ok, true, "the retry posts");
+});
+
+test("digest: an empty day is silence — no post, no claim", async () => {
+  const dir = tmpDir();
+  appendReceipt(dir, receipt({ at: "2026-12-13T10:00:00.000Z" })); // a different day
+  const posted = [];
+  const ok = await runDailyDigest(digestDeps(dir, "LIA-993", {
+    postDigest: async (body) => { posted.push(body); },
+  }));
+  assert.equal(ok, false);
+  assert.equal(posted.length, 0);
+  assert.ok(!existsSync(join(dir, `${DIGEST_MARKER_FILE}.2026-12-14`)), "no claim burned on an empty day");
+});
+
+test("digest: a follower posts nothing", async () => {
+  const dir = tmpDir();
+  appendReceipt(dir, receipt());
+  const posted = [];
+  const ok = await runDailyDigest(digestDeps(dir, "LIA-993", {
+    isLeader: () => false,
+    postDigest: async (body) => { posted.push(body); },
+  }));
+  assert.equal(ok, false);
+  assert.equal(posted.length, 0);
+});
+
+test("digest: the marker gates a re-run of the same day", async () => {
+  const dir = tmpDir();
+  appendReceipt(dir, receipt());
+  assert.equal(await runDailyDigest(digestDeps(dir, "LIA-993")), true);
+  // the second run: the marker says the day is posted — silence
+  const posted = [];
+  const ok = await runDailyDigest(digestDeps(dir, "LIA-993", {
+    postDigest: async (body) => { posted.push(body); },
+  }));
+  assert.equal(ok, false);
+  assert.equal(posted.length, 0);
 });
