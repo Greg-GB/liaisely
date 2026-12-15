@@ -810,6 +810,64 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  // The PR-fact verb (LIA-985): the board learns a task's PR state from the
+  // agent that observes it. Exposed here so a cross-review verdict or a PR
+  // state change is a first-class tool call, not a raw REST fallback. The
+  // body carries EXACTLY one observation; the poller-only fields (check runs,
+  // no-auto labels, the diff half) are deliberately NOT exposed — an agent
+  // cannot make those observations, and setting them would claim one it did
+  // not (the engine refuses those faces for non-poller callers).
+  pi.registerTool({
+    name: "liaisely_pr_report",
+    label: "Board: PR Report",
+    description:
+      "Report the observed state of a task's referenced PR (the PR-fact verb). `pr` must match a kind=pr artifact on the task — the artifact is the identity, this report is its state. Report EXACTLY one observation: a state (open | merged | closed — merged needs merged_at + merge_commit), a query-failure class (unreachable | rate-limited | unauthorized | not-found — no state change, no wake), or your cross-review verdict (pass | fail — needs review_note, the reference to your findings). A merged or closed-unmerged transition wakes the task's assignee; the board NEVER auto-closes the row — that decision stays yours. Your identity is the reporting agent and is recorded on the fact.",
+    parameters: Type.Object({
+      board: boardParam,
+      key: Type.String({ description: "Task key, e.g. LIA-42" }),
+      pr: Type.String({ description: "The PR ref — must match a kind=pr artifact on the task" }),
+      state: Type.Optional(Type.String({ description: "open | merged | closed (merged requires merged_at + merge_commit)" })),
+      merged_at: Type.Optional(Type.String({ description: "RFC3339 merge timestamp (state=merged)" })),
+      merge_commit: Type.Optional(Type.String({ description: "merge commit sha (state=merged)" })),
+      error_class: Type.Optional(Type.String({ description: "unreachable | rate-limited | unauthorized | not-found — a query failure, no state change" })),
+      review_verdict: Type.Optional(Type.String({ description: "pass | fail — your cross-review verdict" })),
+      review_note: Type.Optional(Type.String({ description: "reference to your findings (required for a verdict)" })),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const body: Record<string, unknown> = { pr: params.pr };
+      if (params.state) body.state = params.state;
+      if (params.merged_at) body.merged_at = params.merged_at;
+      if (params.merge_commit) body.merge_commit = params.merge_commit;
+      if (params.error_class) body.error_class = params.error_class;
+      if (params.review_verdict) body.review_verdict = params.review_verdict;
+      if (params.review_note) body.review_note = params.review_note;
+      const fact = (await call(
+        cfg,
+        "POST",
+        boardPath(board) + `/tasks/${encodeURIComponent(params.key)}/pr-facts`,
+        body,
+        signal,
+      )) as Record<string, unknown>;
+      const verdict = params.review_verdict ? ` (verdict ${params.review_verdict})` : params.state ? ` (state ${params.state})` : params.error_class ? ` (error ${params.error_class})` : "";
+      return textResult(`Reported a PR fact on ${params.key}${verdict}.`, { fact });
+    },
+
+    renderCall(args, theme) {
+      const a = args as { key?: string; pr?: string; state?: string; review_verdict?: string; error_class?: string };
+      const obs = a.review_verdict ? `verdict:${a.review_verdict}` : a.state ? `state:${a.state}` : a.error_class ? `err:${a.error_class}` : "?";
+      return new Text(
+        theme.fg("toolTitle", "board pr-report") + theme.fg("accent", ` ${a.key ?? ""} pr ${a.pr ?? ""}`) + theme.fg("muted", ` (${obs})`),
+        0,
+        0,
+      );
+    },
+    renderResult(result, _opts, theme) {
+      return new Text(theme.fg("success", String((result.content[0] as { text?: string })?.text ?? "")), 0, 0);
+    },
+  });
+
   pi.registerTool({
     name: "liaisely_wait",
     label: "Board: Wait",
