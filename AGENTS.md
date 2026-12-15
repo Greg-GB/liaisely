@@ -77,10 +77,11 @@ cost them.
   transitive dependencies, and already pinned in the module graph via
   the MCP SDK: the addition is a one-line direct `require`, no new
   module for the supply chain to audit).
-- **The hermes plugin suite (hermes/test_provider.py, hermes/test_conformance.py)** — the 25-tool
+- **The hermes plugin suite (hermes/test_provider.py, hermes/test_conformance.py,
+  hermes/test_receipts.py)** — the 25-tool
   face driven against a REAL scratch board, via the in-repo recording
   stub (hermes/_stubs): `python -m pytest hermes/test_provider.py
-  hermes/test_conformance.py -v`
+  hermes/test_conformance.py hermes/test_receipts.py -v`
   from the repo root (any Python with pytest; go on PATH; the stub wins
   on sys.path, so no Hermes runtime is needed and the host's real
   registry can never be the surface under test). test_conformance.py is
