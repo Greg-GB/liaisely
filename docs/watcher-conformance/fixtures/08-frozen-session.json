@@ -1,0 +1,75 @@
+{
+  "$schema": "watcher-fixture/v1",
+  "id": "delivered-never-surfaced",
+  "class": "frozen-session",
+  "provenance": "Real activity log seq 12508 (2026-12-15T00:04:31Z, LIA-994, comment 1551): a mention wake was delivered (deliver:true) into a pi session that then FROZE — the watcher ACKed injection, the session never consumed it, and surfacing is the only visible gap (the LIA-990 relay record, flagged for the kit in comment 1556; the class is an addition beyond the DOC-3 §8 list). The watcher-side law pinned here is the OPENCODE reading: the deliverer resolves at session COMPLETION (registry D4), so a frozen session is a deliverer that never settles — the watchdog ceiling (config.deliveryCeilingMs, real ms) abandons it (verdict failed, debug mark watchdog:true), the stamp is kept (no re-delivery within the window — the retry throttle), and the worker MOVES ON (the next episode delivers; the pileup law does not deadlock). Batches 2-3 are contract-law continuations (the class origin is real; the continuation is normalized per the corpus rules). Target parameterized to <self>.",
+  "config": {
+    "wakeFilter": "off",
+    "episodeWindowMs": 900000,
+    "postCompletionGraceMs": 60000,
+    "deliveryCeilingMs": 150
+  },
+  "baseline_seq": 12507,
+  "batches": [
+    {
+      "at": "2026-12-15T00:04:31.256Z",
+      "last_seq": 12508,
+      "events": [
+        { "seq": 12508, "at": "2026-12-15T00:04:31.256Z", "kind": "mentioned", "task": "LIA-994", "actor": "opencode", "data": { "at": "<self>", "comment_id": 1551 } }
+      ],
+      "wakes": {
+        "12508": {
+          "target": "<self>",
+          "task": { "key": "LIA-994", "title": "wake-chain receipt adapter", "status": "in_progress" },
+          "reason": { "seq": 12508, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1551 } }
+        }
+      },
+      "wait_after": { "abandoned_gte": 1 }
+    },
+    {
+      "at": "2026-12-15T00:05:31.256Z",
+      "last_seq": 12510,
+      "events": [
+        { "seq": 12510, "at": "2026-12-15T00:05:31.256Z", "kind": "mentioned", "task": "LIA-976", "actor": "pi", "data": { "at": "<self>", "comment_id": 1552 } }
+      ],
+      "wakes": {
+        "12510": {
+          "target": "<self>",
+          "task": { "key": "LIA-976", "title": "wake diagnostics", "status": "in_progress" },
+          "reason": { "seq": 12510, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1552 } }
+        }
+      },
+      "wait_after": { "deliveries_gte": 2 }
+    },
+    {
+      "at": "2026-12-15T00:06:31.256Z",
+      "last_seq": 12515,
+      "events": [
+        { "seq": 12515, "at": "2026-12-15T00:06:31.256Z", "kind": "mentioned", "task": "LIA-994", "actor": "opencode", "data": { "at": "<self>", "comment_id": 1553 } }
+      ],
+      "wakes": {
+        "12515": {
+          "target": "<self>",
+          "task": { "key": "LIA-994", "title": "wake-chain receipt adapter", "status": "in_progress" },
+          "reason": { "seq": 12515, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1553 } }
+        }
+      },
+      "wait_after": { "cursor_gte": 12515 }
+    }
+  ],
+  "hold": { "seq": 12508, "times": 1, "frozen": true },
+  "final_wait": { "cursor_gte": 12515 },
+  "expect": {
+    "opencode": {
+      "deliveries": [
+        { "seq": 12508, "key": "<self>|LIA-994", "instance": 1 },
+        { "seq": 12510, "key": "<self>|LIA-976", "instance": 1 }
+      ],
+      "verdicts": { "12508": "failed", "12510": "delivered", "12515": "skipped-same-turn" },
+      "cursor": 12515,
+      "sessions": 2,
+      "suppressed": 0
+    }
+  },
+  "divergence_note": "D4+D6 (registry): pi's deliverer resolves at QUEUE time, so the real seq 12508 verdict on pi was delivered:true — a frozen session is a HOST-level fact there (the turn loop is the serialization point), not a watcher-level one; pi has no delivery ceiling (inline await — a hung deliverer would block the loop, which queue-time resolution makes impossible in production). hermes: n/a (synchronous deliverer, no persistent session). The verdict split for one real-world fact is D4 made visible — the kit records it; the certification phase attests the surfacing side. Vocabulary notes: the abandonment lands FAILED (the closed vocabulary has no abandonment class — the debug mark carries watchdog:true); batch 3's re-trigger within the failure window lands skipped-same-turn (the §7 derivation's mapping for a stamped, non-completed episode)."
+}

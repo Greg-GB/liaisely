@@ -1,0 +1,80 @@
+{
+  "$schema": "watcher-fixture/v1",
+  "id": "filter-mention-mirroring",
+  "class": "filter",
+  "provenance": "The LIA-978 wake-filter law, pinned across all three adapters: the carrier mention (real shape: seq 12337, comment_id 0 — the review-assignment rung) and a non-mention wake (task-moved trigger) are SUPPRESSED; the real comment mention (seq 12341, comment_id 1526) delivers; a malformed-but-numeric comment_id (float, never written by the wire) FAILS OPEN and delivers (seq 12473's shape, cid 1545.5). The expect block is identical for all three adapters — this fixture is the kit's cross-adapter anchor: the predicate is mirrored semantics, not three implementations. Suppression counts per event (decision #2 grain); the cursor passes every suppressed event (a suppression is processed).",
+  "config": {
+    "wakeFilter": "mention",
+    "episodeWindowMs": 900000,
+    "postCompletionGraceMs": 60000
+  },
+  "baseline_seq": 12335,
+  "batches": [
+    {
+      "at": "2026-12-14T17:45:07.913Z",
+      "last_seq": 12473,
+      "events": [
+        { "seq": 12336, "at": "2026-12-14T17:45:07.913Z", "kind": "task-moved", "task": "LIA-984", "actor": "pi", "data": { "from": "in_progress", "to": "review" } },
+        { "seq": 12337, "at": "2026-12-14T17:45:07.913Z", "kind": "mentioned", "task": "LIA-984", "actor": "pi", "data": { "at": "<self>", "comment_id": 0 } },
+        { "seq": 12341, "at": "2026-12-14T17:45:22.338Z", "kind": "mentioned", "task": "LIA-984", "actor": "pi", "data": { "at": "<self>", "comment_id": 1526 } },
+        { "seq": 12473, "at": "2026-12-14T22:40:31.352Z", "kind": "mentioned", "task": "LIA-976", "actor": "pi", "data": { "at": "<self>", "comment_id": 1545.5 } }
+      ],
+      "wakes": {
+        "12336": {
+          "target": "<self>",
+          "task": { "key": "LIA-984", "title": "restart redelivery", "status": "review" },
+          "reason": { "seq": 12336, "kind": "task-moved", "data": { "from": "in_progress", "to": "review" } }
+        },
+        "12337": {
+          "target": "<self>",
+          "task": { "key": "LIA-984", "title": "restart redelivery", "status": "review" },
+          "reason": { "seq": 12337, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 0 } }
+        },
+        "12341": {
+          "target": "<self>",
+          "task": { "key": "LIA-984", "title": "restart redelivery", "status": "review" },
+          "reason": { "seq": 12341, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1526 } }
+        },
+        "12473": {
+          "target": "<self>",
+          "task": { "key": "LIA-976", "title": "wake diagnostics", "status": "done" },
+          "reason": { "seq": 12473, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1545.5 } }
+        }
+      },
+      "wait_after": { "deliveries_gte": 2 }
+    }
+  ],
+  "final_wait": { "cursor_gte": 12473 },
+  "expect": {
+    "opencode": {
+      "deliveries": [
+        { "seq": 12341, "key": "<self>|LIA-984", "instance": 1 },
+        { "seq": 12473, "key": "<self>|LIA-976", "instance": 1 }
+      ],
+      "verdicts": { "12336": "suppressed-filter", "12337": "suppressed-filter", "12341": "delivered", "12473": "delivered" },
+      "cursor": 12473,
+      "sessions": 2,
+      "suppressed": 2
+    },
+    "pi": {
+      "deliveries": [
+        { "seq": 12341, "key": "<self>|LIA-984", "instance": 1 },
+        { "seq": 12473, "key": "<self>|LIA-976", "instance": 1 }
+      ],
+      "verdicts": { "12336": "suppressed-filter", "12337": "suppressed-filter", "12341": "delivered", "12473": "delivered" },
+      "cursor": 12473,
+      "sessions": 2,
+      "suppressed": 2
+    },
+    "hermes": {
+      "deliveries": [
+        { "seq": 12341, "key": "<self>|LIA-984", "instance": 1 },
+        { "seq": 12473, "key": "<self>|LIA-976", "instance": 1 }
+      ],
+      "verdicts": { "12336": "suppressed-filter", "12337": "suppressed-filter", "12341": "delivered", "12473": "delivered" },
+      "cursor": 12473,
+      "sessions": 2,
+      "suppressed": 2
+    }
+  }
+}

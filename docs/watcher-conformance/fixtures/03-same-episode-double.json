@@ -1,0 +1,181 @@
+{
+  "$schema": "watcher-fixture/v1",
+  "id": "same-episode-double-event",
+  "class": "double-event",
+  "provenance": "Real activity log seq 12336-12342 (LIA-984, 2026-12-14T17:45Z): the review-assignment carrier mention (seq 12337, comment_id 0) and the real comment mention (seq 12341, comment_id 1526) \u2014 14.4s apart, one episode (same target, same row). With the filter off (the production posture at the time), the carrier delivers and the real mention lands inside the completion grace: stamped, not a second session. The board's own record for the second wake is the not-reached event (seq 12342) \u2014 the pull-side backstop lineage. Target parameterized to <self>.",
+  "config": {
+    "wakeFilter": "off",
+    "episodeWindowMs": 900000,
+    "postCompletionGraceMs": 60000
+  },
+  "baseline_seq": 12335,
+  "batches": [
+    {
+      "at": "2026-12-14T17:45:07.913Z",
+      "last_seq": 12337,
+      "events": [
+        {
+          "seq": 12336,
+          "at": "2026-12-14T17:45:07.913Z",
+          "kind": "task-moved",
+          "task": "LIA-984",
+          "actor": "pi",
+          "data": {
+            "from": "in_progress",
+            "to": "review"
+          }
+        },
+        {
+          "seq": 12337,
+          "at": "2026-12-14T17:45:07.913Z",
+          "kind": "mentioned",
+          "task": "LIA-984",
+          "actor": "pi",
+          "data": {
+            "at": "<self>",
+            "comment_id": 0
+          }
+        }
+      ],
+      "wakes": {
+        "12337": {
+          "target": "<self>",
+          "task": {
+            "key": "LIA-984",
+            "title": "restart redelivery",
+            "status": "review"
+          },
+          "reason": {
+            "seq": 12337,
+            "kind": "mentioned",
+            "data": {
+              "at": "<self>",
+              "comment_id": 0
+            }
+          }
+        }
+      },
+      "wait_after": {
+        "cursor_gte": 12337
+      }
+    },
+    {
+      "at": "2026-12-14T17:45:22.338Z",
+      "last_seq": 12342,
+      "events": [
+        {
+          "seq": 12340,
+          "at": "2026-12-14T17:45:22.338Z",
+          "kind": "commented",
+          "task": "LIA-984",
+          "actor": "pi",
+          "data": {
+            "comment_id": 1526
+          }
+        },
+        {
+          "seq": 12341,
+          "at": "2026-12-14T17:45:22.338Z",
+          "kind": "mentioned",
+          "task": "LIA-984",
+          "actor": "pi",
+          "data": {
+            "at": "<self>",
+            "comment_id": 1526
+          }
+        },
+        {
+          "seq": 12342,
+          "at": "2026-12-14T17:45:22.341Z",
+          "kind": "not-reached",
+          "task": "LIA-984",
+          "actor": "board",
+          "data": {
+            "route": "",
+            "source": 12341,
+            "target": "<self>"
+          }
+        }
+      ],
+      "wakes": {
+        "12341": {
+          "target": "<self>",
+          "task": {
+            "key": "LIA-984",
+            "title": "restart redelivery",
+            "status": "review"
+          },
+          "reason": {
+            "seq": 12341,
+            "kind": "mentioned",
+            "data": {
+              "at": "<self>",
+              "comment_id": 1526
+            }
+          }
+        }
+      },
+      "wait_after": {
+        "cursor_gte": 12341
+      }
+    }
+  ],
+  "final_wait": {
+    "cursor_gte": 12342
+  },
+  "expect": {
+    "opencode": {
+      "deliveries": [
+        {
+          "seq": 12337,
+          "key": "<self>|LIA-984",
+          "instance": 1
+        }
+      ],
+      "verdicts": {
+        "12337": "delivered",
+        "12341": "skipped-stamped"
+      },
+      "cursor": 12342,
+      "sessions": 1,
+      "suppressed": 0
+    },
+    "pi": {
+      "deliveries": [
+        {
+          "seq": 12337,
+          "key": "<self>|LIA-984",
+          "instance": 1
+        }
+      ],
+      "verdicts": {
+        "12337": "delivered",
+        "12341": "skipped-stamped"
+      },
+      "cursor": 12342,
+      "sessions": 1,
+      "suppressed": 0
+    },
+    "hermes": {
+      "deliveries": [
+        {
+          "seq": 12337,
+          "key": "<self>|LIA-984",
+          "instance": 1
+        },
+        {
+          "seq": 12341,
+          "key": "<self>|LIA-984",
+          "instance": 1
+        }
+      ],
+      "verdicts": {
+        "12337": "delivered",
+        "12341": "delivered"
+      },
+      "cursor": 12342,
+      "sessions": 2,
+      "suppressed": 0
+    }
+  }
+}

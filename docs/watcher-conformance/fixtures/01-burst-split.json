@@ -1,0 +1,100 @@
+{
+  "$schema": "watcher-fixture/v1",
+  "id": "burst-split-across-batches",
+  "class": "burst",
+  "provenance": "Real activity log seq 12256-12265 (LIA-978, 2026-12-14T16:51-16:52Z): three mentions for one row split across poll windows; the real gaps (+41.0s, +98.3s from the first delivery) straddle the settled 60s completion grace — the second is stamped, the third re-arms and delivers. Target parameterized to <self>.",
+  "config": {
+    "wakeFilter": "off",
+    "episodeWindowMs": 900000,
+    "postCompletionGraceMs": 60000
+  },
+  "baseline_seq": 12254,
+  "batches": [
+    {
+      "at": "2026-12-14T16:51:10.659Z",
+      "last_seq": 12258,
+      "events": [
+        { "seq": 12256, "at": "2026-12-14T16:51:10.659Z", "kind": "commented", "task": "LIA-978", "actor": "opencode", "data": { "comment_id": 1510 } },
+        { "seq": 12257, "at": "2026-12-14T16:51:10.659Z", "kind": "mentioned", "task": "LIA-978", "actor": "opencode", "data": { "at": "<self>", "comment_id": 1510 } },
+        { "seq": 12258, "at": "2026-12-14T16:51:10.670Z", "kind": "delivered", "task": "LIA-978", "actor": "board", "data": { "route": "", "source": 12257, "target": "<self>" } }
+      ],
+      "wakes": {
+        "12257": {
+          "target": "<self>",
+          "task": { "key": "LIA-978", "title": "wake channel", "status": "ready" },
+          "reason": { "seq": 12257, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1510 } }
+        }
+      },
+      "wait_after": { "deliveries_gte": 1 }
+    },
+    {
+      "at": "2026-12-14T16:51:51.653Z",
+      "last_seq": 12261,
+      "events": [
+        { "seq": 12259, "at": "2026-12-14T16:51:51.653Z", "kind": "commented", "task": "LIA-978", "actor": "opencode", "data": { "comment_id": 1511 } },
+        { "seq": 12260, "at": "2026-12-14T16:51:51.653Z", "kind": "mentioned", "task": "LIA-978", "actor": "opencode", "data": { "at": "<self>", "comment_id": 1511 } },
+        { "seq": 12261, "at": "2026-12-14T16:51:51.657Z", "kind": "delivered", "task": "LIA-978", "actor": "board", "data": { "route": "", "source": 12260, "target": "<self>" } }
+      ],
+      "wakes": {
+        "12260": {
+          "target": "<self>",
+          "task": { "key": "LIA-978", "title": "wake channel", "status": "ready" },
+          "reason": { "seq": 12260, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1511 } }
+        }
+      },
+      "wait_after": { "cursor_gte": 12261 }
+    },
+    {
+      "at": "2026-12-14T16:52:48.958Z",
+      "last_seq": 12265,
+      "events": [
+        { "seq": 12262, "at": "2026-12-14T16:52:34.801Z", "kind": "commented", "task": "LIA-978", "actor": "pi", "data": { "comment_id": 1512 } },
+        { "seq": 12263, "at": "2026-12-14T16:52:48.958Z", "kind": "commented", "task": "LIA-978", "actor": "opencode", "data": { "comment_id": 1513 } },
+        { "seq": 12264, "at": "2026-12-14T16:52:48.958Z", "kind": "mentioned", "task": "LIA-978", "actor": "opencode", "data": { "at": "<self>", "comment_id": 1513 } },
+        { "seq": 12265, "at": "2026-12-14T16:52:48.962Z", "kind": "delivered", "task": "LIA-978", "actor": "board", "data": { "route": "", "source": 12264, "target": "<self>" } }
+      ],
+      "wakes": {
+        "12264": {
+          "target": "<self>",
+          "task": { "key": "LIA-978", "title": "wake channel", "status": "ready" },
+          "reason": { "seq": 12264, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1513 } }
+        }
+      },
+      "wait_after": { "deliveries_gte": 2 }
+    }
+  ],
+  "final_wait": { "cursor_gte": 12265 },
+  "expect": {
+    "opencode": {
+      "deliveries": [
+        { "seq": 12257, "key": "<self>|LIA-978", "instance": 1 },
+        { "seq": 12264, "key": "<self>|LIA-978", "instance": 1 }
+      ],
+      "verdicts": { "12257": "delivered", "12260": "skipped-stamped", "12264": "delivered" },
+      "cursor": 12265,
+      "sessions": 2,
+      "suppressed": 0
+    },
+    "pi": {
+      "deliveries": [
+        { "seq": 12257, "key": "<self>|LIA-978", "instance": 1 },
+        { "seq": 12264, "key": "<self>|LIA-978", "instance": 1 }
+      ],
+      "verdicts": { "12257": "delivered", "12260": "skipped-stamped", "12264": "delivered" },
+      "cursor": 12265,
+      "sessions": 2,
+      "suppressed": 0
+    },
+    "hermes": {
+      "deliveries": [
+        { "seq": 12257, "key": "<self>|LIA-978", "instance": 1 },
+        { "seq": 12260, "key": "<self>|LIA-978", "instance": 1 },
+        { "seq": 12264, "key": "<self>|LIA-978", "instance": 1 }
+      ],
+      "verdicts": { "12257": "delivered", "12260": "delivered", "12264": "delivered" },
+      "cursor": 12265,
+      "sessions": 3,
+      "suppressed": 0
+    }
+  }
+}

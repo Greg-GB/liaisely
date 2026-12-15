@@ -1,0 +1,74 @@
+{
+  "$schema": "watcher-fixture/v1",
+  "id": "restart-mid-delivery",
+  "class": "restart",
+  "provenance": "The LIA-984 lineage (PR #10, branch fix/wake-redelivery-on-restart, seq 12333-12336): the cursor gate holds below the NOT-YET-STARTED queue head; episodes commit at session START, so a restart re-fetches exactly the never-started remainder and never re-delivers the in-flight episode. Episode A is the real seq 12341 mention (comment 1526); episode B is the real seq 12473 mention (comment 1545, a different row). The restart itself happened out-of-band in production (no log seq) — the fixture models it per the contract's restart law.",
+  "config": {
+    "wakeFilter": "off",
+    "episodeWindowMs": 900000,
+    "postCompletionGraceMs": 60000
+  },
+  "baseline_seq": 12335,
+  "batches": [
+    {
+      "at": "2026-12-14T17:45:22.338Z",
+      "last_seq": 12341,
+      "events": [
+        { "seq": 12340, "at": "2026-12-14T17:45:22.338Z", "kind": "commented", "task": "LIA-984", "actor": "pi", "data": { "comment_id": 1526 } },
+        { "seq": 12341, "at": "2026-12-14T17:45:22.338Z", "kind": "mentioned", "task": "LIA-984", "actor": "pi", "data": { "at": "<self>", "comment_id": 1526 } }
+      ],
+      "wakes": {
+        "12341": {
+          "target": "<self>",
+          "task": { "key": "LIA-984", "title": "restart redelivery", "status": "in_progress" },
+          "reason": { "seq": 12341, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1526 } }
+        }
+      },
+      "wait_after": { "holds_gte": 1 }
+    },
+    {
+      "at": "2026-12-14T22:40:31.352Z",
+      "last_seq": 12474,
+      "events": [
+        { "seq": 12472, "at": "2026-12-14T22:40:31.352Z", "kind": "commented", "task": "LIA-976", "actor": "pi", "data": { "comment_id": 1545 } },
+        { "seq": 12473, "at": "2026-12-14T22:40:31.352Z", "kind": "mentioned", "task": "LIA-976", "actor": "pi", "data": { "at": "<self>", "comment_id": 1545 } },
+        { "seq": 12474, "at": "2026-12-14T22:40:31.354Z", "kind": "delivered", "task": "LIA-976", "actor": "board", "data": { "route": "", "source": 12473, "target": "<self>" } }
+      ],
+      "wakes": {
+        "12473": {
+          "target": "<self>",
+          "task": { "key": "LIA-976", "title": "wake diagnostics", "status": "done" },
+          "reason": { "seq": 12473, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1545 } }
+        }
+      },
+      "wait_after": { "settle_ms": 30 }
+    }
+  ],
+  "restart": { "after_batch": 1 },
+  "hold": { "seq": 12341, "times": 1 },
+  "final_wait": { "cursor_gte": 12474 },
+  "expect": {
+    "opencode": {
+      "deliveries": [
+        { "seq": 12341, "key": "<self>|LIA-984", "instance": 1 },
+        { "seq": 12473, "key": "<self>|LIA-976", "instance": 2 }
+      ],
+      "verdicts": { "12341": "delivered", "12473": "delivered" },
+      "cursor": 12474,
+      "sessions": 2,
+      "suppressed": 0
+    },
+    "pi": {
+      "deliveries": [
+        { "seq": 12341, "key": "<self>|LIA-984", "instance": 1 },
+        { "seq": 12341, "key": "<self>|LIA-984", "instance": 2 },
+        { "seq": 12473, "key": "<self>|LIA-976", "instance": 2 }
+      ],
+      "verdicts": { "12341": "delivered", "12473": "delivered" },
+      "cursor": 12474,
+      "sessions": 3,
+      "suppressed": 0
+    }
+  },
+  "divergence_note": "D1 (registry): pi's inline loop commits the cursor only after the batch settles — a mid-batch restart re-fetches the whole batch and the wiped (process-local) stamps do not suppress the re-delivery, so seq 12341 delivers TWICE across the restart. opencode's queue-gated cursor commits at session START: the in-flight episode is never re-delivered and the queued remainder replays exactly once. The deliverer-resolution difference (D4: pi resolves at queue time) makes pi's double-delivery benign in production (the host queue dedupes at the turn loop); the contract records both readings rather than harmonizing them."
+}

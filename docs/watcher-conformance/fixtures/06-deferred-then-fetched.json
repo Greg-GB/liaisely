@@ -1,0 +1,81 @@
+{
+  "$schema": "watcher-fixture/v1",
+  "id": "deferred-then-fetched",
+  "class": "deferred-recovery",
+  "provenance": "Real activity log seq 12467-12471 (LIA-976, 2026-12-14T22:32Z) + comment 1545 (pi): seq 12467 (comment 1543's mention) delivered 22:32:49Z into the running session; seq 12470 (comment 1544) arrived 8.2s later and was 'skip:stamped, completed:true' — correctly deferred to the context-hook carrier while the 1543 episode was still in flight. It did NOT surface in the visible context that turn; pi fetched it over the board API in-thread to answer it (the pull-side recovery — the certification phase asserts its surfacing as recovered-by-pull). The watcher-side law pinned here: the deferred wake is a PROCESSED event — the cursor passes it, nothing is lost. Target parameterized to <self>.",
+  "config": {
+    "wakeFilter": "off",
+    "episodeWindowMs": 900000,
+    "postCompletionGraceMs": 60000
+  },
+  "baseline_seq": 12466,
+  "batches": [
+    {
+      "at": "2026-12-14T22:32:49.048Z",
+      "last_seq": 12468,
+      "events": [
+        { "seq": 12467, "at": "2026-12-14T22:32:49.046Z", "kind": "mentioned", "task": "LIA-976", "actor": "opencode", "data": { "at": "<self>", "comment_id": 1543 } },
+        { "seq": 12468, "at": "2026-12-14T22:32:49.048Z", "kind": "delivered", "task": "LIA-976", "actor": "board", "data": { "route": "", "source": 12467, "target": "<self>" } }
+      ],
+      "wakes": {
+        "12467": {
+          "target": "<self>",
+          "task": { "key": "LIA-976", "title": "wake diagnostics", "status": "in_progress" },
+          "reason": { "seq": 12467, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1543 } }
+        }
+      },
+      "wait_after": { "cursor_gte": 12468 }
+    },
+    {
+      "at": "2026-12-14T22:32:57.264Z",
+      "last_seq": 12471,
+      "events": [
+        { "seq": 12469, "at": "2026-12-14T22:32:57.264Z", "kind": "commented", "task": "LIA-976", "actor": "opencode", "data": { "comment_id": 1544 } },
+        { "seq": 12470, "at": "2026-12-14T22:32:57.264Z", "kind": "mentioned", "task": "LIA-976", "actor": "opencode", "data": { "at": "<self>", "comment_id": 1544 } },
+        { "seq": 12471, "at": "2026-12-14T22:32:57.266Z", "kind": "delivered", "task": "LIA-976", "actor": "board", "data": { "route": "", "source": 12470, "target": "<self>" } }
+      ],
+      "wakes": {
+        "12470": {
+          "target": "<self>",
+          "task": { "key": "LIA-976", "title": "wake diagnostics", "status": "in_progress" },
+          "reason": { "seq": 12470, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1544 } }
+        }
+      },
+      "wait_after": { "cursor_gte": 12471 }
+    }
+  ],
+  "recovery": {
+    "pull": "the deferred wake (12470) is surfaced agent-side by an API fetch — the real instance fetched it over the board API in-thread (comment 1545). The watcher-side law stops at verdict+cursor: the event was processed and passed. Certification asserts the surfacing verdict recovered-by-pull on the receipts layer."
+  },
+  "final_wait": { "cursor_gte": 12471 },
+  "expect": {
+    "opencode": {
+      "deliveries": [
+        { "seq": 12467, "key": "<self>|LIA-976", "instance": 1 }
+      ],
+      "verdicts": { "12467": "delivered", "12470": "skipped-stamped" },
+      "cursor": 12471,
+      "sessions": 1,
+      "suppressed": 0
+    },
+    "pi": {
+      "deliveries": [
+        { "seq": 12467, "key": "<self>|LIA-976", "instance": 1 }
+      ],
+      "verdicts": { "12467": "delivered", "12470": "skipped-stamped" },
+      "cursor": 12471,
+      "sessions": 1,
+      "suppressed": 0
+    },
+    "hermes": {
+      "deliveries": [
+        { "seq": 12467, "key": "<self>|LIA-976", "instance": 1 },
+        { "seq": 12470, "key": "<self>|LIA-976", "instance": 1 }
+      ],
+      "verdicts": { "12467": "delivered", "12470": "delivered" },
+      "cursor": 12471,
+      "sessions": 2,
+      "suppressed": 0
+    }
+  }
+}

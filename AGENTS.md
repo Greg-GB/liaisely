@@ -77,12 +77,16 @@ cost them.
   transitive dependencies, and already pinned in the module graph via
   the MCP SDK: the addition is a one-line direct `require`, no new
   module for the supply chain to audit).
-- **The hermes plugin suite (hermes/test_provider.py)** — the 25-tool
+- **The hermes plugin suite (hermes/test_provider.py, hermes/test_conformance.py)** — the 25-tool
   face driven against a REAL scratch board, via the in-repo recording
-  stub (hermes/_stubs): `python -m pytest hermes/test_provider.py -v`
+  stub (hermes/_stubs): `python -m pytest hermes/test_provider.py
+  hermes/test_conformance.py -v`
   from the repo root (any Python with pytest; go on PATH; the stub wins
   on sys.path, so no Hermes runtime is needed and the host's real
-  registry can never be the surface under test). Run it with the Go
+  registry can never be the surface under test). test_conformance.py is
+  the watcher conformance kit's hermes harness (LIA-991,
+  docs/watcher-conformance.md): the shared fixture corpus driven against
+  the in-repo watcher, no host runtime. Run them with the Go
   half of the bar when the change touches hermes/. The deployed-runtime
   complement (a live load, not the suite): a fresh process runs
   discover_plugins(force=True) and asserts
