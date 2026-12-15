@@ -24,6 +24,7 @@ const {
   claimDigestDay,
   compileDigest,
   currentBuild,
+  DIGEST_BODY_CAP,
   DIGEST_MARKER_FILE,
   isStartReceipt,
   parseAttestation,
@@ -250,6 +251,62 @@ test("digest: a receipt appended during the fold+post window SURVIVES (the never
   }));
   assert.equal(ok2, true);
   assert.match(posted2[0], /seq 2/);
+});
+
+// --- the §5 overflow cap (LIA-1001) -------------------------------------------------
+
+test("digest: a busy day's digest is CAPPED (postable, <= DIGEST_BODY_CAP) with an explicit remainder note (LIA-1001)", () => {
+  const day = "2026-12-14";
+  const rs = [];
+  for (let i = 0; i < 600; i++) {
+    rs.push(receipt({
+      seq: 1000 + i,
+      at: `${day}T12:00:00.000Z`,
+      episode: `pi|LIA-${1000 + i}`,
+      verdict: i % 3 === 0 ? "delivered" : "skipped-stamped",
+      reason: "a reasonably long reason to push the line size toward the cap",
+    }));
+  }
+  const d = compileDigest("pi", day, rs, "0.2.0+abc123");
+  const bytes = Buffer.byteLength(d, "utf8");
+  // The board rejects a comment body over 65536 UTF-8 bytes — the old uncapped
+  // digest breached that and failed-forever; the capped body must be postable.
+  assert.ok(bytes <= 65536, `the body must be postable (<= 65536 bytes), got ${bytes}`);
+  assert.ok(bytes <= DIGEST_BODY_CAP, `the body must respect the digest cap (${DIGEST_BODY_CAP}), got ${bytes}`);
+  // The remainder is EXPLICIT (the §5 note) — never a silent drop.
+  assert.match(d, /more receipt\(s\) buffered — they ride the next digest/);
+  const listed = (d.match(/^- \d{2}:\d{2}:\d{2}Z seq /gm) || []).length;
+  assert.ok(listed > 0 && listed < 600, `some receipts listed (${listed}), the rest overflowed`);
+});
+
+test("digest: the overflow RIDES THE NEXT DIGEST — the remainder is not stranded (LIA-1001)", async () => {
+  const dir = tmpDir();
+  const dayD = "2026-12-14";
+  // A busy day D: 600 receipts — only some fit the cap; the rest overflow.
+  for (let i = 0; i < 600; i++) {
+    appendReceipt(dir, receipt({
+      seq: 1000 + i,
+      at: `${dayD}T12:00:00.000Z`,
+      episode: `pi|LIA-${1000 + i}`,
+      reason: "a reasonably long reason to push the line size toward the cap",
+    }));
+  }
+  const postedD = [];
+  assert.equal(await runDailyDigest(digestDeps(dir, "LIA-993", { day: dayD, postDigest: async (b) => { postedD.push(b); } })), true);
+  assert.match(postedD[0], /more receipt\(s\) buffered/, "day D's digest carries the remainder note");
+  const listedD = new Set([...postedD[0].matchAll(/seq (\d+)/g)].map((m) => parseInt(m[1], 10)));
+  // Day D+1: one fresh receipt. The day-D overflow must ride (the watermark
+  // carries it across the at-day filter that would otherwise strand it).
+  appendReceipt(dir, receipt({ seq: 2000, at: "2026-12-15T09:00:00.000Z", episode: "pi|LIA-2000" }));
+  const postedD1 = [];
+  assert.equal(await runDailyDigest(digestDeps(dir, "LIA-993", { day: "2026-12-15", postDigest: async (b) => { postedD1.push(b); } })), true);
+  const listedD1 = new Set([...postedD1[0].matchAll(/seq (\d+)/g)].map((m) => parseInt(m[1], 10)));
+  // The remainder = day-D seqs (1000-1599) NOT listed in day D but listed in day D+1.
+  const rode = [...listedD1].filter((s) => s >= 1000 && s <= 1599 && !listedD.has(s));
+  assert.ok(rode.length > 0, `day D's overflow rode the next digest (${rode.length} carried)`);
+  // And the receipts day D listed are NOT re-listed (the watermark, no double-post).
+  const doublePosted = [...listedD].filter((s) => listedD1.has(s));
+  assert.equal(doublePosted.length, 0, `day D's listed receipts are not re-posted (${doublePosted})`);
 });
 
 test("digest: a second process cannot double-post — the atomic claim holds the day", async () => {
