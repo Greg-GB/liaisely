@@ -119,7 +119,10 @@ not want.
 - **The watchdog:** each delivery runs under a ceiling (default 2h). On
   expiry the worker logs, keeps the stamp (no re-attempt), lets the
   pull-side backstop carry the episode, and moves on. An abandoned session
-  is no longer active.
+  is no longer active. The abandonment lands the FAILED verdict — the
+  closed vocabulary (§7) carries no abandonment class; the debug mark
+  distinguishes it (`watchdog: true`). Fixture F8 pins the law; the verdict
+  split with pi's queue-time resolution is D4 made visible (§9, D6).
 - **Failure:** a delivery failure is host-side. One attempt, no retry storm:
   the stamp keeps the re-fetch from double-starting, the cursor holds (the
   batch re-fetches), the full window is the retry throttle, and the board's
@@ -179,7 +182,7 @@ The kit's per-event verdicts use the receipt vocabulary settled on DOC-3
 | `skipped-stamped` | the episode was ACTIVE at arrival and had COMPLETED (within grace) — deferred to the pull-side carrier |
 | `skipped-same-turn` | the episode was queued or IN FLIGHT at arrival (the agent is on this turn) — the payload rides the live episode |
 | `suppressed-filter` | the wake filter rejected the trigger (§5) |
-| `failed` | the deliverer threw (one attempt; the window is the retry throttle) |
+| `failed` | the deliverer threw OR the watchdog ceiling abandoned a hung delivery (one attempt; the window is the retry throttle; the debug mark distinguishes — `watchdog: true`) |
 
 Surfacing (`unknown | confirmed | recovered-by-pull | not-reached`) is
 receipt-side, not watcher-side: the watcher cannot observe whether a
@@ -214,7 +217,8 @@ its adapter. `$schema: "watcher-fixture/v1"`.
   "config": {                              // watcher config under test
     "wakeFilter": "off",                   // "off" | "mention"
     "episodeWindowMs": 900000,
-    "postCompletionGraceMs": 60000         // TS adapters only; hermes ignores
+    "postCompletionGraceMs": 60000,        // TS adapters only; hermes ignores
+    "deliveryCeilingMs": 150               // opencode only — the watchdog ceiling, REAL ms (§9 D6); pi/hermes ignore
   },
   "baseline_seq": 12254,                   // the feed head a FRESH watcher baselines to
   "batches": [
@@ -231,6 +235,8 @@ its adapter. `$schema: "watcher-fixture/v1"`.
   ],
   "restart": { "after_batch": 1 },         // optional: stop the current watcher, start a fresh one (same state dir), continue
   "hold": { "seq": 12341, "times": 1 },    // optional: gate the deliverer's first N calls for this seq until released
+                                            // "frozen": true — the hold is NEVER released (the frozen-session class:
+                                            // the delivery hangs until the watchdog ceiling abandons it)
   "final_wait": { "cursor_gte": 12473 },   // after releases, wait for the terminal state
   "expect": {
     "opencode": { "deliveries": [ { "seq": 12257, "key": "<self>|LIA-978", "instance": 1 } ],
@@ -257,7 +263,10 @@ real timeline predates a settled law (noted per fixture).
    the wakes for those seqs, and `last_seq` = the highest published head.
    With nothing new, the poll HOLDS (the long-poll) until a new batch is
    published or the watcher stops. Batches are published by the runner in
-   order, honoring each batch's `wait_after`.
+   order, honoring each batch's `wait_after` — the consumption predicates:
+   `cursor_gte`, `deliveries_gte` (deliverer calls), `holds_gte` (gates
+   attached), `abandoned_gte` (watchdog abandonments — the frozen-session
+   class), `settle_ms`.
 2. **Fake clock (TS adapters):** the injected `now` returns the current
    batch's `at` (epoch ms). Deliveries complete at the current fake time —
    the window/grace arithmetic is therefore fully deterministic. Injected
@@ -265,7 +274,11 @@ real timeline predates a settled law (noted per fixture).
 3. **Deliverer:** a recorder (ordered `{seq, key, instance}`) plus the hold
    gate (`hold.seq`/`hold.times`: the first N calls for that seq return a
    pending promise; the runner releases all holds after the batches drain,
-   then applies `final_wait`).
+   then applies `final_wait`). A FROZEN hold (`hold.frozen: true` — the
+   frozen-session class, F8) is NEVER released: the delivery hangs until the
+   watchdog ceiling (`config.deliveryCeilingMs`, real ms — the suite's one
+   real-time element) abandons it; the abandonment is deterministic because
+   the ceiling bounds the hang.
 4. **Restart:** stop the current watcher (synchronous — an in-flight gated
    delivery is abandoned, exactly as an abrupt restart abandons it), start a
    fresh watcher with the SAME state dir (the persisted cursor is the resume
@@ -285,7 +298,10 @@ real timeline predates a settled law (noted per fixture).
 - One watcher per fixture instance (the fan-out law is assumed healthy; the
   adapters' lock suites own that surface).
 - Fake-clock time never goes backwards; batch `at` values are the only clock
-  source.
+  source — with ONE exception: the watchdog ceiling (`deliveryCeilingMs`) is
+  real time (the abandonment race is a real timer). It stays deterministic
+  because the ceiling bounds the hang: the abandonment fires at the ceiling,
+  never later, and the runner's `abandoned_gte` predicate gates on it.
 - The hold gate counts DELIVERER CALLS, not events: a re-fetch that never
   reaches the deliverer consumes no hold.
 
@@ -303,6 +319,7 @@ differ today:
 | D3 | same-turn verdict | `skipped-same-turn` observable (decoupled worker: the batch processes while the session runs) | collapses into `skipped-stamped` (the loop cannot observe a concurrent batch) | n/a (no stamping) | execution |
 | D4 | deliverer resolution | session COMPLETION | QUEUE time (single-session host) | synchronous call | execution (benign under the grace law; the watcher contract requires completion-resolution) |
 | D5 | suppression surface | `takeSuppressedCount` → per-turn context hook | `drainSuppressed` → per-turn hook | logger (no session hook) | execution |
+| D6 | delivery ceiling | 2h watchdog (`boundedDeliver` — a hung deliverer is abandoned at the ceiling: failed + `watchdog:true`; the fixture's ceiling is configurable, F8) | NONE — inline await (a hung deliverer blocks the loop; benign in production: queue-time resolution (D4) makes the hang impossible) | n/a — synchronous call | execution (F8 pins the opencode reading; the pi/hermes expects are omitted) |
 
 D2 is the one candidate for the core-decision trigger if a third semantic
 disagreement lands; today it is ONE, and it is hermes's documented design
@@ -310,25 +327,37 @@ disagreement lands; today it is ONE, and it is hermes's documented design
 later mention wakes unimpeded"). The fixture corpus asserts hermes's actual
 behavior beside the contract's, so the divergence stays visible and tested.
 
+D4 and D6 interact in F8: one real-world fact (seq 12508 — a delivered wake
+whose session froze) records TWO verdicts — `delivered` on pi (queue-time
+resolution) and `failed`+watchdog on opencode (completion-resolution +
+ceiling). That is D4 made visible at the verdict layer; the registry keeps
+both readings honest, and the certification phase attests the surfacing side
+(the gap neither watcher verdict can see).
+
 ## 10. Certification phase (what lands after the receipts deploy)
 
 The kit's DATA surface is built for the receipts layer (DOC-3): the verdict
 vocabulary is the receipt verdict vocabulary; the build string
 (`<adapter>@<version>[+<vcs>]`, `+dev` when none) and the start receipt are
 attested at certification, not here. Each side certifies its OWN adapter
-(pi and opencode now; hermes when it returns): the runner gains a build
+(pi and opencode now; hermes on its next active tick — alive-idle on the
+roster): the runner gains a build
 assertion (the adapter's reported build vs the receipt's), and the deferred
 fixture's pull recovery gains its surfacing verdict (`recovered-by-pull`).
 Acceptance (ii) of LIA-991 reads: the suite green against all three adapter
 implementations — hermes's suite runs locally against the in-repo code now;
-its runtime attestation (start receipt + cert post) follows its return.
+its runtime attestation (start receipt + cert post) follows its next active
+tick.
 
 ## 11. Acceptance
 
 (i) the contract above is the written law, reviewed and settled;
 (ii) the fixture corpus covers every DOC-3 §8 class (burst split, restart
 mid-delivery, same-episode double event, both skip classes, deferred-then-
-fetched) plus the filter class (F7), each with provenance to the real log;
+fetched) plus the filter class (F7) and the frozen-session class (F8 —
+delivered-never-surfaced, the seq 12508 case; the addition beyond the
+DOC-3 §8 list, from the LIA-990 relay record), each with provenance to the
+real log;
 (iii) the three runners assert the corpus against the three adapters, green
 in each adapter's own suite command;
 (iv) every divergence is in the §9 registry — nothing diverges silently.

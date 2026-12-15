@@ -26,7 +26,7 @@ import { createWatcher, type WakeBriefing, type WakeEvent } from "../watcher.ts"
 const FIXTURES_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "docs", "watcher-conformance", "fixtures");
 const AGENT = "opencode";
 
-type WaitAfter = { cursor_gte?: number; deliveries_gte?: number; holds_gte?: number; settle_ms?: number };
+type WaitAfter = { cursor_gte?: number; deliveries_gte?: number; holds_gte?: number; abandoned_gte?: number; settle_ms?: number };
 type FixtureBatch = {
   at: string;
   last_seq: number;
@@ -38,11 +38,11 @@ type Fixture = {
   $schema: string;
   id: string;
   class: string;
-  config: { wakeFilter?: "off" | "mention"; episodeWindowMs?: number; postCompletionGraceMs?: number };
+  config: { wakeFilter?: "off" | "mention"; episodeWindowMs?: number; postCompletionGraceMs?: number; deliveryCeilingMs?: number };
   baseline_seq: number;
   batches: FixtureBatch[];
   restart?: { after_batch: number };
-  hold?: { seq: number; times: number };
+  hold?: { seq: number; times: number; frozen?: boolean };
   final_wait?: WaitAfter;
   expect: Record<string, {
     deliveries: Array<{ seq: number; key: string; instance: number }>;
@@ -223,6 +223,11 @@ for (const fx of loadFixtures()) {
         wakeFilter: fx.config.wakeFilter === "mention" ? "mention" : undefined,
         episodeWindowMs: fx.config.episodeWindowMs,
         postCompletionGraceMs: fx.config.postCompletionGraceMs,
+        // The watchdog ceiling (registry D6 — opencode only): the fixture's
+        // value is REAL milliseconds (the watchdog is a real-time race, the
+        // one real-time element of the suite); the frozen-session fixture
+        // sets a small ceiling so the abandonment is fast and deterministic.
+        deliveryCeilingMs: fx.config.deliveryCeilingMs,
         debug: (o) => dbg.push(o),
       });
 
@@ -240,6 +245,12 @@ for (const fx of loadFixtures()) {
       if (wait.cursor_gte !== undefined) await waitFor(() => w.cursor() >= wait.cursor_gte!);
       if (wait.deliveries_gte !== undefined) await waitFor(() => calls.length >= wait.deliveries_gte!);
       if (wait.holds_gte !== undefined) await waitFor(() => gates.length >= wait.holds_gte!);
+      // The watchdog abandonment predicate (the frozen-session class): the
+      // count of deliver:false marks carrying the watchdog flag.
+      if (wait.abandoned_gte !== undefined)
+        await waitFor(
+          () => dbg.filter((r) => r["deliver"] === false && r.watchdog === true).length >= wait.abandoned_gte!,
+        );
       if (wait.settle_ms !== undefined) await new Promise((r) => setTimeout(r, wait.settle_ms));
 
       if (fx.restart && fx.restart.after_batch === i + 1) {
@@ -253,8 +264,10 @@ for (const fx of loadFixtures()) {
       }
     }
 
-    // Release every hold (the sessions "complete"), then the terminal state.
-    for (const g of gates) g();
+    // Release every hold (the sessions "complete") — UNLESS the fixture's
+    // hold is frozen: a frozen hold is never released (the frozen-session
+    // class — the delivery hangs until the watchdog ceiling abandons it).
+    if (!fx.hold?.frozen) for (const g of gates) g();
     const fw = fx.final_wait ?? {};
     if (fw.cursor_gte !== undefined) await waitFor(() => w.cursor() >= fw.cursor_gte!);
     if (fw.deliveries_gte !== undefined) await waitFor(() => calls.length >= fw.deliveries_gte!);
