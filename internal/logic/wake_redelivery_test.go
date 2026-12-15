@@ -16,6 +16,7 @@ package logic
 
 import (
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -379,5 +380,84 @@ func TestRedeliveryDisabledLimiter(t *testing.T) {
 	}
 	if !e.core.cappedWakes.empty() {
 		t.Fatal("a disabled cap never fills the queue")
+	}
+}
+
+// TestRedeliveryBeatSerialized pins the drain beat's serialization (the
+// LIA-1005 review's blocking finding): the beat's peek → prechecks →
+// allow() → popHead → write spans several queue-mutex acquisitions, and
+// every page composition rides a beat on its own goroutine (withWakes) —
+// so two beats racing on the same key both peek the head, both spend the
+// window, and one pops the successor while its local wake is still the
+// head: the head double-delivered, the successor silently stranded (the
+// exact LIA-999 strand class). The process-wide drainMu TryLock makes the
+// beat single-flight. A single interleaving is scheduling-dependent, so the
+// regression races the beat repeatedly and pins the invariant every time:
+// one redelivery record per queued wake, in FIFO order, queue empty after.
+func TestRedeliveryBeatSerialized(t *testing.T) {
+	e := newEnv(t, model.W1Default)
+	e.core.SetWakeLimit(60*time.Second, 2) // the serve default: 2/window
+	e.touchBoard(t, "w")
+	e.holdChannel(t, "w")
+	e.touchBoard(t, "setup")
+
+	for iter := 0; iter < 12; iter++ {
+		e.clock.advance(61 * time.Second) // a fresh window opens for this race
+		key := e.add(t, "race row "+strconv.Itoa(iter), nil).Key
+
+		// Fill the window with two real wakes (delivered), then cap two more:
+		// the queue holds two capped wakes and the re-opened window admits two
+		// redeliveries — the serve default's cap is exactly what admits the
+		// double-spend two racing beats would produce.
+		var capped []int64
+		for n := 1; n <= 4; n++ {
+			last := e.lastSeq(t)
+			if _, err := e.core.AddComment(e.ctx(), e.board, key, "nudge", "w", "setup"); err != nil {
+				t.Fatalf("mention %d: %v", n, err)
+			}
+			if n <= 2 {
+				continue // delivered — fills the window
+			}
+			evs := e.events(t, last)
+			if evs[2].Kind != model.EventWakeLimited {
+				t.Fatalf("wake %d: want wake-limited, got %s", n, evs[2].Kind)
+			}
+			capped = append(capped, evs[1].Seq)
+		}
+
+		// The window re-opens (admits two) and two drain beats race on it.
+		// preRace is read while the window is still full, so the beat it rides
+		// keeps the queue (a redelivery never spends the cap early).
+		preRace := e.lastSeq(t)
+		e.clock.advance(61 * time.Second)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for g := 0; g < 2; g++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				e.core.drainCappedWakes(e.ctx())
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		// The invariant: one redelivery per queued wake, FIFO order, queue
+		// empty. A double-delivery (one source twice) strands the successor
+		// (the other source never) — the exact failure the serialization closes.
+		recs := redeliveryRecords(e.events(t, preRace))
+		if len(recs) != len(capped) {
+			t.Fatalf("race %d: want %d redeliveries (one per queued wake), got %d", iter, len(capped), len(recs))
+		}
+		for i, rec := range recs {
+			src, _ := rec.Data.(map[string]any)["source"].(float64)
+			if int64(src) != capped[i] {
+				t.Fatalf("race %d: redelivery %d cites source %d, want %d (FIFO, one record per queued wake — a double-delivery strands the successor)", iter, i, int64(src), capped[i])
+			}
+		}
+		if !e.core.cappedWakes.empty() {
+			t.Fatalf("race %d: the queue must be empty after the drain", iter)
+		}
 	}
 }

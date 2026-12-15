@@ -397,6 +397,17 @@ type Core struct {
 	// durable trace of a queued (or overflow-dropped) wake.
 	cappedWakes *cappedWakeQueue
 
+	// drainMu serializes the redelivery drain beat (wake_redelivery.go,
+	// LIA-1005 review): the beat's peek → prechecks → allow() → popHead →
+	// write spans several queue-mutex acquisitions, and every page
+	// composition (withWakes) rides a beat on its own goroutine — so two
+	// concurrent beats interleave on the same head: both peek it, both spend
+	// the window, one pops the successor while its local wake is still the
+	// head, and the head is double-delivered while the successor strands.
+	// A process-wide TryLock makes the beat single-flight (the in-flight beat
+	// drains the whole queue; a beat that finds one running adds nothing).
+	drainMu sync.Mutex
+
 	// autoMergeBaseFiles / autoMergeBaseLines — the startup resolution
 	// of the diff bound (the serve config's LIAISELY_AUTO_MERGE_MAX_*
 	// values, the documented constants when unset): the base of the

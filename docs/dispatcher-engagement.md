@@ -419,7 +419,11 @@ watcher spawns nothing).
   stale-wake skip (LIA-862) applies at redelivery: a fallback-rung wake
   on a row that reached an end-role status is dropped, not
   redelivered; a gone row or a gone trigger (retention) drops the entry
-  — the trace stays. The queue is process-local like the counter (a
+  — the trace stays. A redelivery whose record write fails (a DB failure
+  only) drops the entry without a redelivery record — the budget is spent,
+  the queue entry popped, and the `wake-limited` record stays the
+  pull-visible trace (the engage seam's record law: a failed write is
+  silent). The queue is process-local like the counter (a
   restart clears it; the `wake-limited` records stay pull-visible), and
   the drain beat is the read cadence (a fully idle board drains on the
   next beat — watchers long-poll continuously, so in practice a

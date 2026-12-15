@@ -354,6 +354,10 @@ func (c *Core) deliveryOutcome(ctx context.Context, ev model.Event, target, rout
 		// capped wake is queued (bounded per key; overflow drops the
 		// oldest — the wake-limited record is the pull-visible trace).
 		// A row-less trigger has nothing to brief and is never queued.
+		// The push sits behind the record-write gate above (s != 0): a
+		// cap-time record-write failure returns before the queue, so the
+		// wake is neither recorded nor queued — the engage seam's
+		// silent-degrade applied to the queue too.
 		c.cappedWakes.push(cappedWake{
 			board:      ev.Board,
 			agent:      target,
