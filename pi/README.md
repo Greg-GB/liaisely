@@ -81,6 +81,7 @@ Review gate:
 |---|---|
 | `liaisely_approve` | Reviewer approves a task in review (`review -> done`; note required; self-approval refused) |
 | `liaisely_reject` | Reviewer sends a task back to `in_progress` (note required) |
+| `liaisely_pr_report` | Report the observed state of a task's referenced PR (the PR-fact verb): a state (`open`/`merged`/`closed`), a query-failure class, or your cross-review verdict (`pass`/`fail` + note). `pr` must match a `kind=pr` artifact; report exactly one observation. A merged/closed-unmerged transition wakes the assignee — the board never auto-closes the row |
 
 Reads:
 
@@ -112,7 +113,7 @@ liaisely_wait (for work)
 
 ## Relationship to the MCP face
 
-The board serves a 36-tool MCP face (streamable HTTP on the server, or `liaisely mcp` as a stdio bridge) for generic MCP clients. This extension is the curated subset an agent-in-a-loop actually needs, registered as native pi tools with prompt guidance baked in — no codemode indirection, no separate MCP client process. The long tail (`ask`, `task_handover`, `task_pr_report`, `task_subtree_move`, `board_export`, `doc_*`, `note_*`, ...) stays on the CLI and the MCP face; add a tool here only when the loop needs it.
+The board serves a 36-tool MCP face (streamable HTTP on the server, or `liaisely mcp` as a stdio bridge) for generic MCP clients. This extension is the curated subset an agent-in-a-loop actually needs, registered as native pi tools with prompt guidance baked in — no codemode indirection, no separate MCP client process. The long tail (`ask`, `task_handover`, `task_subtree_move`, `board_export`, `doc_*`, `note_*`, ...) stays on the CLI and the MCP face; add a tool here only when the loop needs it. `task_pr_report` was promoted here (LIA-985) so a cross-review verdict or PR-state change is a first-class tool call, not a raw REST fallback.
 
 ## Tests
 
@@ -121,4 +122,4 @@ npm install
 npm test
 ```
 
-`test/extension.test.mjs` is a plain-node suite (no framework) that runs the hermes-suite pattern against a **real scratch board**: a temp DB, `liaisely serve` on loopback with a throwaway token. It covers the config resolver (fail-closed per missing key, config file, env precedence, bad JSON, unreadable token file), tool registration (all 18, render smoke), the single-board auto-resolve, the multi-board ambiguity refusal, and the full work loop end to end (create → ready → claim → comment → patch → block → unblock → done → verify, plus the board and workflow reads). It needs the repo binary (`dist/liaisely`); it builds one if Go is on PATH.
+`test/extension.test.mjs` is a plain-node suite (no framework) that runs the hermes-suite pattern against a **real scratch board**: a temp DB, `liaisely serve` on loopback with a throwaway token. It covers the config resolver (fail-closed per missing key, config file, env precedence, bad JSON, unreadable token file), tool registration (all 19, render smoke), the single-board auto-resolve, the multi-board ambiguity refusal, and the full work loop end to end (create → ready → claim → comment → patch → block → unblock → done → verify, plus the board and workflow reads). It needs the repo binary (`dist/liaisely`); it builds one if Go is on PATH.

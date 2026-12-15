@@ -3,7 +3,7 @@
 // Three layers, mirroring the hermes suite's "real scratch board" pattern:
 //   1. the config resolver (pure): fail-closed per missing key, the config
 //      file, env-over-file precedence, bad JSON, unreadable token file
-//   2. tool registration: all 18 tools, render smoke
+//   2. tool registration: all 19 tools, render smoke
 //   3. the live work loop: a temp DB, `liaisely serve` on loopback with a
 //      throwaway token — single-board auto-resolve, create -> ready ->
 //      claim -> comment -> patch -> block -> unblock -> done -> verify,
@@ -191,13 +191,14 @@ const { resolveConfig, parseWatchFlag, parseWakeFilter } = jiti(path.resolve(her
     "liaisely_claim", "liaisely_done", "liaisely_move", "liaisely_release",
     "liaisely_patch", "liaisely_block", "liaisely_unblock",
     "liaisely_approve", "liaisely_reject", "liaisely_task", "liaisely_comment",
+    "liaisely_pr_report",
     "liaisely_wait", "liaisely_who", "liaisely_attention", "liaisely_summary",
     "liaisely_board", "liaisely_workflow",
     "liaisely_create",
   ];
   check(
-    `registration: all 18 tools (${names.length} found)`,
-    names.length === 18 && expected.every((n) => names.includes(n)),
+    `registration: all 19 tools (${names.length} found)`,
+    names.length === 19 && expected.every((n) => names.includes(n)),
     names.join(","),
   );
 }

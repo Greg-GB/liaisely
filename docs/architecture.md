@@ -98,7 +98,7 @@ Front doors live in `cmd/liaisely`: `serve`, `mcp`, `dispatch`.
 | `internal/dispatcher` | The event-log consumer that turns board state into agent attention; runs as `liaisely dispatch`, degrades gracefully. Tagged: `//go:build dispatch` — a host-side power mode outside the default build (the standing bar never compiles it; the tagged CI job runs its suite). |
 | `internal/dispatcher/channels` | Wake-channel implementations: `opencode` + `hermes` (HTTP), `tuiws` (stdio child). Tagged like the parent package. The surface is frozen: fixes only, no new channels — the dispatcher is host-side power mode, outside the product shape (docs/operations.md, the wake-channel inventory). |
 | `internal/ghpoll` | The GitHub integration: the pull-only PR-fact poller (the read gate), the auto-merge policy (the write act, green-gates-only), and the GitHub App credential mode (a self-refreshing installation token serving both). |
-| `pi` | The pi extension (TypeScript): `config.ts` (env-only config resolution — no defaults, fail-closed) and `liaisely.ts` (the 13 work-loop tools over the REST face); the test suite (`test/`) runs a real scratch board — temp DB, loopback serve, throwaway token. |
+| `pi` | The pi extension (TypeScript): `config.ts` (env-only config resolution — no defaults, fail-closed) and `liaisely.ts` (the 19 work-loop tools over the REST face); the test suite (`test/`) runs a real scratch board — temp DB, loopback serve, throwaway token. |
 | `internal/query` | Read/query helpers over the store. |
 | `internal/llm` | The config-gated LLM substrate (today the optional triage rationale); the deterministic path never calls it. |
 | `internal/digest` | The digest writer: a deterministic rollup plus an optional prose layer. |
