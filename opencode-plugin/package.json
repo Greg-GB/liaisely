@@ -6,7 +6,7 @@
   "main": "index.ts",
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --experimental-strip-types --test tests/index.test.ts tests/verbs.test.ts tests/watcher.test.ts"
+    "test": "node --experimental-strip-types --test tests/index.test.ts tests/verbs.test.ts tests/watcher.test.ts tests/receipts.test.ts"
   },
   "devDependencies": {
     "@opencode/plugin": "^2.1.4",

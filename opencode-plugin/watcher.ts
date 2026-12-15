@@ -174,6 +174,17 @@
  * handover. One wake stream per board, delivered in exactly one
  * workspace — end to end.
  *
+ * The receipts law (DOC-3 settled v1 — LIA-990): the watcher records every
+ * wake-chain decision as a compact JSON receipt (the CLOSED verdict
+ * vocabulary §2) with its build identity (§4) — start receipts post
+ * immediately, decision receipts buffer and ride the daily digest (§5), a
+ * failed verdict lands on the target row's thread (§6). The machinery is
+ * INERT unless `receiptsRow` (and `board`) is configured: the debug log
+ * keeps the same lines as before, and a receipt fault never costs a wake
+ * (the two-line contract stands — the carrier is best-effort on top of
+ * it, never inside it). See receipts.ts; the contract is DOC-3, settled
+ * ONCE — adapters do not invent fields or verdict values.
+ *
  * This module is framework-agnostic and fully injectable (fetch,
  * deliver, sleep, now) so the test suite drives it against a stubbed
  * board with no network and no real session host.
@@ -183,6 +194,7 @@ import { mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } 
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import os from "node:os";
+import { ReceiptSink, resolveBuildId, type DecisionReceipt, type ReceiptVerdict } from "./receipts.ts";
 
 // Wire shapes (openapi.json, the board REST face) — the subset the
 // watcher reads. The briefing is the composed wake payload (§6); the
@@ -257,8 +269,14 @@ export type WakeFilterMode = "mention";
 // wake sessions to ONE (the pileup law): a backlog behind a running
 // session is not lost — it waits in the worker's queue (and the board's
 // durable log). Each delivery runs under the watchdog ceiling (the
-// watchdog law).
-export type WakeDeliverer = (briefing: WakeBriefing, episodeKey: string, seq: number) => Promise<void> | void;
+// watchdog law). The resolved value is the host session id when the
+// deliverer knows it (the delivered receipt's `session` field, DOC-3 §1);
+// void when it does not.
+export type WakeDeliverer = (
+  briefing: WakeBriefing,
+  episodeKey: string,
+  seq: number,
+) => Promise<string | void> | string | void;
 
 export type WatcherOptions = {
   url: string;
@@ -364,6 +382,35 @@ export type WatcherOptions = {
    * active (the pileup law is about the running session, not a zombie).
    */
   deliveryCeilingMs?: number;
+  /**
+   * the receipts row key (DOC-3 §5 — the wake-chain receipt contract,
+   * LIA-990): when set (AND `board` is set), the watcher emits a receipt
+   * at every decision point — start receipts post immediately, decision
+   * receipts buffer (jsonl, the state dir) and ride the daily digest
+   * (leader-only, day-marker gated), a failed verdict lands on the target
+   * row's thread (§6). Absent (or no board key): the receipt machinery
+   * is INERT — the debug log keeps the same lines as before (a hot reload
+   * changes no behavior until the deployment opts in).
+   */
+  receiptsRow?: string;
+  /**
+   * the build identity the receipts carry (DOC-3 §4). Default: resolved
+   * from the plugin's own package.json + the repository's git stamp
+   * (`<adapter>@<version>[+<sha>]`, `+dev` when no stamp). Pinned here
+   * when the deployment knows better.
+   */
+  buildId?: string;
+  /**
+   * the daily-digest tick interval (ms; default 60000). The digest (§5)
+   * runs on its OWN timer, decoupled from the poll loop: it is leader-only
+   * and day-marker gated (once per UTC day), and a slow digest (a network
+   * fetch + POST) must NEVER stall wake delivery (the decoupling law). The
+   * loop-tied tick this replaces blocked on a held long-poll when idle (a
+   * day could roll over with no digest) and awaited the digest inside the
+   * loop (a slow digest delayed the next poll). Tests inject a short
+   * interval to drive the digest deterministically.
+   */
+  digestIntervalMs?: number;
 };
 
 export type Watcher = {
@@ -797,6 +844,29 @@ export function createWatcher(opts: WatcherOptions): Watcher {
       beatTimer = null;
     }
   }
+  // The daily digest (§5) runs on its OWN timer, decoupled from the poll
+  // loop: the loop blocks on a held long-poll for up to the request
+  // timeout when idle — a loop-tied tick could let a day roll over with
+  // no digest posted — and awaiting the digest inside the loop let a slow
+  // digest (a network fetch + POST) delay the next poll and so wake
+  // delivery (the decoupling law). The tick is leader-only (the day
+  // marker is the second gate) and a no-op when the buffer is empty (the
+  // digest is not a heartbeat).
+  const digestIntervalMs = Math.max(100, opts.digestIntervalMs ?? 60_000);
+  let digestTimer: ReturnType<typeof setInterval> | null = null;
+  function startDigestTimer(): void {
+    if (digestTimer || !receipts) return;
+    digestTimer = setInterval(() => {
+      if (stopped || !running || !leader) return;
+      void receipts.maybeDigest(true);
+    }, digestIntervalMs);
+  }
+  function stopDigestTimer(): void {
+    if (digestTimer) {
+      clearInterval(digestTimer);
+      digestTimer = null;
+    }
+  }
   const pidAlive =
     opts.pidAlive ??
     ((pid: number) => {
@@ -810,6 +880,59 @@ export function createWatcher(opts: WatcherOptions): Watcher {
   const lockPath = join(stateDir, "watcher.lock");
   const instance = `${process.pid}:${Math.random().toString(36).slice(2, 10)}`;
   let leader = false;
+
+  // --- the receipts law (DOC-3 settled v1 — LIA-990) ------------------------
+  // The carrier is inert unless configured (receiptsRow + board): the
+  // two-line contract stands — a receipt fault never costs a wake (the
+  // sink is best-effort by construction). The build identity is resolved
+  // once per watcher (stable per build — §4): the plugin's own package
+  // version + the repo's git stamp, or the deployment's pin.
+  const buildId = opts.buildId ?? resolveBuildId("opencode-plugin");
+  const receipts =
+    opts.receiptsRow && opts.board
+      ? new ReceiptSink({
+          url: opts.url,
+          token: opts.token,
+          agent: opts.agent,
+          board: opts.board,
+          row: opts.receiptsRow,
+          build: buildId,
+          instance,
+          wakeFilter: wakeFilter ?? "none",
+          stateDir,
+          fetch: doFetch,
+          now,
+          debug: dbg,
+        })
+      : null;
+  if (opts.receiptsRow && !opts.board) {
+    dbg({ receipts: "inert", reason: "no board key — the receipts row path needs one" });
+  }
+  // One receipt, the contract's field order (§1). ageMs rides only the
+  // skipped-stamped verdict; the digest folds surfacing in (§3).
+  const receipt = (
+    episode: string,
+    seq: number,
+    verdict: ReceiptVerdict,
+    completed: boolean,
+    session: string | null,
+    reason: string,
+    ageMs?: number,
+  ): DecisionReceipt => {
+    const r: DecisionReceipt = {
+      receipt: 1,
+      episode,
+      seq,
+      verdict,
+      completed,
+      ...(ageMs !== undefined ? { ageMs } : {}),
+      session,
+      build: buildId,
+      at: new Date(now()).toISOString(),
+      reason,
+    };
+    return r;
+  };
 
   function writeOwner(): void {
     // Best-effort by design: the dir's MTIME is the liveness signal (the
@@ -929,8 +1052,8 @@ export function createWatcher(opts: WatcherOptions): Watcher {
   // the host's session keeps running (the primitive is the host's, the
   // watcher cannot kill it) — the stamp and the in-queue set are what
   // keep the board from re-waking the same episode.
-  function boundedDeliver(briefing: WakeBriefing, key: string, seq: number): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
+  function boundedDeliver(briefing: WakeBriefing, key: string, seq: number): Promise<string | void> {
+    return new Promise<string | void>((resolve, reject) => {
       let settled = false;
       const t = setTimeout(() => {
         if (settled) return;
@@ -941,9 +1064,9 @@ export function createWatcher(opts: WatcherOptions): Watcher {
         err.name = "DeliveryCeiling";
         reject(err);
       }, deliveryCeilingMs);
-      let p: Promise<void>;
+      let p: Promise<string | void>;
       try {
-        p = Promise.resolve(deliver(briefing, key, seq));
+        p = Promise.resolve(deliver(briefing, key, seq) as string | void | Promise<string | void>);
       } catch (err) {
         // A sync throw (a broken host primitive) is a failed delivery, not
         // a crashed worker.
@@ -953,11 +1076,11 @@ export function createWatcher(opts: WatcherOptions): Watcher {
         return;
       }
       p.then(
-        () => {
+        (value) => {
           if (settled) return;
           settled = true;
           clearTimeout(t);
-          resolve();
+          resolve(value); // the host session id when the deliverer knows it (§1)
         },
         (err) => {
           if (settled) return;
@@ -1007,12 +1130,17 @@ export function createWatcher(opts: WatcherOptions): Watcher {
         // duplication window: a restart during the delivery re-fetched it).
         advanceCursor();
         try {
-          await boundedDeliver(briefing, key, seq);
+          const sessionId = await boundedDeliver(briefing, key, seq);
           sessions++;
           // Completion-aware stamp: the grace clock starts HERE (session
           // completion), not at first touch. A failure path never reaches
           // this line — its stamp keeps the full window (retry throttle).
           completedAt.set(key, now());
+          if (receipts) {
+            receipts.emit(
+              receipt(key, seq, "delivered", true, sessionId ?? null, "delivery resolved (session started)"),
+            );
+          }
           dbg({ deliver: true, episode: key, seq });
         } catch (err) {
           // One attempt: a failure — or a watchdog ceiling — stamps too
@@ -1020,6 +1148,15 @@ export function createWatcher(opts: WatcherOptions): Watcher {
           // double-start: the episode leaves the system and the cursor
           // frees, and the pull-side backstop carries the row until the
           // next event for it after the window.
+          if (receipts) {
+            receipts.emit(
+              receipt(key, seq, "failed", false, null, `delivery failed: ${String(err)}`.slice(0, 400)),
+            );
+            // The failed landing spot (§6): the target row's own thread —
+            // the seq, the error class, one line — so the target can retry
+            // without a human.
+            receipts.landingSpot(briefing.task?.key ?? "", key, seq, err);
+          }
           dbg({
             deliver: false,
             episode: key,
@@ -1092,6 +1229,24 @@ export function createWatcher(opts: WatcherOptions): Watcher {
     const { kept, suppressed } = partitionByWakeFilter(events, batch.wakes, opts.agent, wakeFilter);
     if (suppressed.length) {
       suppressedCount += suppressed.length;
+      if (receipts) {
+        // One receipt per suppressed event (§2: suppressed-filter is a
+        // real verdict class — counted, never lost). The episode key names
+        // the wake the filter dropped (the decision's own subject).
+        for (const e of suppressed) {
+          const b = batch.wakes?.[String(e.seq)];
+          receipts.emit(
+            receipt(
+              episodeKey(b?.target ?? opts.agent, b?.task?.key ?? ""),
+              e.seq,
+              "suppressed-filter",
+              false,
+              null,
+              `wake filter "${wakeFilter}" suppressed the event (kind: ${e.kind ?? "?"})`,
+            ),
+          );
+        }
+      }
       dbg({
         wake_filter: wakeFilter,
         suppressed: suppressed.length,
@@ -1134,7 +1289,23 @@ export function createWatcher(opts: WatcherOptions): Watcher {
           // board's cap split over two batches is one episode, and a
           // routing echo is not a wake. A skip is a PROCESSED event — the
           // cursor may pass it.
-          dbg({ skip: "stamped", episode: key, seq, ageMs: now() - stamp, completed: done !== undefined });
+          const skipAge = now() - stamp;
+          if (receipts) {
+            receipts.emit(
+              receipt(
+                key,
+                seq,
+                "skipped-stamped",
+                done !== undefined,
+                null,
+                `stamp age ${skipAge}ms < ${done !== undefined ? postCompletionGraceMs : episodeWindowMs}ms (${
+                  done !== undefined ? "completion grace" : "episode window"
+                })`,
+                skipAge,
+              ),
+            );
+          }
+          dbg({ skip: "stamped", episode: key, seq, ageMs: skipAge, completed: done !== undefined });
           continue;
         }
         // Completed + grace elapsed (or a failure's window elapsed): the
@@ -1186,6 +1357,10 @@ export function createWatcher(opts: WatcherOptions): Watcher {
             continue;
           }
         }
+        // (The digest tick rides its own timer — startDigestTimer: a
+        // loop-tied tick either blocks on a held long-poll (a day rolls
+        // over with no digest) or lets a slow digest delay the next poll
+        // (the decoupling law).)
         try {
           await onePoll();
         } catch (err) {
@@ -1212,6 +1387,7 @@ export function createWatcher(opts: WatcherOptions): Watcher {
         // double delivery).
         running = false;
         stopBeat();
+        stopDigestTimer();
         releaseLock();
         dbg({ loop: "dead", error: String(err) });
         return;
@@ -1223,13 +1399,20 @@ export function createWatcher(opts: WatcherOptions): Watcher {
     start() {
       if (running) return;
       running = true;
+      // The start receipt (§4): one per agent per watcher start, posted
+      // IMMEDIATELY (never digest-batched — the kit reads it between
+      // digests). Every instance posts its own: the fan-out law's N
+      // watchers are N attestations of which build was live where.
+      receipts?.emitStart();
       startBeat(); // the decoupled heartbeat (the steal-race fix)
+      startDigestTimer(); // the decoupled daily digest (the §5 law)
       void loop();
     },
     async stop() {
       stopped = true;
       running = false;
       stopBeat();
+      stopDigestTimer();
       releaseLock(); // an immediate handover; the heartbeat freeze is the fallback
     },
     cursor: () => cursor,
