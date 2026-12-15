@@ -131,6 +131,7 @@ func TestDeliveryOutcomeWakeLimited(t *testing.T) {
 	}
 
 	// The rest of the window is suppressed: wake-limited, board-visible.
+	var capped []int64 // the capped mentions' seqs (the redelivery's FIFO order)
 	for n := 3; n <= 4; n++ {
 		evs := mention()
 		rec := evs[2]
@@ -146,13 +147,56 @@ func TestDeliveryOutcomeWakeLimited(t *testing.T) {
 		if src, _ := m["source"].(float64); int64(src) != evs[1].Seq {
 			t.Fatalf("wake %d: the wake-limited record cites source %v, want the mention's %d", n, m["source"], evs[1].Seq)
 		}
+		capped = append(capped, evs[1].Seq)
 	}
 
-	// The window reset re-opens delivery.
+	// The window reset re-opens delivery — and the redelivery queue
+	// (LIA-1005, wake_redelivery.go) takes its beat on the read cadence:
+	// the queued capped wakes are redelivered (FIFO: the oldest first),
+	// every redelivery is a delivered record the cap law counts (the
+	// property walk re-derives it over them). The window's budget (2)
+	// goes to the redeliveries — the read after the beat sees exactly
+	// the two redelivery records, nothing else.
 	e.clock.advance(61 * time.Second)
-	evs := mention()
-	if rec := evs[2]; rec.Kind != model.EventDelivered {
-		t.Fatalf("after the window reset the wake is delivered again, got %s: %+v", rec.Kind, rec)
+	cur := e.lastSeq(t) // the drain beat (a page read)
+	evs := e.events(t, cur)
+	if len(evs) != 2 {
+		t.Fatalf("the re-opened window redelivers the two queued wakes: got %d events: %+v", len(evs), evs)
+	}
+	for i, ev := range evs {
+		if ev.Kind != model.EventDelivered {
+			t.Fatalf("redelivery %d: want delivered, got %s: %+v", i, ev.Kind, ev)
+		}
+		m, _ := ev.Data.(map[string]any)
+		if r, _ := m["redelivery"].(bool); !r {
+			t.Fatalf("redelivery %d: the record must carry the redelivery flag: %+v", i, ev)
+		}
+		if src, _ := m["source"].(float64); int64(src) != capped[i] {
+			t.Fatalf("redelivery %d: the FIFO order must cite the oldest capped wake (%d), got %v", i, capped[i], src)
+		}
+	}
+
+	// The window is now spent on the redeliveries: the next fresh wake
+	// is capped — and queued (the cap shapes, it never drops).
+	last := e.lastSeq(t)
+	if _, err := e.core.AddComment(e.ctx(), e.board, key, "nudge", "w", "setup"); err != nil {
+		t.Fatalf("mention: %v", err)
+	}
+	evs = e.events(t, last)
+	if len(evs) != 3 || evs[2].Kind != model.EventWakeLimited {
+		t.Fatalf("a spent window caps the fresh wake (it queues for the next one): got %d: %+v", len(evs), evs)
+	}
+	newCapped := evs[1].Seq
+
+	// The next window re-opens: the queued wake redelivers.
+	e.clock.advance(61 * time.Second)
+	cur = e.lastSeq(t) // the drain beat
+	evs = e.events(t, cur)
+	if len(evs) != 1 || evs[0].Kind != model.EventDelivered {
+		t.Fatalf("the next window redelivers the queued wake: got %d: %+v", len(evs), evs)
+	}
+	if src, _ := evs[0].Data.(map[string]any)["source"].(float64); int64(src) != newCapped {
+		t.Fatalf("the redelivery must cite the queued wake (%d), got %v", newCapped, src)
 	}
 
 	// The work is never lost: capping the nudge never caps the work.

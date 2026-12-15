@@ -50,7 +50,18 @@ const wakeNoteWindow = 30 * 24 * time.Hour
 // a burst on one row composes once and clones per event (the clone
 // carries its own Reason and Target).
 func (c *Core) withWakes(ctx context.Context, page *model.EventsPage) *model.EventsPage {
-	if page == nil || len(page.Items) == 0 {
+	if page == nil {
+		return page
+	}
+	// The redelivery beat (LIA-1005, wake_redelivery.go): every page
+	// composition — both long-poll faces and the snapshot, empty or
+	// not — gives the capped-wake queue its drain beat. The beat runs
+	// BEFORE the composition: a redelivery record written by it is not
+	// in this page's Items (the load preceded it); the record publishes
+	// and the target's watcher fetches it on its next poll, where the
+	// composition below attaches the payload.
+	c.drainCappedWakes(ctx)
+	if len(page.Items) == 0 {
 		return page
 	}
 	type gk struct{ board, task string }
@@ -103,6 +114,9 @@ func (c *Core) withWakes(ctx context.Context, page *model.EventsPage) *model.Eve
 		}
 		return comments[id]
 	}
+	// The redelivery trigger re-read's memo (LIA-1005): a page carrying
+	// several redelivery records of one trigger reads the log once.
+	triggers := map[int64]*model.Event{}
 
 	for i := range page.Items {
 		ev := &page.Items[i]
@@ -111,6 +125,17 @@ func (c *Core) withWakes(ctx context.Context, page *model.EventsPage) *model.Eve
 		switch ev.Kind {
 		case model.EventClaimed, model.EventClaimExpired, model.EventTaskMoved,
 			model.EventMentioned, model.EventPRFact:
+		case model.EventDelivered:
+			// The redelivery record (LIA-1005, wake_redelivery.go): a
+			// `delivered` record carrying data.redelivery true is the
+			// board re-delivering a capped wake whose trigger is no
+			// longer in this batch — attach a fresh pack (the row's
+			// current state) with the re-read trigger as the reason
+			// (comment-enriched per the §6 law). A plain delivered
+			// record (the ack beside its trigger) carries no payload:
+			// the trigger's own event does.
+			c.attachRedeliveryWake(ctx, page, ev, getRow, getPack, getComment, triggers)
+			continue
 		default:
 			continue
 		}
@@ -379,4 +404,71 @@ func (c *Core) wakeLimitedInBatch(page *model.EventsPage, ev *model.Event, targe
 		}
 	}
 	return false
+}
+
+// attachRedeliveryWake attaches the wake payload to a redelivery record
+// (LIA-1005, wake_redelivery.go): a `delivered` record carrying
+// data.redelivery true is the board re-delivering a capped wake whose
+// trigger is no longer in the batch — the record IS the engagement
+// carrier, so the pack attaches to the RECORD's seq (the watcher keys
+// episodes and receipts on it). The payload composes fresh (the row's
+// current state — a redelivery that lands after the row moved on
+// briefs the row as it stands, the same honesty as a normal wake whose
+// row moved between composition and consumption); the reason is the
+// re-read trigger event, comment-enriched per the §6 no-second-round-
+// trip law (the session must not fetch the comment to read what it
+// said). Degrade, never silence: a plain delivered record (no flag), a
+// record without a target/row/source, a gone trigger, a gone row, or a
+// failed composition leave the event RAW — the record stays in Items
+// either way; only the payload is conditional.
+func (c *Core) attachRedeliveryWake(
+	ctx context.Context,
+	page *model.EventsPage,
+	ev *model.Event,
+	getRow func(board, key string) *model.Task,
+	getPack func(board, key string) *model.TaskBriefing,
+	getComment func(int64) *store.CommentRow,
+	triggers map[int64]*model.Event,
+) {
+	m, ok := ev.Data.(map[string]any)
+	if !ok {
+		return
+	}
+	redel, _ := m["redelivery"].(bool)
+	if !redel {
+		return // a plain ack: the trigger's own event carries the payload
+	}
+	target, _ := m["target"].(string)
+	if target == "" || ev.Task == nil {
+		return
+	}
+	src, _ := m["source"].(float64) // the JSON decode of a number
+	if src <= 0 {
+		return
+	}
+	trigSeq := int64(src)
+	trig, ok := triggers[trigSeq]
+	if !ok {
+		te, err := store.GetEventBySeq(ctx, c.db, trigSeq)
+		if err != nil || te == nil {
+			return // the trigger gone (retention): the record stays raw
+		}
+		t := toModelEvent(te)
+		trig = &t
+		triggers[trigSeq] = trig
+	}
+	if getRow(ev.Board, *ev.Task) == nil {
+		return // the row gone: the record stays raw
+	}
+	pack := getPack(ev.Board, *ev.Task)
+	if pack == nil {
+		return // the composition failed: the record is raw
+	}
+	b := *pack
+	b.Target = target
+	b.Reason = wakeReason(trig, getComment)
+	if page.Wakes == nil {
+		page.Wakes = map[string]*model.TaskBriefing{}
+	}
+	page.Wakes[strconv.FormatInt(ev.Seq, 10)] = briefing.ShedToBudget(&b)
 }
