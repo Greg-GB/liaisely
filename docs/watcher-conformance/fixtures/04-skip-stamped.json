@@ -1,0 +1,89 @@
+{
+  "$schema": "watcher-fixture/v1",
+  "id": "skip-stamped-and-rearm",
+  "class": "skip-stamped",
+  "provenance": "The LIA-976/978 diagnostic lineage (comments 1543/1545, 2026-12-14): the real 12164 mention arrived +332s (ageMs 332316) after the 12156 delivery and was swallowed by the OLD wall-clock stamp — the 15:29 incident. Under the settled completion-grace law (+332s is far past the 60s grace) that mention is a NEW episode: batch1 normalizes the timing INSIDE the grace to pin the stamped half; batch2's +hours real mention (seq 12473) pins the re-arm half — the regression pin against the wall-clock bug class. Target parameterized to <self>.",
+  "config": {
+    "wakeFilter": "off",
+    "episodeWindowMs": 900000,
+    "postCompletionGraceMs": 60000
+  },
+  "baseline_seq": 12155,
+  "batches": [
+    {
+      "at": "2026-12-14T15:23:31.548Z",
+      "last_seq": 12157,
+      "events": [
+        { "seq": 12155, "at": "2026-12-14T15:23:31.548Z", "kind": "commented", "task": "LIA-976", "actor": "pi", "data": { "comment_id": 1481 } },
+        { "seq": 12156, "at": "2026-12-14T15:23:31.548Z", "kind": "mentioned", "task": "LIA-976", "actor": "pi", "data": { "at": "<self>", "comment_id": 1481 } },
+        { "seq": 12157, "at": "2026-12-14T15:23:31.551Z", "kind": "delivered", "task": "LIA-976", "actor": "board", "data": { "route": "", "source": 12156, "target": "<self>" } }
+      ],
+      "wakes": {
+        "12156": {
+          "target": "<self>",
+          "task": { "key": "LIA-976", "title": "wake diagnostics", "status": "in_progress" },
+          "reason": { "seq": 12156, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1481 } }
+        }
+      },
+      "wait_after": { "cursor_gte": 12157 }
+    },
+    {
+      "at": "2026-12-14T15:24:12.548Z",
+      "last_seq": 12165,
+      "events": [
+        { "seq": 12163, "at": "2026-12-14T15:29:04.083Z", "kind": "commented", "task": "LIA-976", "actor": "pi", "data": { "comment_id": 1485 } },
+        { "seq": 12164, "at": "2026-12-14T15:29:04.083Z", "kind": "mentioned", "task": "LIA-976", "actor": "pi", "data": { "at": "<self>", "comment_id": 1485 } },
+        { "seq": 12165, "at": "2026-12-14T15:29:04.092Z", "kind": "delivered", "task": "LIA-976", "actor": "board", "data": { "route": "", "source": 12164, "target": "<self>" } }
+      ],
+      "wakes": {
+        "12164": {
+          "target": "<self>",
+          "task": { "key": "LIA-976", "title": "wake diagnostics", "status": "in_progress" },
+          "reason": { "seq": 12164, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1485 } }
+        }
+      },
+      "wait_after": { "cursor_gte": 12165 }
+    },
+    {
+      "at": "2026-12-14T22:40:31.352Z",
+      "last_seq": 12474,
+      "events": [
+        { "seq": 12472, "at": "2026-12-14T22:40:31.352Z", "kind": "commented", "task": "LIA-976", "actor": "pi", "data": { "comment_id": 1545 } },
+        { "seq": 12473, "at": "2026-12-14T22:40:31.352Z", "kind": "mentioned", "task": "LIA-976", "actor": "pi", "data": { "at": "<self>", "comment_id": 1545 } },
+        { "seq": 12474, "at": "2026-12-14T22:40:31.354Z", "kind": "delivered", "task": "LIA-976", "actor": "board", "data": { "route": "", "source": 12473, "target": "<self>" } }
+      ],
+      "wakes": {
+        "12473": {
+          "target": "<self>",
+          "task": { "key": "LIA-976", "title": "wake diagnostics", "status": "done" },
+          "reason": { "seq": 12473, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1545 } }
+        }
+      },
+      "wait_after": { "deliveries_gte": 2 }
+    }
+  ],
+  "final_wait": { "cursor_gte": 12474 },
+  "expect": {
+    "opencode": {
+      "deliveries": [
+        { "seq": 12156, "key": "<self>|LIA-976", "instance": 1 },
+        { "seq": 12473, "key": "<self>|LIA-976", "instance": 1 }
+      ],
+      "verdicts": { "12156": "delivered", "12164": "skipped-stamped", "12473": "delivered" },
+      "cursor": 12474,
+      "sessions": 2,
+      "suppressed": 0
+    },
+    "pi": {
+      "deliveries": [
+        { "seq": 12156, "key": "<self>|LIA-976", "instance": 1 },
+        { "seq": 12473, "key": "<self>|LIA-976", "instance": 1 }
+      ],
+      "verdicts": { "12156": "delivered", "12164": "skipped-stamped", "12473": "delivered" },
+      "cursor": 12474,
+      "sessions": 2,
+      "suppressed": 0
+    }
+  },
+  "divergence_note": "D2 (registry): hermes has no episode state — all three mentions deliver (no stamped class exists there); the fixture applies to opencode/pi only, and hermes's actual behavior on this shape is recorded in the registry."
+}

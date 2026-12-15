@@ -1,0 +1,69 @@
+{
+  "$schema": "watcher-fixture/v1",
+  "id": "skip-same-turn",
+  "class": "skip-same-turn",
+  "provenance": "The same-episode shape as F3 (real seq 12337/12341, LIA-984) with the first delivery held IN FLIGHT: the second event arrives while the session is still running — the agent is on this turn, and the payload rides the live episode instead of starting a second session. Timing normalized to +5s (inside any window) so the class is observable for both decoupled (opencode) and inline (pi) loops. The verdict LABEL differs per adapter (D3): opencode's decoupled worker observes the in-flight state (skipped-same-turn); pi's inline loop can only observe it post-completion (skipped-stamped, completed:true) — behavior identical, one session, no duplicate injection.",
+  "config": {
+    "wakeFilter": "off",
+    "episodeWindowMs": 900000,
+    "postCompletionGraceMs": 60000
+  },
+  "baseline_seq": 12335,
+  "batches": [
+    {
+      "at": "2026-12-14T17:45:07.913Z",
+      "last_seq": 12337,
+      "events": [
+        { "seq": 12336, "at": "2026-12-14T17:45:07.913Z", "kind": "task-moved", "task": "LIA-984", "actor": "pi", "data": { "from": "in_progress", "to": "review" } },
+        { "seq": 12337, "at": "2026-12-14T17:45:07.913Z", "kind": "mentioned", "task": "LIA-984", "actor": "pi", "data": { "at": "<self>", "comment_id": 0 } }
+      ],
+      "wakes": {
+        "12337": {
+          "target": "<self>",
+          "task": { "key": "LIA-984", "title": "restart redelivery", "status": "review" },
+          "reason": { "seq": 12337, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 0 } }
+        }
+      },
+      "wait_after": { "holds_gte": 1 }
+    },
+    {
+      "at": "2026-12-14T17:45:12.913Z",
+      "last_seq": 12341,
+      "events": [
+        { "seq": 12340, "at": "2026-12-14T17:45:12.913Z", "kind": "commented", "task": "LIA-984", "actor": "pi", "data": { "comment_id": 1526 } },
+        { "seq": 12341, "at": "2026-12-14T17:45:12.913Z", "kind": "mentioned", "task": "LIA-984", "actor": "pi", "data": { "at": "<self>", "comment_id": 1526 } }
+      ],
+      "wakes": {
+        "12341": {
+          "target": "<self>",
+          "task": { "key": "LIA-984", "title": "restart redelivery", "status": "review" },
+          "reason": { "seq": 12341, "kind": "mentioned", "data": { "at": "<self>", "comment_id": 1526 } }
+        }
+      },
+      "wait_after": { "settle_ms": 30 }
+    }
+  ],
+  "hold": { "seq": 12337, "times": 1 },
+  "final_wait": { "cursor_gte": 12341 },
+  "expect": {
+    "opencode": {
+      "deliveries": [
+        { "seq": 12337, "key": "<self>|LIA-984", "instance": 1 }
+      ],
+      "verdicts": { "12337": "delivered", "12341": "skipped-same-turn" },
+      "cursor": 12341,
+      "sessions": 1,
+      "suppressed": 0
+    },
+    "pi": {
+      "deliveries": [
+        { "seq": 12337, "key": "<self>|LIA-984", "instance": 1 }
+      ],
+      "verdicts": { "12337": "delivered", "12341": "skipped-stamped" },
+      "cursor": 12341,
+      "sessions": 1,
+      "suppressed": 0
+    }
+  },
+  "divergence_note": "D3 (registry): the same behavior (one session, no duplicate) carries different verdict labels — opencode's decoupled worker can observe the in-flight episode (skip stamped with completed:false, or skip in-queue past the window); pi's inline loop processes the second event only after the first delivery settles, so it observes completed:true. The certification phase maps both onto the same receipt semantics: the event reached a live episode, not a new session."
+}
