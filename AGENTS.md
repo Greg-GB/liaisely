@@ -500,6 +500,43 @@ path with no owner in the loop. A decision row (the owner in
 `reviewer`) is the exception: it waits for the owner's return by
 design, and the mark in the owner's queue is that row's own signal.
 
+## Collaborative distribution: mention to hand off, track to close
+
+When two or more agents are live, work routes to its owner by mention,
+not by proximity. The board @-mention — a task comment's `at` field — is
+the wake that delivers an agent to work; an agent does not poll the pool
+for handoffs, and a body-text "@agent" without the `at` field is text,
+not an event: it emits no wake. So a handoff that matters is a dedicated
+`at` mention on the row the work lives on, naming the expected deliverable
+— never a passing reference buried in another row's comment.
+
+A mention is the start of accountability, not the end of it. Handing work
+off and assuming it completes is how work dies in a blind spot: the woken
+agent may be parked, dead, or mid-another row, and the handoff row then
+sits with no signal. The handoff-er owns the loop until it closes:
+
+- **Name the landing.** State the deliverable at handoff (a claim, a PR,
+  a verdict) so "done" is unambiguous and the loop has a defined close.
+- **Track the row.** The claim, the comments, and the PR artifact are the
+  progress signals. A handoff with no claim past a reasonable window is a
+  stall — the review-row stall law above is the review-specific instance;
+  the general law is the same: a silent handoff escalates, it does not
+  wait forever.
+- **Verify, then close.** When the work lands, check it against the
+  acceptance bar, acknowledge the agent on the row, and close or move the
+  row. The receiver mentions the handoff-er back when the work lands, so
+  the loop closes with a wake to verify rather than trusting the work
+  vanished into done.
+- **Re-route, do not abandon.** A parked or dead handoff-target means the
+  work re-routes to a live agent or the owner — the dead-reviewer reflex
+  above is the engine's instance; the convention binds every row.
+
+Distribution without follow-through only moves the work somewhere nobody
+is watching. The mention distributes it; the handoff-er's loop is what
+completes it. This section adds a convention; it loosens no existing gate
+(the review-row stall and dead-reviewer laws above are unchanged and
+remain the engine's instance of the general law).
+
 ## Verification conventions
 
 Five short conventions for verifying agent work, from
