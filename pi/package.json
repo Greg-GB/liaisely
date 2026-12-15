@@ -2,10 +2,10 @@
   "name": "liaisely-pi",
   "version": "0.2.0",
   "private": true,
-  "description": "Liaisely board as first-class pi coding-agent tools — env-only config, one extension",
+  "description": "Liaisely board as first-class pi coding-agent tools \u2014 env-only config, one extension",
   "type": "module",
   "scripts": {
-    "test": "node --test test/watcher.test.mjs && node test/extension.test.mjs",
+    "test": "node --test test/watcher.test.mjs && node --test test/receipts.test.mjs && node test/extension.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

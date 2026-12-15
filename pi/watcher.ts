@@ -180,6 +180,78 @@ export type WakeBatch = {
   wakes?: Record<string, WakeBriefing>;
 };
 
+// --- the receipt contract (LIA-990) ------------------------------------------
+// Every watcher decision is an observable fact; today they live only in a
+// host-local debug log. A RECEIPT is the same fact in the board's contract
+// shape — posted by the watcher that handled the event, so delivery→
+// injection→action is auditable from the board (the 2026-12-14 LIA-976
+// thread: diagnosing one skip cost owner relay + grep + code archaeology
+// on each side because the receipt existed only in a local file).
+//
+// The watcher EMITS; the board POSTING is the wiring's job (liaisely.ts:
+// a local jsonl buffer + a daily digest on the receipts row) — the
+// two-line contract holds: the watcher carries no board logic, and a
+// receipt sink that throws can never affect the wake chain (best-effort,
+// the same discipline as the debug sink).
+
+// The CLOSED verdict vocabulary (settled once by LIA-990; every adapter
+// implements the same shape). An adapter emits the subset its mechanics
+// produce: pi has no same-turn skip (its deliverer resolves at queue time;
+// the completion-aware grace covers the split-burst case as skipped-
+// stamped), so "skipped-same-turn" may never appear on one side.
+export type ReceiptVerdict =
+  | "delivered"
+  | "skipped-stamped"
+  | "skipped-same-turn"
+  | "suppressed-filter"
+  | "failed";
+
+// The THIRD hop (opencode's addition, grounded in the LIA-976/1545 case):
+// the watcher verdict records the WATCHER decision; whether the thought-
+// unit actually reached the session is a SEPARATE fact. A skip:stamped
+// deferral is correct behavior, but the hook carrier's surfacing is
+// unverifiable from the watcher side — the digest distinguishes "skipped
+// but surfaced" (fine) from "skipped and never surfaced" (needs
+// attention). The watcher always writes "unknown"; the SESSION attests
+// (confirmed | recovered-by-pull | not-reached) — an attestation comment
+// on the receipts row the digest compiler folds in.
+export type ReceiptSurfacing = "unknown" | "confirmed" | "recovered-by-pull" | "not-reached";
+
+export type Receipt = {
+  /** board time (ISO, the watcher's clock at the decision). */
+  at: string;
+  /** the episode key (target|row). */
+  episode: string;
+  /** the event seq the decision was made on. */
+  seq: number;
+  verdict: ReceiptVerdict;
+  /** why: the filter name (suppressed-filter), the error (failed). */
+  reason?: string;
+  /** skipped-stamped: age of the stamp at the skip (ms). */
+  ageMs?: number;
+  /** skipped-stamped: whether the stamp's delivery had completed. */
+  completed?: boolean;
+  /** the watcher instance that decided (the session identity). */
+  session?: string;
+  /** the watcher's build identifier (the build-skew attestation). */
+  build: string;
+  /** the third hop — "unknown" until the session attests. */
+  surfacing: ReceiptSurfacing;
+};
+
+// The start receipt: one per watcher start (the runtime attestation the
+// conformance kit asserts against — which build was live at an event's
+// time). Emitted at start(), like the debug start fingerprint; the lock
+// owner file names which instance went on to LEAD.
+export type StartReceipt = {
+  at: string;
+  agent: string;
+  instance: string;
+  pid: number;
+  wakeFilter: "off" | "mention";
+  build: string;
+};
+
 // The host's session primitive: deliver the wake payload to the agent.
 // The real wiring (liaisely.ts) implements this with pi.sendUserMessage —
 // the wake is injected into the live pi session as a follow-up user
@@ -275,6 +347,26 @@ export type WatcherOptions = {
    * fail-safe direction — a filter must never silently swallow wakes).
    */
   wakeFilter?: "off" | "mention";
+  /**
+   * the build identifier (LIA-990) stamped on every receipt and start
+   * receipt: the watcher's binary/build identity (liaisely.ts wires it
+   * from the version carrier + the git rev + a dirty flag). Build-skew
+   * is a distinct failure class from semantic drift — the 2026-12-14
+   * 15:29 diagnosis needed "which build was running at the event time";
+   * the receipt is where that becomes one read. Default "unknown".
+   */
+  build?: string;
+  /**
+   * the per-episode receipt sink (LIA-990): called once per watcher
+   * decision (delivered / skipped-stamped / suppressed-filter / failed)
+   * with the receipt record. Best-effort: a sink error is swallowed —
+   * the receipt is an observability side-channel, and its failure must
+   * never touch the wake chain. The pi wiring appends to a local jsonl
+   * buffer; the board digest is compiled from that buffer (receipts.ts).
+   */
+  receiptSink?: (r: Receipt) => void;
+  /** the start receipt sink (LIA-990): called once per start(). */
+  startSink?: (r: StartReceipt) => void;
   /** debug sink (default: a no-op; liaisely.ts wires the extension debug log). */
   debug?: (o: Record<string, unknown>) => void;
   /** injectable clock (tests drive backoff deterministically). */
@@ -601,6 +693,32 @@ export function createWatcher(opts: WatcherOptions): Watcher {
       /* debug must never matter */
     }
   };
+  // The receipt emitter (LIA-990): the same best-effort discipline as dbg.
+  // The watcher fills in the identity fields (at/build/session/surfacing);
+  // the decision site supplies the fact.
+  const build = opts.build ?? "unknown";
+  const emitReceipt = (
+    r: Pick<Receipt, "episode" | "seq" | "verdict"> &
+      Partial<Pick<Receipt, "reason" | "ageMs" | "completed">>,
+  ): void => {
+    if (!opts.receiptSink) return;
+    try {
+      opts.receiptSink({
+        at: new Date(now()).toISOString(),
+        episode: r.episode,
+        seq: r.seq,
+        verdict: r.verdict,
+        ...(r.reason !== undefined ? { reason: r.reason } : {}),
+        ...(r.ageMs !== undefined ? { ageMs: r.ageMs } : {}),
+        ...(r.completed !== undefined ? { completed: r.completed } : {}),
+        session: instance,
+        build,
+        surfacing: "unknown",
+      });
+    } catch {
+      /* best-effort: a receipt failure never touches the wake chain */
+    }
+  };
 
   // The restart law: a returning watcher resumes from its persisted
   // cursor; a fresh install (no file) baselines on its first successful
@@ -865,6 +983,7 @@ export function createWatcher(opts: WatcherOptions): Watcher {
       for (const r of removed) {
         if (!suppressedKeys.includes(r.key)) suppressedKeys.push(r.key);
         dbg({ skip: "filter", episode: r.key, seq: r.seq, filter: wakeFilter });
+        emitReceipt({ episode: r.key, seq: r.seq, verdict: "suppressed-filter", reason: `wake_filter=${wakeFilter}` });
       }
     }
     const episodes = groupEpisodes(kept, batch.wakes, opts.agent);
@@ -905,6 +1024,7 @@ export function createWatcher(opts: WatcherOptions): Watcher {
           // wake. A skip is a PROCESSED event — the cursor may (and must)
           // advance past it.
           dbg({ skip: "stamped", episode: key, seq, ageMs: now() - stamp, completed: done !== undefined });
+          emitReceipt({ episode: key, seq, verdict: "skipped-stamped", ageMs: now() - stamp, completed: done !== undefined });
           continue;
         }
         // Grace elapsed (or a failure's window elapsed): the episode is
@@ -922,6 +1042,7 @@ export function createWatcher(opts: WatcherOptions): Watcher {
         // its stamp keeps the full window (retry throttle).
         completedAt.set(key, now());
         dbg({ deliver: true, episode: key, seq });
+        emitReceipt({ episode: key, seq, verdict: "delivered" });
       } catch (err) {
         // One attempt: the stamp keeps the re-fetch from double-starting
         // (a session may exist even though the deliverer failed), and the
@@ -931,6 +1052,7 @@ export function createWatcher(opts: WatcherOptions): Watcher {
         // then.
         allOk = false;
         dbg({ deliver: false, episode: key, seq, error: String(err) });
+        emitReceipt({ episode: key, seq, verdict: "failed", reason: String(err) });
       }
     }
     const newCursor = nextCursor(cursor, batch.last_seq, events);
@@ -1001,6 +1123,20 @@ export function createWatcher(opts: WatcherOptions): Watcher {
       // with a new instance is the replacement watcher taking over; the
       // old instance's last entries are the record of what it did.
       dbg({ start: { instance, pid: process.pid, wakeFilter } });
+      if (opts.startSink) {
+        try {
+          opts.startSink({
+            at: new Date(now()).toISOString(),
+            agent: opts.agent,
+            instance,
+            pid: process.pid,
+            wakeFilter,
+            build,
+          });
+        } catch {
+          /* best-effort: the debug start fingerprint still holds */
+        }
+      }
       startBeat(); // the decoupled heartbeat (the steal-race fix)
       void loop();
     },
