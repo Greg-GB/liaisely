@@ -9,13 +9,7 @@ import { resolveConfig, type LiaiselyConfig } from "./config.js";
 import { createWatcher, readLockOwner, renderWake, stateDirFor, type Receipt, type StartReceipt } from "./watcher.js";
 import {
   appendReceipt,
-  applyAttestations,
-  compileDigest,
-  currentBuild,
-  isStartReceipt,
-  parseAttestation,
-  readReceiptBuffer,
-  type Attestation,
+  runDailyDigest,
 } from "./receipts.js";
 
 // ---------------------------------------------------------------------------
@@ -1268,55 +1262,41 @@ export default function (pi: ExtensionAPI) {
     // The daily digest (LIA-990): the LEADER compiles the previous UTC day's
     // receipts and posts ONE comment on the receipts row (a follower posts
     // nothing — one digest per agent-day, not per instance), gated by a
-    // persisted day marker so a restart never re-posts a day. Empty days are
+    // persisted day marker so a restart never re-posts a day AND an atomic
+    // per-day claim (O_EXCL, PR #20 precedent via LIA-999) so a leadership
+    // handover mid-window cannot double-post; a failed post releases the
+    // claim (the retry semantics). Empty days are
     // silence, not an outage: a digest posts only when the day holds
     // receipts (the row stays readable; missing digests AND missing start
     // receipts are themselves the outage signal). Attestations (the third
     // hop) are folded in from the row's own comments — the row is the
     // truth, the digest a compiled view; an attestation posted after the
-    // digest stays visible as a comment (append-only law).
+    // digest stays visible as a comment (append-only law). The flow lives
+    // in receipts.ts (runDailyDigest) so the race laws are testable.
     if (receiptsRow) {
-      const digestDayFile = join(stateDir, "receipts-digest.json");
       const postDigest = async (): Promise<void> => {
-        if (!watcher.isLeader()) return;
         const yest = new Date(Date.now() - 24 * 3600 * 1000).toISOString().slice(0, 10);
-        try {
-          const st = JSON.parse(readFileSync(digestDayFile, "utf8")) as { postedDay?: string };
-          if (st.postedDay && st.postedDay >= yest) return; // this day is already posted
-        } catch {
-          /* no marker — first run for this day */
-        }
-        const buffer = readReceiptBuffer(stateDir);
-        const receipts = buffer.filter(
-          (r): r is Receipt => !isStartReceipt(r) && typeof r.at === "string" && r.at.slice(0, 10) === yest,
-        );
-        if (receipts.length === 0) return; // silence, not an outage
-        // Fold in every attestation posted on the row so far.
-        let attestations: Attestation[] = [];
-        try {
-          const board = await getBoard();
-          const data = (await call(
-            cfg,
-            "GET",
-            boardPath(board) + `/tasks/${encodeURIComponent(receiptsRow)}/comments`,
-            undefined,
-          )) as { comments?: Array<{ body?: string }>; items?: Array<{ body?: string }> };
-          for (const c of data.comments ?? data.items ?? []) {
-            const a = parseAttestation(c.body ?? "");
-            if (a) attestations.push(a);
-          }
-        } catch {
-          /* attestations are best-effort: an unfetchable row digests unknowns */
-        }
-        const digest = compileDigest(cfg.agent ?? "?", yest, applyAttestations(receipts, attestations), currentBuild(buffer));
         const board = await getBoard();
-        await call(cfg, "POST", boardPath(board) + `/tasks/${encodeURIComponent(receiptsRow)}/comments`, { body: digest });
-        mkdirSync(stateDir, { recursive: true });
-        writeFileSync(digestDayFile, JSON.stringify({ postedDay: yest }));
+        const rowPath = `${boardPath(board)}/tasks/${encodeURIComponent(receiptsRow)}/comments`;
+        await runDailyDigest({
+          stateDir,
+          row: receiptsRow,
+          agent: cfg.agent ?? "?",
+          day: yest,
+          isLeader: () => watcher.isLeader(),
+          fetchRowComments: async () => {
+            const data = (await call(cfg, "GET", rowPath, undefined)) as
+              { comments?: Array<{ body?: string }>; items?: Array<{ body?: string }> };
+            return data.comments ?? data.items ?? [];
+          },
+          postDigest: async (body) => {
+            await call(cfg, "POST", rowPath, { body });
+          },
+        });
       };
       setInterval(() => {
         void postDigest().catch(() => {
-          /* best-effort: the next tick retries (the day marker is unset) */
+          /* best-effort: the next tick retries (the claim released, the marker unset) */
         });
       }, 10 * 60 * 1000);
     }
