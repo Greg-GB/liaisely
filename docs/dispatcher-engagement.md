@@ -326,6 +326,29 @@ polling the moment it sees the usurper; a lock whose owner pid is dead is
 stolen immediately. One wake stream per board, delivered in exactly one
 workspace — end to end.
 
+**The receipt law** (wake-chain receipts, `opencode-plugin/`): the
+watcher records every decision point of the wake chain as a compact
+JSON receipt (the settled receipt contract, schema 1): a START receipt
+(one per agent per watcher start, posted immediately as its own comment
+— never digest-batched), a DECISION receipt for every delivered /
+skipped / suppressed / failed wake (buffered as jsonl in the state dir),
+and the session side's surfacing attestations. Decision receipts ride
+ONE digest comment per agent per UTC day — leader-only, day-marker
+gated, posted to the receipts row, headed by the attention summary
+(verdict groups · surfacing-unknowns · build-skew episodes) and folding
+the row's own comments back (the latest attestation per episode/seq;
+the latest start build is the skew baseline). The digest runs on its
+OWN timer, decoupled from the poll loop: a loop-tied tick either blocks
+on a held long-poll (a day rolls over with no digest) or lets a slow
+digest delay the next poll (the decoupling law). A failed verdict
+additionally lands on the target row's OWN thread — the retry path made
+visible where the retry happens. The machinery is INERT unless the
+deployment sets a receipts row AND a board key (`receiptsRow` /
+`LIAISELY_RECEIPTS_ROW`): the debug log keeps the same lines as before,
+so a hot reload changes no behavior until the deployment opts in.
+Receipts carry no secrets — the posted bodies are the contract's fields
+only.
+
 ## 9. The honest limit
 
 A long-poll reaches a **running process**; a dead process cannot be

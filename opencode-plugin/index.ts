@@ -82,6 +82,14 @@
  *               lost. Absent/unknown: no filter (FAILS OPEN — the inverse
  *               of watch's fail-closed: an ambiguous value must never
  *               silently swallow wakes).
+ *   receiptsRow the receipts row key (DOC-3 §5 — the wake-chain receipt
+ *               contract, LIA-990; default env LIAISELY_RECEIPTS_ROW).
+ *               When set (and board is set), the watcher emits a receipt
+ *               at every decision point: start receipts post immediately,
+ *               decision receipts ride the daily digest on the named row,
+ *               a failed verdict lands on the target row's thread. Absent:
+ *               the receipt machinery is inert (the debug log is the
+ *               unchanged surface).
  *   stateDir    cursor persistence dir (default
  *               ~/.local/share/liaisely-plugin/<sha1(url)>).
  *   tasksLimit  max "your tasks" rows (default 10)
@@ -134,6 +142,13 @@ type Options = {
   // LIAISELY_WAKE_FILTER. Absent/unknown: no filter — fails OPEN (the
   // inverse of watch's fail-closed).
   wakeFilter?: WakeFilterMode;
+  // The receipts row key (DOC-3 §5 — the wake-chain receipt contract,
+  // LIA-990; default env LIAISELY_RECEIPTS_ROW): when set (and `board` is
+  // set), the watcher emits a receipt at every decision point — start
+  // receipts post immediately, decision receipts ride the daily digest on
+  // the named row, a failed verdict lands on the target row's thread.
+  // Absent: the receipt machinery is inert (the debug log is unchanged).
+  receiptsRow?: string;
 };
 
 /**
@@ -614,6 +629,11 @@ export default Plugin.define({
     // other value: every wake is delivered (the status quo) — an ambiguous
     // filter value must never silently swallow wakes.
     const wakeFilter = resolveWakeFilter(opts.wakeFilter, process.env.LIAISELY_WAKE_FILTER);
+    // receiptsRow (DOC-3 §5 — opt-in the receipt carrier): the receipts
+    // row key, from the option or the env; empty/absent = the machinery is
+    // inert. The row must live on a board — without `board` the watcher
+    // logs the inertness (watcher.ts).
+    const receiptsRow = ((opts.receiptsRow ?? process.env.LIAISELY_RECEIPTS_ROW) ?? "").trim() || undefined;
     const timeoutMs = Math.max(100, opts.timeoutMs ?? 4_000);
     const tasksLimit = Math.max(1, opts.tasksLimit ?? 10);
     const eventsLimit = Math.max(1, opts.eventsLimit ?? 20);
@@ -844,6 +864,7 @@ export default Plugin.define({
           agent,
           board: board || undefined,
           wakeFilter,
+          receiptsRow,
           deliver: async (briefing) => {
             // The host's own session primitive (promise-based on this
             // ctx): create the session, send the wake payload as its
@@ -856,13 +877,15 @@ export default Plugin.define({
             // constraint a pile-up would starve). Each delivery runs
             // under the watcher's watchdog ceiling (default 2h): on
             // expiry it is abandoned and logged — the context hook is
-            // the pull-side backstop for the row.
+            // the pull-side backstop for the row. The resolved session id
+            // is the delivered receipt's `session` field (DOC-3 §1).
             const session = await ctx.session.create({
               title: (briefing.task?.key ? `wake: ${briefing.task.key}` : "liaisely wake").trim(),
               metadata: { source: "liaisely-wake" },
             });
             await ctx.session.prompt({ sessionID: session.id, text: renderWake(briefing) });
             await ctx.session.wait({ sessionID: session.id });
+            return session.id;
           },
           stateDir: opts.stateDir,
           debug: (o) => dbg(o),

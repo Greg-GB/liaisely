@@ -20,6 +20,12 @@
 // The board is stubbed (an in-memory durable log + a long-poll that holds
 // until a new event lands) and the session primitive is a recorder, so the
 // suite drives the real watcher with no network and no session host.
+//
+// The receipts law (DOC-3 settled v1): the watcher records every wake-chain
+// decision as a compact JSON receipt — start receipts post immediately,
+// decision receipts buffer and ride the daily digest on the receipts row, a
+// failed verdict lands on the target row's thread. The stubbed board
+// carries the comments face (the receipts carrier), stubbed in memory.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
@@ -41,6 +47,7 @@ import {
   type WakeEvent,
   type WatcherOptions,
 } from "../watcher.ts";
+import { readReceiptBuffer, readReceiptsMarker } from "../receipts.ts";
 
 // One isolated state dir per test (the watcher's cursor file lives there;
 // a test must never read or write the real plugin state dir).
@@ -53,9 +60,14 @@ function tmpDir(): string {
 // The stubbed board: a durable event log + a `wakes` map (seq -> briefing) +
 // a long-poll fetch that holds until a new event lands after `since` (or the
 // board goes down). It is the REST `GET /api/v1/events` face, in memory.
+// The comments face (DOC-3 §5/§6): POST appends a comment body to the row's
+// store, GET returns the row's comments newest-first — the receipts row's
+// carrier, stubbed in memory.
 function makeStubBoard() {
   const events: WakeEvent[] = [];
   const wakes: Record<string, WakeBriefing> = {};
+  const comments: Record<string, string[]> = {};
+  const refuseRows = new Set<string>();
   let down = false;
   let gen = 0;
 
@@ -76,7 +88,32 @@ function makeStubBoard() {
   }
 
   let inFlight = 0;
-  const fetchImpl = (url: string, opts?: { signal?: AbortSignal }): Promise<any> => {
+  const fetchImpl = (url: string, opts?: { signal?: AbortSignal; method?: string; body?: string }): Promise<any> => {
+    // The comments face (the receipts carrier): POST appends, GET reads the
+    // row's comments newest-first (the board's own order).
+    const path = url.replace(/^https?:\/\/[^/]+/, "");
+    if (path.includes("/comments")) {
+      const row = /\/tasks\/([^/]+)\/comments/.exec(path)?.[1] ?? "";
+      if ((opts?.method ?? "GET") === "POST") {
+        if (refuseRows.has(row)) {
+          // A refused post (the digest can't post → the buffer persists,
+          // the marker stays unwritten — the retry path, made observable).
+          return Promise.resolve({ ok: false, status: 503, json: async () => ({ error: "refused" }) });
+        }
+        let body = "";
+        try {
+          body = JSON.parse(opts?.body ?? "{}").body ?? "";
+        } catch {
+          /* a torn POST body — the sink never sends one */
+        }
+        (comments[row] ??= []).push(body);
+        return Promise.resolve({ ok: true, status: 201, json: async () => ({ id: comments[row].length }) });
+      }
+      const items = [...(comments[row] ?? [])]
+        .reverse()
+        .map((body, i) => ({ id: i + 1, body, actor: "opencode", at: "2026-12-15T00:00:00Z" }));
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ items }) });
+    }
     const since = parseInt(/since=(\d+)/.exec(url)?.[1] ?? "0", 10);
     inFlight++;
     return new Promise((resolve, reject) => {
@@ -126,7 +163,23 @@ function makeStubBoard() {
     };
   }
 
-  return { post, setDown: (d: boolean) => (down = d), events, fetch: fetchImpl, inFlight: () => inFlight };
+  return {
+    post,
+    setDown: (d: boolean) => (down = d),
+    events,
+    fetch: fetchImpl,
+    inFlight: () => inFlight,
+    comments,
+    /** Refuse POSTs to a row: the digest can't post → the buffer persists
+     *  and the marker stays unwritten (the retry path, made observable). */
+    refusePost: (row: string) => {
+      refuseRows.add(row);
+    },
+    /** Seed the row's comment thread (the digest's fold reads it back). */
+    seedComments: (row: string, bodies: string[]) => {
+      comments[row] = [...(comments[row] ?? []), ...bodies];
+    },
+  };
 }
 
 // The session primitive, recorded: each delivery is one session start.
@@ -1394,4 +1447,334 @@ test("restart during an in-flight delivery: no duplicate session; the queued rem
   for (const g of gates) g();
   await new Promise((r) => setTimeout(r, 20));
   await w2.stop();
+});
+
+// --- the receipts law (DOC-3 settled v1 — LIA-990) ---------------------------
+
+// The deliverer that resolves with the host session id (the delivered
+// receipt's `session` field — the wiring index.ts uses in production).
+function makeSessionDeliverer(sessionId: string) {
+  const calls: Array<{ briefing: WakeBriefing; key: string; seq: number }> = [];
+  const fn = (briefing: WakeBriefing, key: string, seq: number) => {
+    calls.push({ briefing, key, seq });
+    return sessionId;
+  };
+  return { fn, calls };
+}
+
+// The start receipt (§4): one per agent per watcher start, posted IMMEDIATELY
+// as its own comment — never digest-batched (the kit reads it between
+// digests: the "which build was live at event time" one-read).
+test("receipts: start() posts the start receipt immediately — agent, build, instance, wake filter (§4)", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const w = makeWatcher(board, del, tmpDir(), {
+    receiptsRow: "LIA-R",
+    buildId: "opencode-plugin@0.2.0+abc1234",
+  });
+  board.post(1, { task: "LIA-H" }); // history: baselined, not delivered
+  try {
+    w.start();
+    await waitFor(() => (board.comments["LIA-R"] ?? []).length >= 1);
+    const r = JSON.parse(board.comments["LIA-R"][0]);
+    assert.equal(r.receipt, 1);
+    assert.equal(r.kind, "start");
+    assert.equal(r.agent, "opencode");
+    assert.equal(r.build, "opencode-plugin@0.2.0+abc1234");
+    assert.equal(r.board, "liaisely");
+    assert.equal(r.wakeFilter, "none");
+    assert.equal(typeof r.instance, "string");
+    assert.ok(r.instance.length > 0);
+    assert.equal(typeof r.pid, "number");
+    assert.equal(typeof r.at, "string");
+  } finally {
+    await w.stop(); // a failed waitFor must not leave the long-poll held (the frozen-session lesson)
+  }
+});
+
+// The delivered receipt (§1/§2): the full field set — episode, seq, verdict,
+// completed, the host session id, build, at, reason.
+test("receipts: a delivered wake buffers a delivered receipt with the full field set (§1)", async () => {
+  const board = makeStubBoard();
+  const del = makeSessionDeliverer("ses-42");
+  const dir = tmpDir();
+  // Refuse the receipts row's POSTs: the digest can't post → the buffer is
+  // the stable observable (the digest-clears-buffer race is the real loop
+  // behaviour — the per-verdict tests watch the buffer, not the digest).
+  board.refusePost("LIA-R");
+  const w = makeWatcher(board, del, dir, { receiptsRow: "LIA-R", buildId: "opencode-plugin@0.2.0+abc1234" });
+  board.post(1, { task: "LIA-H" });
+  try {
+    w.start();
+    await waitFor(() => w.cursor() === 1);
+    await new Promise((r) => setTimeout(r, 10));
+    board.post(2, { task: "T-1", target: "opencode" });
+    await waitFor(() => del.calls.length === 1);
+    await waitFor(() => readReceiptBuffer(dir).length >= 1);
+    const r = readReceiptBuffer(dir)[0];
+    assert.equal(r.episode, "opencode|T-1");
+    assert.equal(r.seq, 2);
+    assert.equal(r.verdict, "delivered");
+    assert.equal(r.completed, true);
+    assert.equal(r.session, "ses-42", "the deliverer's session id rides the receipt");
+    assert.equal(r.build, "opencode-plugin@0.2.0+abc1234");
+    assert.equal(typeof r.at, "string");
+    assert.ok(typeof r.reason === "string" && r.reason.length > 0);
+    assert.equal(r.ageMs, undefined, "ageMs rides skipped-stamped only");
+  } finally {
+    await w.stop();
+  }
+});
+
+// The failed verdict (§2/§6): buffered AND landed on the TARGET row's own
+// thread — the seq, the error class, one line — so the target can retry
+// without a human.
+test("receipts: a failed delivery buffers a failed receipt and lands on the target row's thread (§6)", async () => {
+  const board = makeStubBoard();
+  const dir = tmpDir();
+  const calls: Array<{ briefing: WakeBriefing; key: string; seq: number }> = [];
+  const fn = (briefing: WakeBriefing, key: string, seq: number) => {
+    calls.push({ briefing, key, seq });
+    throw new Error("host primitive exploded");
+  };
+  const w = makeWatcher(board, { fn, calls }, dir, { receiptsRow: "LIA-R", buildId: "b@1" });
+  board.refusePost("LIA-R"); // the buffer is the stable observable (no digest clear)
+  board.post(1, { task: "LIA-H" });
+  try {
+    w.start();
+    await waitFor(() => w.cursor() === 1);
+    await new Promise((r) => setTimeout(r, 10));
+    board.post(2, { task: "T-1", target: "opencode" });
+    await waitFor(() => readReceiptBuffer(dir).some((r) => r.verdict === "failed"));
+    const r = readReceiptBuffer(dir).find((x) => x.verdict === "failed")!;
+    assert.equal(r.episode, "opencode|T-1");
+    assert.equal(r.seq, 2);
+    assert.equal(r.completed, false);
+    assert.equal(r.session, null);
+    // The landing spot: a comment on the target row's own thread (not the
+    // receipts row) — the retry path made visible where the retry happens.
+    await waitFor(() => (board.comments["T-1"] ?? []).length >= 1);
+    const landing = board.comments["T-1"][0];
+    assert.match(landing, /failed delivery/);
+    assert.match(landing, /seq 2/);
+    assert.match(landing, /Error/, "the error class is named");
+    assert.equal((board.comments["LIA-R"] ?? []).filter((b) => b.includes("failed delivery")).length, 0,
+      "the landing spot is the target's thread, not the receipts row");
+  } finally {
+    await w.stop();
+  }
+});
+
+// The suppressed-filter receipt (§2): the wake filter's suppression is a
+// real verdict class — counted, never lost. One receipt per suppressed event.
+test("receipts: the wake filter's suppression is a receipt — counted, never lost (§2)", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const dir = tmpDir();
+  const w = makeWatcher(board, del, dir, {
+    receiptsRow: "LIA-R",
+    buildId: "b@1",
+    wakeFilter: "mention",
+  });
+  board.refusePost("LIA-R"); // the buffer is the stable observable (no digest clear)
+  board.post(1, { task: "LIA-H" });
+  try {
+    w.start();
+    await waitFor(() => w.cursor() === 1);
+    await new Promise((r) => setTimeout(r, 10));
+    // A non-mention wake (the decision law) → suppressed by the filter.
+    board.post(2, { task: "T-1", target: "opencode", kind: "task-moved" });
+    await waitFor(() => readReceiptBuffer(dir).some((r) => r.verdict === "suppressed-filter"));
+    const r = readReceiptBuffer(dir).find((x) => x.verdict === "suppressed-filter")!;
+    assert.equal(r.episode, "opencode|T-1");
+    assert.equal(r.seq, 2);
+    assert.equal(r.completed, false);
+    assert.equal(r.session, null);
+    assert.equal(del.calls.length, 0, "the suppressed wake starts no session");
+  } finally {
+    await w.stop();
+  }
+});
+
+// The skipped-stamped receipt (§2): a same-episode re-trigger inside the
+// window is skipped, and the skip carries its own ageMs (the stamp law's
+// input made visible).
+test("receipts: a same-episode re-trigger buffers skipped-stamped with its ageMs (§2)", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const dir = tmpDir();
+  const w = makeWatcher(board, del, dir, { receiptsRow: "LIA-R", buildId: "b@1" });
+  board.refusePost("LIA-R"); // the buffer is the stable observable (no digest clear)
+  board.post(1, { task: "LIA-H" });
+  try {
+    w.start();
+    await waitFor(() => w.cursor() === 1);
+    await new Promise((r) => setTimeout(r, 10));
+    board.post(2, { task: "T-1", target: "opencode" });
+    await waitFor(() => del.calls.length === 1 && w.cursor() === 2);
+    // A second event for the same row inside the episode window → skipped.
+    board.post(3, { task: "T-1", target: "opencode" });
+    await waitFor(() => readReceiptBuffer(dir).some((r) => r.verdict === "skipped-stamped"));
+    const skip = readReceiptBuffer(dir).find((r) => r.verdict === "skipped-stamped")!;
+    assert.equal(skip.episode, "opencode|T-1");
+    assert.equal(skip.seq, 3);
+    assert.equal(typeof skip.ageMs, "number");
+    assert.ok((skip.ageMs ?? -1) >= 0);
+    assert.equal(del.calls.length, 1, "the skip starts no second session");
+  } finally {
+    await w.stop();
+  }
+});
+
+// The daily digest (§5): ONE comment per agent per UTC day — leader-only,
+// day-marker gated — headed by the attention summary (the P segment only
+// when non-zero: the sign-off amendment), receipts in seq order, the
+// surfacing attestations folded from the row.
+test("receipts: the daily digest posts once per UTC day with the attention summary (§5)", async () => {
+  const board = makeStubBoard();
+  const del = makeSessionDeliverer("ses-1");
+  const dir = tmpDir();
+  // The digest rides its OWN timer (decoupled from the poll loop); a short
+  // interval drives it deterministically instead of waiting a day out.
+  const w = makeWatcher(board, del, dir, { receiptsRow: "LIA-R", buildId: "b@1", digestIntervalMs: 25 });
+  board.post(1, { task: "LIA-H" });
+  try {
+    w.start();
+    await waitFor(() => w.cursor() === 1);
+    await new Promise((r) => setTimeout(r, 10));
+    board.post(2, { task: "T-1", target: "opencode" });
+    await waitFor(() => (board.comments["LIA-R"] ?? []).some((b) => b.includes("Receipt digest")));
+    const digest = board.comments["LIA-R"].find((b) => b.includes("Receipt digest"))!;
+    // The header + the attention summary (the amendment: no P segment at zero).
+    assert.match(digest, /\*\*Receipt digest — opencode · \d{4}-\d{2}-\d{2}\*\*/);
+    assert.match(digest, /1 delivered \/ 0 skipped \/ 0 failed/);
+    assert.doesNotMatch(digest, /suppressed/, "the P segment appears only when non-zero");
+    assert.match(digest, /surfacing-unknowns: 1/, "the unattested delivery reads unknown");
+    assert.match(digest, /build-skew episodes: 0/);
+    // The receipt line itself (seq order, compact JSON, the full field set).
+    const line = digest.split("\n").find((l) => l.startsWith("{") && l.includes('"receipt":1'));
+    assert.ok(line, "the digest lists the receipt");
+    const r = JSON.parse(line!);
+    assert.equal(r.verdict, "delivered");
+    assert.equal(r.seq, 2);
+    assert.equal(r.session, "ses-1");
+    // The day marker is written; the buffer is cleared (the row is the carrier).
+    assert.equal(readReceiptsMarker(dir), new Date().toISOString().slice(0, 10));
+    assert.equal(readReceiptBuffer(dir).length, 0);
+  } finally {
+    await w.stop();
+  }
+});
+
+// The fold (§3/§4): the digest reconciles the row's OWN comments — the
+// latest surfacing attestation per (episode, seq) folds into the receipt;
+// the latest start-receipt build is the build-skew baseline.
+test("receipts: the digest folds the row's surfacing attestations — latest per (episode, seq) (§3)", async () => {
+  const board = makeStubBoard();
+  const del = makeSessionDeliverer("ses-1");
+  const dir = tmpDir();
+  // Seed the receipts row: a start receipt (an older build) + a surfacing
+  // attestation for the episode about to fire (newest-first is the API's
+  // order; the seed order here is oldest-first, the stub reverses it).
+  board.seedComments("LIA-R", [
+    JSON.stringify({
+      receipt: 1,
+      kind: "start",
+      agent: "opencode",
+      instance: "old:1",
+      pid: 1,
+      wakeFilter: "none",
+      build: "opencode-plugin@0.1.0+deadbeef",
+      board: "liaisely",
+      at: "2026-12-14T23:00:00Z",
+    }),
+    JSON.stringify({
+      receipt: 1,
+      kind: "surfacing",
+      episode: "opencode|T-1",
+      seq: 2,
+      surfacing: "confirmed",
+      session: "ses-1",
+      build: "opencode-plugin@0.1.0+deadbeef",
+      at: "2026-12-15T00:05:00Z",
+    }),
+  ]);
+  const w = makeWatcher(board, del, dir, { receiptsRow: "LIA-R", buildId: "opencode-plugin@0.2.0+cafe1234", digestIntervalMs: 25 });
+  board.post(1, { task: "LIA-H" });
+  try {
+    w.start();
+    await waitFor(() => w.cursor() === 1);
+    await new Promise((r) => setTimeout(r, 10));
+    board.post(2, { task: "T-1", target: "opencode" });
+    await waitFor(() => (board.comments["LIA-R"] ?? []).some((b) => b.includes("Receipt digest")));
+    const digest = board.comments["LIA-R"].find((b) => b.includes("Receipt digest"))!;
+    // The attestation reconciles the receipt: surfacing-unknowns drops to 0.
+    assert.match(digest, /surfacing-unknowns: 0/);
+    // The latest start build (the watcher's OWN start receipt, posted after
+    // the seed) is the build-skew baseline: the receipt's build matches it.
+    assert.match(digest, /build-skew episodes: 0/);
+    const line = digest.split("\n").find((l) => l.startsWith("{") && l.includes('"receipt":1'));
+    const r = JSON.parse(line!);
+    assert.equal(r.surfacing, "confirmed", "the attestation folds into the listed receipt");
+  } finally {
+    await w.stop();
+  }
+});
+
+// The inert law (§5 opt-in): no receipts row → the machinery is inert —
+// no comments, no buffer file, the debug log is the unchanged surface.
+test("receipts: inert without a receipts row — no comments, no buffer (§5 opt-in)", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const dir = tmpDir();
+  const w = makeWatcher(board, del, dir);
+  board.post(1, { task: "LIA-H" });
+  try {
+    w.start();
+    await waitFor(() => w.cursor() === 1);
+    await new Promise((r) => setTimeout(r, 10));
+    board.post(2, { task: "T-1", target: "opencode" });
+    await waitFor(() => del.calls.length === 1);
+    await new Promise((r) => setTimeout(r, 30)); // let any (mis)fired post land
+    assert.equal(Object.keys(board.comments).length, 0, "no comments posted — the carrier is inert");
+    assert.throws(() => statSync(join(dir, "receipts.jsonl")), "no buffer file — the carrier is inert");
+  } finally {
+    await w.stop();
+  }
+});
+
+// A receipts row WITHOUT a board key is inert too (the carrier path needs
+// both; the watcher logs the inertness, never posts).
+test("receipts: a receipts row without a board key is inert — logged, never posted", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const dir = tmpDir();
+  const w = createWatcher({
+    url: "http://stub-board",
+    token: "t",
+    agent: "opencode",
+    // no board — the receipts row path needs one
+    fetch: board.fetch as unknown as typeof fetch,
+    deliver: del.fn,
+    longPollMs: 2000,
+    timeoutMs: 5000,
+    backoffBaseMs: 1,
+    backoffMaxMs: 10,
+    stateDir: dir,
+    sleep: fastSleep,
+    receiptsRow: "LIA-R",
+    buildId: "b@1",
+  });
+  board.post(1, { task: "LIA-H" });
+  try {
+    w.start();
+    await waitFor(() => w.cursor() === 1);
+    await new Promise((r) => setTimeout(r, 10));
+    board.post(2, { task: "T-1", target: "opencode" });
+    await waitFor(() => del.calls.length === 1);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(Object.keys(board.comments).length, 0, "no board key — the carrier never posts");
+  } finally {
+    await w.stop();
+  }
 });
