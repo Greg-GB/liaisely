@@ -200,8 +200,8 @@ Four fates:
   down). The residual is visible in one tick, in the owner's queue.
 - **`fallback-fired`** — the named target was unreachable; the fallback
   rung woken a qualified agent instead.
-- **`wake-limited`** — the mass-flood guard held a wake that can no
-  longer be delivered.
+- **`wake-limited`** — the mass-flood guard held a wake: it is queued
+  for redelivery (LIA-1005, §12) — the cap shapes, it does not drop.
 
 The proof criterion: for every wake-targeted event the old path used to
 fire, the board log carries one of these outcomes within one sweep. A
@@ -398,7 +398,32 @@ watcher spawns nothing).
   or past the boundary opens a fresh window.
 - **Over the cap, the wake is suppressed and recorded.** `wake-limited`
   is a first-class, board-visible outcome with the ack's shape. A
-  suppressed wake is never a silent drop.
+  suppressed wake is never a silent drop — and it is never dropped at
+  all: the suppressed wake is queued for redelivery (the next bullet).
+- **The cap shapes; it does not drop (LIA-1005).** A capped wake is
+  queued process-locally — a per-(board, agent) FIFO, bounded (a flood
+  grows it no further; overflow drops the oldest, and every wake keeps
+  its `wake-limited` record as the pull-visible trace). When the
+  target's window re-opens and it holds a channel again, the event
+  stream's read cadence (any page composition — both long-poll faces,
+  the snapshot) drains the queue: the board writes a **redelivery
+  `delivered` record** (the ack's shape plus `redelivery: true`, the
+  trigger's seq as the source) and publishes it. The target's watcher
+  consumes it as an ordinary wake — the payload composes fresh at the
+  record's page (the reason the re-read trigger, comment-enriched per
+  §6), so the watchers need no change (the consumption law is
+  kind-agnostic). The durable log carries the whole chain:
+  `mentioned → wake-limited → delivered(redelivery)`. A redelivery
+  spends the limiter's budget at write time, so the cap law re-derives
+  over redeliveries (the property walk's drain beats prove it). The
+  stale-wake skip (LIA-862) applies at redelivery: a fallback-rung wake
+  on a row that reached an end-role status is dropped, not
+  redelivered; a gone row or a gone trigger (retention) drops the entry
+  — the trace stays. The queue is process-local like the counter (a
+  restart clears it; the `wake-limited` records stay pull-visible), and
+  the drain beat is the read cadence (a fully idle board drains on the
+  next beat — watchers long-poll continuously, so in practice a
+  redelivery lands within one poll cycle of the window re-opening).
 - **The cap is enforced where the session is born, not just where the
   ack is written.** The watcher spawns a session per `wakes[seq]`
   *briefing* entry, not per record. A cap that only changed the record

@@ -694,9 +694,12 @@ const (
 	// exists, so the batch is delivered to it. data: target (the agent),
 	// source (the trigger event's seq — the link), route (the decision
 	// rung: "" for a named target, rr|capability for the fallback
-	// rung). The ack means *received* (a held connection got the
-	// batch), never *acted*. Board-scoped like the other engagement
-	// records.
+	// rung), and — on a REDELIVERY (LIA-1005, §12) — redelivery: true
+	// (the board re-delivering a capped wake: source is the CAPPED
+	// trigger's seq, the trigger is no longer in the batch, and the
+	// composition layer attaches a fresh pack to the record). The ack
+	// means *received* (a held connection got the batch), never *acted*.
+	// Board-scoped like the other engagement records.
 	EventDelivered EventKind = "delivered"
 	// EventNotReached — the routing gate (Ch 4, LIA-755): no held
 	// channel exists for the target, so the batch cannot be delivered.
@@ -710,7 +713,10 @@ const (
 	// so the wake is suppressed (recorded, not delivered). A
 	// first-class, board-visible outcome feeding the owner's queue; the
 	// work is never lost (the claim/pull path is independent of the
-	// wake). data: target, source, route (same shape as the ack).
+	// wake), and the wake is queued for redelivery (LIA-1005 — the cap
+	// shapes, it does not drop: the window re-opening writes a
+	// redelivery `delivered` record). data: target, source, route (same
+	// shape as the ack).
 	EventWakeLimited EventKind = "wake-limited"
 	// EventOwnerPush — the owner push channel's delivery record
 	// (LIA-440, docs/llm-surfaces.md §4b): one event per delivered

@@ -217,6 +217,14 @@ func TestPropertyWakeLimit(t *testing.T) {
 			for _, a := range agents {
 				e.touchBoard(t, a)
 			}
+			// The redelivery beat (LIA-1005): a page read gives the
+			// capped-wake queue its drain — the redeliveries land in
+			// the log, and check() re-derives the cap over them (a
+			// redelivery spends the limiter's budget at write time,
+			// so the law extends by construction).
+			if _, err := e.core.WaitEvents(e.ctx(), e.board, 0, 0); err != nil {
+				t.Fatalf("step %d: drain beat: %v", stepN, err)
+			}
 		}
 		check()
 	}

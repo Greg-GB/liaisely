@@ -834,6 +834,23 @@ test("groupEpisodes collapses a burst and drops other agents' wakes", () => {
   assert.equal(e.seq, 2, "the newest briefing in the burst wins");
 });
 
+// LIA-1005's redelivery rests on consumption being KIND-AGNOSTIC: the
+// engine re-delivers a capped wake as a `delivered` record (the trigger
+// is no longer in the batch) carrying a freshly composed payload. The
+// watcher must consume it like any other wake — the episode is keyed on
+// (target, row) from the briefing, never on the carrier event's kind.
+test("groupEpisodes consumes a redelivery record kind-agnostically (delivered carrier)", () => {
+  const events: WakeEvent[] = [{ seq: 42, kind: "delivered", task: "T-9" }]; // the LIA-1005 redelivery record
+  const wakes: Record<string, WakeBriefing> = {
+    42: { target: "opencode", task: { key: "T-9" }, reason: { seq: 18, kind: "mentioned" } },
+  };
+  const eps = groupEpisodes(events, wakes, "opencode");
+  assert.equal(eps.size, 1, "the redelivery record is an episode like any wake carrier");
+  const e = eps.get("opencode|T-9")!;
+  assert.equal(e.seq, 42);
+  assert.equal(e.briefing.reason!.kind, "mentioned");
+});
+
 // --- the restart law (the cursor is durable) ---------------------------------
 
 // A FRESH watcher (no persisted cursor) against a board with a full history

@@ -388,6 +388,15 @@ type Core struct {
 	// LIAISELY_WAKE_WINDOW env, docs/configuration.md).
 	wakeLimiter *wakeLimiter
 
+	// cappedWakes — the redelivery queue (wake_redelivery.go, LIA-1005,
+	// §12): the process-local FIFO of wakes the mass-flood guard held.
+	// The cap shapes, it never drops: the queue drains on the event
+	// stream's read cadence (withWakes) whenever the target's window
+	// re-opens and it holds a channel again. Same honesty class as the
+	// counter: process-local, and the wake-limited record is the
+	// durable trace of a queued (or overflow-dropped) wake.
+	cappedWakes *cappedWakeQueue
+
 	// autoMergeBaseFiles / autoMergeBaseLines — the startup resolution
 	// of the diff bound (the serve config's LIAISELY_AUTO_MERGE_MAX_*
 	// values, the documented constants when unset): the base of the
@@ -443,6 +452,7 @@ func New(db *store.DB) *Core {
 		boardHost:       defaultBoardHost(),
 		channels:        newChannelRegistry(),
 		wakeLimiter:     newWakeLimiter(0, 0), // disabled by default (the engine reads no env; the serve layer stamps the configured cap)
+		cappedWakes:     newCappedWakeQueue(),
 	}
 }
 

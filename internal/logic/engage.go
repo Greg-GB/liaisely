@@ -297,7 +297,7 @@ func (c *Core) engage(ctx context.Context, seq int64) []int64 {
 	if d.Rung != RungFallback {
 		// A named target: no fallback-fired (the pick is the row's own
 		// field), only the delivery outcome.
-		return c.deliveryOutcome(ctx, ev, d.Target, "")
+		return c.deliveryOutcome(ctx, ev, d.Target, "", d.Rung)
 	}
 	roster, err := c.WhoBoard(ctx, ev.Board)
 	if err != nil {
@@ -314,7 +314,7 @@ func (c *Core) engage(ctx context.Context, seq int64) []int64 {
 	if s := c.writeEngagementRecord(ctx, ev, model.EventFallbackFired, target, d.Route); s != 0 {
 		seqs = append(seqs, s)
 	}
-	seqs = append(seqs, c.deliveryOutcome(ctx, ev, target, d.Route)...)
+	seqs = append(seqs, c.deliveryOutcome(ctx, ev, target, d.Route, d.Rung)...)
 	return seqs
 }
 
@@ -329,15 +329,16 @@ func (c *Core) engage(ctx context.Context, seq int64) []int64 {
 // The mass-flood guard (§12) sits inside the delivered branch: a
 // held channel that is over its per-agent, per-window delivered-wake
 // cap records wake-limited instead of delivered — the wake is
-// suppressed, the work is never lost (the claim/pull path is
-// independent of the wake).
-func (c *Core) deliveryOutcome(ctx context.Context, ev model.Event, target, route string) []int64 {
+// suppressed (queued for redelivery, LIA-1005), the work is never lost
+// (the claim/pull path is independent of the wake).
+func (c *Core) deliveryOutcome(ctx context.Context, ev model.Event, target, route string, rung Rung) []int64 {
 	kind := model.EventNotReached
 	if c.HasChannel(ev.Board, target) {
 		// The mass-flood guard (docs/dispatcher-engagement.md §12): a
 		// per-agent, per-window hard cap on delivered wakes. Within
 		// the cap the wake is delivered; over it the wake is
-		// suppressed (wake-limited, board-visible).
+		// suppressed (wake-limited, board-visible) and QUEUED for
+		// redelivery (LIA-1005 — the cap shapes, it never drops).
 		if c.wakeLimiter.allow(ev.Board, target, c.clock.Now()) {
 			kind = model.EventDelivered
 		} else {
@@ -347,6 +348,21 @@ func (c *Core) deliveryOutcome(ctx context.Context, ev model.Event, target, rout
 	s := c.writeEngagementRecord(ctx, ev, kind, target, route)
 	if s == 0 {
 		return nil
+	}
+	if kind == model.EventWakeLimited && ev.Task != nil && c.cappedWakes != nil {
+		// The redelivery queue (wake_redelivery.go, LIA-1005): the
+		// capped wake is queued (bounded per key; overflow drops the
+		// oldest — the wake-limited record is the pull-visible trace).
+		// A row-less trigger has nothing to brief and is never queued.
+		c.cappedWakes.push(cappedWake{
+			board:      ev.Board,
+			agent:      target,
+			taskKey:    *ev.Task,
+			target:     target,
+			route:      route,
+			rung:       rung,
+			triggerSeq: ev.Seq,
+		})
 	}
 	return []int64{s}
 }
