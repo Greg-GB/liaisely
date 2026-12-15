@@ -1,10 +1,22 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { execSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { resolveConfig, type LiaiselyConfig } from "./config.js";
-import { createWatcher, readLockOwner, renderWake, stateDirFor } from "./watcher.js";
+import { createWatcher, readLockOwner, renderWake, stateDirFor, type Receipt, type StartReceipt } from "./watcher.js";
+import {
+  appendReceipt,
+  applyAttestations,
+  compileDigest,
+  currentBuild,
+  isStartReceipt,
+  parseAttestation,
+  readReceiptBuffer,
+  type Attestation,
+} from "./receipts.js";
 
 // ---------------------------------------------------------------------------
 // Liaisely board client — first-class pi tools over the board's REST face.
@@ -158,6 +170,40 @@ function isConflict(err: unknown): boolean {
 
 /** The board path builder (module level — conflictRetry reads it too). */
 const boardPathStatic = (b: string) => `/api/v1/boards/${encodeURIComponent(b)}`;
+
+// The build identifier (LIA-990): the version carrier + the git short sha +
+// a dirty flag — the receipt's `build` field, and the runtime attestation
+// the conformance kit asserts against ("which build was running at the
+// event time" — the 2026-12-14 15:29 archaeology, in one read). Best-effort
+// at every layer: no carrier → "unknown"; no git → version only; a dirty
+// tree says so (the running code may be newer than HEAD — the 2026-12-14
+// reload lesson: the believed-applied build was not the running one).
+function buildIdFor(dir: string): string {
+  let version = "unknown";
+  try {
+    version = String(
+      (JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { version?: unknown }).version ?? "unknown",
+    );
+  } catch {
+    /* no carrier — version unknown */
+  }
+  let sha = "";
+  let dirty = "";
+  try {
+    sha = execSync("git rev-parse --short HEAD", { cwd: dir, stdio: ["ignore", "pipe", "ignore"], timeout: 3000 })
+      .toString()
+      .trim();
+    if (sha) {
+      const porcelain = execSync("git status --porcelain", { cwd: dir, stdio: ["ignore", "pipe", "ignore"], timeout: 3000 })
+        .toString()
+        .trim();
+      dirty = porcelain ? "-dirty" : "";
+    }
+  } catch {
+    /* no git (or slow) — version only */
+  }
+  return sha ? `${version}+${sha}${dirty}` : version;
+}
 
 /** The newest event naming the row (the tail read — the last 200 board events). */
 async function newestRowEvent(
@@ -1070,12 +1116,76 @@ export default function (pi: ExtensionAPI) {
     // process cannot grow it without bound.
     const stateDir = stateDirFor(undefined, cfg.url);
     const debugLog = join(stateDir, "watcher-debug.log");
+    // The receipts half (LIA-990): every watcher decision appends to a local
+    // jsonl buffer (receipts.ts); the board side is the DAILY DIGEST — one
+    // comment per agent per UTC day on the receipts row (config:
+    // receipts_row / LIAISELY_RECEIPTS_ROW), headed by the attention summary.
+    // Unset row → the buffer still fills, nothing posts (fail-safe: an
+    // unknown row key never posts to a guessed row).
+    const receiptsRow = cfg.receiptsRow;
+    const build = buildIdFor(dirname(fileURLToPath(import.meta.url)));
     const watcher = createWatcher({
       url: cfg.url,
       token: cfg.token,
       agent: cfg.agent,
       board: cfg.board,
       wakeFilter: cfg.wakeFilter,
+      build,
+      receiptSink: (r) => {
+        appendReceipt(stateDir, r);
+        // DOC-3 §6: a failed verdict lands on the TARGET row's own thread
+        // (the row the episode names) so the target can retry without a
+        // human. Best-effort — the buffer holds the receipt regardless and
+        // the digest counts it; an unfetchable/unpostable row never breaks
+        // the wake chain. The episode key is `<agent>|<row-key>`.
+        if (r.verdict === "failed") {
+          const rowKey = r.episode.split("|")[1];
+          if (rowKey) {
+            void (async () => {
+              try {
+                const board = await getBoard();
+                await call(
+                  cfg,
+                  "POST",
+                  boardPath(board) + `/tasks/${encodeURIComponent(rowKey)}/comments`,
+                  {
+                    body:
+                      `**wake-delivery-failed** — seq ${r.seq} · ${r.reason ?? "unknown error"} · ` +
+                      `episode ${r.episode} · build ${r.build}. The watcher could not inject this wake; ` +
+                      `the target can retry from this thread (the receipt is in the buffer + the daily digest).`,
+                  },
+                );
+              } catch {
+                /* best-effort: the buffer + digest still carry the failure */
+              }
+            })();
+          }
+        }
+      },
+      startSink: (r) => {
+        appendReceipt(stateDir, r);
+        if (receiptsRow) {
+          // The start receipt posts immediately (it is the runtime
+          // attestation — "which build is live NOW" — not a digest line).
+          void (async () => {
+            try {
+              const board = await getBoard();
+              await call(
+                cfg,
+                "POST",
+                boardPath(board) + `/tasks/${encodeURIComponent(receiptsRow)}/comments`,
+                {
+                  body:
+                    `**Watcher start — ${r.agent}**\n\n` +
+                    `instance ${r.instance} (pid ${r.pid}) · wake_filter=${r.wakeFilter} · build ${r.build} · at ${r.at}`,
+                },
+              );
+            } catch {
+              /* best-effort: the buffer holds the start receipt regardless */
+            }
+          })();
+        }
+      },
       debug: (entry) => {
         try {
           mkdirSync(stateDir, { recursive: true });
@@ -1096,6 +1206,62 @@ export default function (pi: ExtensionAPI) {
       },
     });
     watcher.start();
+
+    // The daily digest (LIA-990): the LEADER compiles the previous UTC day's
+    // receipts and posts ONE comment on the receipts row (a follower posts
+    // nothing — one digest per agent-day, not per instance), gated by a
+    // persisted day marker so a restart never re-posts a day. Empty days are
+    // silence, not an outage: a digest posts only when the day holds
+    // receipts (the row stays readable; missing digests AND missing start
+    // receipts are themselves the outage signal). Attestations (the third
+    // hop) are folded in from the row's own comments — the row is the
+    // truth, the digest a compiled view; an attestation posted after the
+    // digest stays visible as a comment (append-only law).
+    if (receiptsRow) {
+      const digestDayFile = join(stateDir, "receipts-digest.json");
+      const postDigest = async (): Promise<void> => {
+        if (!watcher.isLeader()) return;
+        const yest = new Date(Date.now() - 24 * 3600 * 1000).toISOString().slice(0, 10);
+        try {
+          const st = JSON.parse(readFileSync(digestDayFile, "utf8")) as { postedDay?: string };
+          if (st.postedDay && st.postedDay >= yest) return; // this day is already posted
+        } catch {
+          /* no marker — first run for this day */
+        }
+        const buffer = readReceiptBuffer(stateDir);
+        const receipts = buffer.filter(
+          (r): r is Receipt => !isStartReceipt(r) && typeof r.at === "string" && r.at.slice(0, 10) === yest,
+        );
+        if (receipts.length === 0) return; // silence, not an outage
+        // Fold in every attestation posted on the row so far.
+        let attestations: Attestation[] = [];
+        try {
+          const board = await getBoard();
+          const data = (await call(
+            cfg,
+            "GET",
+            boardPath(board) + `/tasks/${encodeURIComponent(receiptsRow)}/comments`,
+            undefined,
+          )) as { comments?: Array<{ body?: string }>; items?: Array<{ body?: string }> };
+          for (const c of data.comments ?? data.items ?? []) {
+            const a = parseAttestation(c.body ?? "");
+            if (a) attestations.push(a);
+          }
+        } catch {
+          /* attestations are best-effort: an unfetchable row digests unknowns */
+        }
+        const digest = compileDigest(cfg.agent ?? "?", yest, applyAttestations(receipts, attestations), currentBuild(buffer));
+        const board = await getBoard();
+        await call(cfg, "POST", boardPath(board) + `/tasks/${encodeURIComponent(receiptsRow)}/comments`, { body: digest });
+        mkdirSync(stateDir, { recursive: true });
+        writeFileSync(digestDayFile, JSON.stringify({ postedDay: yest }));
+      };
+      setInterval(() => {
+        void postDigest().catch(() => {
+          /* best-effort: the next tick retries (the day marker is unset) */
+        });
+      }, 10 * 60 * 1000);
+    }
     console.error(
       `[liaisely] watcher: ON — holding the board long-poll; wakes for this agent are injected into the session` +
         (cfg.wakeFilter === "mention" ? ` (wake_filter=mention: only mention-triggered wakes inject; the rest are counted and pull-visible)` : ""),

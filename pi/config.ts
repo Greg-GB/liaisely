@@ -26,6 +26,12 @@ export interface LiaiselyConfig {
    *  (the fail-safe direction: an ambiguous filter must not silently
    *  swallow wakes). */
   wakeFilter: WakeFilterMode;
+  /** The receipts row (LIA-990): the standing row the wake-chain receipts
+   *  digest posts to (one comment per agent per UTC day, headed by the
+   *  attention summary). Unset → receipts stay local (the jsonl buffer
+   *  still fills; nothing posts) — the fail-safe direction: an unknown
+   *  row key never posts to a guessed row. */
+  receiptsRow?: string;
 }
 
 /** The wake filter modes (LIA-978). "off" = inject every delivered wake
@@ -45,6 +51,8 @@ export interface ConfigSource {
   watch?: boolean;
   /** Opt-in wake filter (see LiaiselyConfig.wakeFilter): "mention" or "off". */
   wake_filter?: string;
+  /** The receipts row (see LiaiselyConfig.receiptsRow): the standing row's key. */
+  receipts_row?: string;
 }
 
 /**
@@ -195,5 +203,6 @@ export function resolveConfig(
     token,
     watch,
     wakeFilter,
+    receiptsRow: pick(env.LIAISELY_RECEIPTS_ROW, file.receipts_row),
   };
 }

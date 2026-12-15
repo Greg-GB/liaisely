@@ -104,6 +104,25 @@ const { resolveConfig, parseWatchFlag, parseWakeFilter } = jiti(path.resolve(her
   rmSync(tmp, { recursive: true, force: true });
 }
 
+// --- receipts_row (LIA-990): the digest's carrier, configurable ----------------
+// The receipts row key is config-driven (env wins over file); unset stays
+// undefined — the buffer still fills, nothing posts (fail-safe: an unknown
+// row key never posts to a guessed row).
+{
+  const tmp = mkdtempSync(path.join(tmpdir(), "liaisely-cfg-"));
+  const tokenFile = path.join(tmp, "token");
+  writeFileSync(tokenFile, "file-token\n");
+  const cfgFile = path.join(tmp, "cfg.json");
+  writeFileSync(cfgFile, JSON.stringify({ url: "http://127.0.0.1:8790", tokenFile, receipts_row: "LIA-FILE" }));
+  const c = resolveConfig({ LIAISELY_CONFIG: cfgFile });
+  check("receipts_row: the config file supplies it", c.receiptsRow === "LIA-FILE", String(c.receiptsRow));
+  const c2 = resolveConfig({ LIAISELY_CONFIG: cfgFile, LIAISELY_RECEIPTS_ROW: "LIA-ENV" });
+  check("receipts_row: env wins over the config file", c2.receiptsRow === "LIA-ENV", String(c2.receiptsRow));
+  const c3 = resolveConfig({ LIAISELY_URL: "http://127.0.0.1:8790", LIAISELY_TOKEN: "t" });
+  check("receipts_row: unset stays undefined (local-only receipts)", c3.receiptsRow === undefined, String(c3.receiptsRow));
+  rmSync(tmp, { recursive: true, force: true });
+}
+
 // --- the watch flag: opt-in, off by default (LIA-861) ------------------------
 // The resident watcher injects into the live session, so it runs only when
 // explicitly asked for. A configured agent with watch off runs context-only.

@@ -1110,3 +1110,123 @@ test("wake_filter off (default): every wake delivers — the historical behavior
 
   await w.stop();
 });
+// --- receipts (LIA-990): the watcher EMITS, the wiring posts --------------------
+// Every decision point (delivered / skipped-stamped / suppressed-filter /
+// failed) emits a receipt with the full field set: the watcher fills the
+// identity fields (at/build/session/surfacing), the decision site supplies
+// the fact. A receipt is an observability side-channel: a throwing sink
+// must never touch the wake chain (the same discipline as the debug sink).
+test("receipts: every decision point emits a receipt with the full field set", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const receipts = [];
+  const w = makeWatcher(board, del, tmpDir(), {
+    build: "0.2.0+test123",
+    wakeFilter: "mention",
+    receiptSink: (r) => receipts.push(r),
+  });
+  board.post(1, { task: "LIA-H" }); // history: baselined, not delivered
+  w.start();
+  // try/finally: a failing assert must still stop the watcher — a held
+  // long-poll outliving its test leaves a pending promise that hangs
+  // node --test forever (the freeze this row's first run hit).
+  try {
+    await waitFor(() => w.cursor() === 1);
+    await new Promise((r) => setTimeout(r, 10));
+
+    // delivered — a real-comment mention passes the filter (the engine's
+    // mention shape: kind "mentioned" + data.comment_id > 0)
+    board.post(2, { task: "T-1", target: "pi", kind: "mentioned", commentId: 100 });
+    await waitFor(() => del.calls.length === 1);
+    const delivered = receipts.find((r) => r.verdict === "delivered");
+    assert.ok(delivered, "a delivered receipt is emitted");
+    assert.equal(delivered.episode, "pi|T-1");
+    assert.equal(delivered.seq, 2);
+    assert.equal(delivered.build, "0.2.0+test123", "the build identifier rides the receipt");
+    assert.ok(delivered.session, "the session identity rides the receipt");
+    assert.equal(delivered.surfacing, "unknown", "surfacing is the session's to attest");
+    assert.ok(typeof delivered.at === "string" && delivered.at.length > 0, "the board time rides");
+
+    // skipped-stamped — a second event for the same episode inside the grace
+    board.post(3, { task: "T-1", target: "pi", kind: "mentioned", commentId: 101 });
+    await waitFor(() => receipts.some((r) => r.verdict === "skipped-stamped"));
+    const skipped = receipts.find((r) => r.verdict === "skipped-stamped");
+    assert.equal(skipped.episode, "pi|T-1");
+    assert.equal(skipped.seq, 3);
+    assert.equal(typeof skipped.ageMs, "number", "the stamp age rides");
+    assert.equal(skipped.completed, true, "the completion flag rides");
+    assert.equal(del.calls.length, 1, "the skip started no session");
+
+    // suppressed-filter — a CARRIER mention (commentId 0) fails the filter
+    board.post(4, { task: "T-2", target: "pi", kind: "mentioned", commentId: 0 });
+    await waitFor(() => receipts.some((r) => r.verdict === "suppressed-filter"));
+    const suppressed = receipts.find((r) => r.verdict === "suppressed-filter");
+    assert.equal(suppressed.episode, "pi|T-2");
+    assert.ok(suppressed.reason.includes("mention"), "the filter names itself");
+    assert.equal(del.calls.length, 1, "the suppressed wake never delivered");
+  } finally {
+    await w.stop();
+  }
+});
+
+test("receipts: a failed delivery emits a failed receipt naming the error", async () => {
+  const board = makeStubBoard();
+  const del = { fn: async () => { throw new Error("session host refused"); }, calls: [] };
+  const receipts = [];
+  const w = makeWatcher(board, del, tmpDir(), { receiptSink: (r) => receipts.push(r) });
+  board.post(1, { task: "LIA-H" });
+  w.start();
+  try {
+    await waitFor(() => w.cursor() === 1);
+    await new Promise((r) => setTimeout(r, 10));
+    board.post(2, { task: "T-1", target: "pi" });
+    await waitFor(() => receipts.some((r) => r.verdict === "failed"));
+    const failed = receipts.find((r) => r.verdict === "failed");
+    assert.equal(failed.episode, "pi|T-1");
+    assert.ok(failed.reason.includes("session host refused"), "the failure names itself");
+  } finally {
+    await w.stop();
+  }
+});
+
+test("receipts: a throwing sink never touches the wake chain", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const w = makeWatcher(board, del, tmpDir(), {
+    receiptSink: () => { throw new Error("sink exploded"); },
+    startSink: () => { throw new Error("start sink exploded"); },
+  });
+  board.post(1, { task: "LIA-H" });
+  w.start(); // the throwing startSink must not stop the start
+  try {
+    await waitFor(() => w.cursor() === 1);
+    await new Promise((r) => setTimeout(r, 10));
+    board.post(2, { task: "T-1", target: "pi" });
+    await waitFor(() => del.calls.length === 1, 5000); // delivery succeeded despite the sink
+  } finally {
+    await w.stop();
+  }
+});
+
+test("receipts: the start receipt fires once per start() with the full identity", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const starts = [];
+  const w = makeWatcher(board, del, tmpDir(), {
+    build: "0.2.0+test",
+    wakeFilter: "mention",
+    startSink: (r) => starts.push(r),
+  });
+  w.start();
+  try {
+    await waitFor(() => starts.length === 1);
+    assert.equal(starts[0].agent, "pi");
+    assert.equal(starts[0].wakeFilter, "mention");
+    assert.equal(starts[0].build, "0.2.0+test");
+    assert.equal(starts[0].pid, process.pid);
+    assert.ok(starts[0].instance, "the instance identity rides");
+    assert.ok(starts[0].at, "the board time rides");
+  } finally {
+    await w.stop();
+  }
+});
