@@ -720,6 +720,67 @@ func TestPollerEventTailUsesArtifactURLRepo(t *testing.T) {
 	}
 }
 
+// The event tail honors the board binding too (the second wiring of
+// the precedence law): a bound board's URL-less ref, re-checked by a
+// task event, observes the BOARD's repo, never the configured one.
+// The wrong-repo fact is sticky (merged is terminal), so a
+// configured-repo answer here is the wrong-repo signature — the
+// configured repo must not answer for a bound board's ref on ANY
+// wiring. Mirrors the sweep's board-binding regression on the
+// event-tail path.
+func TestPollerEventTailBoardRepoBinding(t *testing.T) {
+	e := newPenvBase(t) // board "t" + task LIA-1, claimed by a1
+
+	// The board's binding (the operator's act — the direct store write
+	// here; the setter surface has its own tests): board t binds
+	// acme/bbb, while the configured repo is acme/aaa.
+	if err := store.WriteTx(e.ctx, e.db, func(tx *sql.Tx) error {
+		return store.SetBoardGitHubRepo(e.ctx, tx, e.board, "acme/bbb")
+	}); err != nil {
+		t.Fatalf("set board repo: %v", err)
+	}
+	// The URL-less ref (the URL-less construction).
+	e.patchArtifact(t, "2")
+
+	var wrongHits, rightHits atomic.Int64
+	e.attachWith(t, "acme/aaa", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/aaa/pulls/2":
+			wrongHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			io.WriteString(w, `{"number":2,"state":"closed","merged":true,"merged_at":"2026-12-13T17:14:11Z","merge_commit_sha":"deadbee"}`)
+		case "/repos/acme/bbb/pulls/2":
+			rightHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			io.WriteString(w, `{"number":2,"state":"open","merged":false}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"message":"not found"}`)
+		}
+	})
+
+	cursor, err := store.LastSeq(e.ctx, e.db)
+	if err != nil {
+		t.Fatalf("last seq: %v", err)
+	}
+	if _, err := e.core.AddComment(e.ctx, e.board, e.task, "pushed", "", "a1"); err != nil {
+		t.Fatalf("comment: %v", err)
+	}
+	e.p.eventsSince(e.ctx, &cursor)
+
+	rows := e.facts(t)
+	if len(rows) != 1 || rows[0].State != model.PRStateOpen || rows[0].MergeCommit != "" {
+		state, commit := "none", ""
+		if len(rows) == 1 {
+			state, commit = rows[0].State, rows[0].MergeCommit
+		}
+		t.Fatalf("facts: state=%s merge_commit=%s — want open/\"\" from acme/bbb (board t binds it); the configured repo must not answer for it (merged/deadbee is the wrong-repo signature, and it is sticky)", state, commit)
+	}
+	if wrongHits.Load() != 0 || rightHits.Load() != 1 {
+		t.Fatalf("hits: configured repo %d, board repo %d — want 0, 1", wrongHits.Load(), rightHits.Load())
+	}
+}
+
 // The board repo binding (the URL-less half of the cross-repo law):
 // two boards, two repos, colliding refs, NO artifact URLs — each
 // board's fact must come from its OWN board's repo. The configured
