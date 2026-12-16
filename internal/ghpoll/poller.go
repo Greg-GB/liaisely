@@ -427,12 +427,19 @@ func (p *Poller) eventsSince(ctx context.Context, cursor *int64) {
 	}
 	term := p.terminalSet(ctx)  // M13, LIA-540: terminal refs are never re-read
 	seen := make(map[prID]bool) // M13, LIA-554: this pass's dedup
+	// The board bindings ride this pass's refs: the event tail resolves
+	// repos by the sweep's law (URL > board > configured), so the refs
+	// carry each board's github_repo. One read per board per pass (a
+	// burst on one board is one board read — the dedup's spirit), live
+	// per pass: repointing a board needs no restart, same law as the
+	// sweep's join.
+	bindings := make(map[string]string)
 	for _, ev := range evs {
 		*cursor = ev.Seq
 		if ev.TaskKey == nil || *ev.TaskKey == "" {
 			continue // board-level event (board-created, workflow-set): no task
 		}
-		for _, r := range p.taskRefs(ctx, ev.Board, *ev.TaskKey) {
+		for _, r := range p.taskRefs(ctx, ev.Board, *ev.TaskKey, bindings) {
 			if term[idOf(r)] || seen[idOf(r)] {
 				continue
 			}
@@ -444,8 +451,15 @@ func (p *Poller) eventsSince(ctx context.Context, cursor *int64) {
 
 // taskRefs is one task's kind="pr" artifact refs (nil when the task has
 // none — the common case — or has gone away: a deleted task's events
-// stay in the log, the row does not).
-func (p *Poller) taskRefs(ctx context.Context, board, key string) []store.PRArtifactRef {
+// stay in the log, the row does not). The refs carry the board's
+// github_repo binding (bindings caches one read per board per pass):
+// the resolution law is a pure function of the ref on EVERY wiring —
+// the sweep's join (ListPRArtifactRefs) and this tail alike — so a
+// URL-less ref on a bound board observes the BOARD's repo, never the
+// configured one. The wrong-repo fact would be sticky (merged is
+// terminal — the sweep would never re-read it), so the binding has to
+// ride the refs here too, not just the sweep's source.
+func (p *Poller) taskRefs(ctx context.Context, board, key string, bindings map[string]string) []store.PRArtifactRef {
 	t, err := store.GetTaskByBoardKey(ctx, p.db, board, key)
 	if err != nil || t == nil {
 		if err != nil {
@@ -453,10 +467,21 @@ func (p *Poller) taskRefs(ctx context.Context, board, key string) []store.PRArti
 		}
 		return nil
 	}
+	boardRepo, ok := bindings[board]
+	if !ok {
+		boardRepo = ""
+		b, berr := store.GetBoard(ctx, p.db, board)
+		if berr != nil {
+			p.log.Warn("github poller: board lookup", "board", board, "err", berr)
+		} else if b != nil {
+			boardRepo = b.GitHubRepo
+		}
+		bindings[board] = boardRepo
+	}
 	var out []store.PRArtifactRef
 	for _, a := range t.Artifacts {
 		if a.Kind == "pr" {
-			out = append(out, store.PRArtifactRef{Board: board, Task: key, PR: a.Ref, URL: a.URL})
+			out = append(out, store.PRArtifactRef{Board: board, Task: key, PR: a.Ref, URL: a.URL, BoardRepo: boardRepo})
 		}
 	}
 	return out
