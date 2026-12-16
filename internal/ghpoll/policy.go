@@ -196,9 +196,17 @@ type Gate interface {
 // operational log lines — an anomaly the operator must see is a warn
 // from the gate; the standard refusal line is the policy's, at debug).
 type GateInput struct {
-	Board   string
-	Task    string
-	PR      string
+	Board string
+	Task  string
+	PR    string
+	// Repo — the repo this evaluation's PR lives in: resolved from
+	// the artifact URL when the URL names one, else the configured
+	// repo (the policy resolves it once, with the input). Every
+	// GitHub read of the chain (the files read, the check runs) and
+	// the merge act itself run against it — never the configured
+	// repo blindly (a cross-repo artifact must never gate or merge
+	// against the wrong repo's PR).
+	Repo    string
 	TaskRow *store.TaskRow
 	// PRFact — the task's PR fact for the PR under evaluation, loaded
 	// ONCE by the policy with the row (transaction-fresh for this
@@ -422,6 +430,18 @@ func reviewDecisionClassOf(t *store.TaskRow) string {
 	return d.Class
 }
 
+// evalRepo is the repo one gate evaluation reads against: the
+// evaluation's resolved repo (the production path — consider always
+// sets it, from the artifact URL when the URL names one and the
+// configured repo otherwise), else the gate's configured repo (the
+// standalone evaluation path, where no input carries the resolution).
+func evalRepo(in *GateInput, configured string) string {
+	if in.Repo != "" {
+		return in.Repo
+	}
+	return configured
+}
+
 // prOpenGate: the PR is open (a closed PR — merged or not — refuses;
 // the act is one-shot).
 type prOpenGate struct{}
@@ -535,7 +555,7 @@ func (g diffBoundLinesGate) Eval(ctx context.Context, in *GateInput) (bool, stri
 			return false, "file-list read failed (" + in.FilesReadErr + ")"
 		}
 		var err error
-		files, _, err = g.read.GetPullFiles(ctx, g.repo, in.Pull.Number)
+		files, _, err = g.read.GetPullFiles(ctx, evalRepo(in, g.repo), in.Pull.Number)
 		if err != nil {
 			class := model.PRErrorUnreachable
 			if pe := IsPollError(err); pe != nil {
@@ -736,7 +756,7 @@ func (g sensitivePathsGate) Eval(ctx context.Context, in *GateInput) (bool, stri
 			return false, "file-list read failed (" + in.FilesReadErr + ")"
 		}
 		var err error
-		files, _, err = g.read.GetPullFiles(ctx, g.repo, in.Pull.Number)
+		files, _, err = g.read.GetPullFiles(ctx, evalRepo(in, g.repo), in.Pull.Number)
 		if err != nil {
 			class := model.PRErrorUnreachable
 			if pe := IsPollError(err); pe != nil {
@@ -785,7 +805,7 @@ func (g ciGatesGate) Eval(ctx context.Context, in *GateInput) (bool, string) {
 		in.Log.Warn("auto-merge policy: PR without a head SHA", "board", in.Board, "task", in.Task, "pr", in.PR)
 		return false, "PR without a head SHA"
 	}
-	runs, _, err := g.read.GetCheckRuns(ctx, g.repo, in.Pull.HeadSHA)
+	runs, _, err := g.read.GetCheckRuns(ctx, evalRepo(in, g.repo), in.Pull.HeadSHA)
 	if err != nil {
 		class := model.PRErrorUnreachable
 		if pe := IsPollError(err); pe != nil {
@@ -969,7 +989,12 @@ func NewPolicy(cfg Config, db store.Queryer, core *logic.Core, log *slog.Logger)
 // case, not an incident; the gate's own voice carries the operator-
 // visible warns) and nothing else.
 func (p *Policy) consider(ctx context.Context, r store.PRArtifactRef, pr *Pull, files []logic.FileDelta, filesReadErr string) {
-	in := &GateInput{Board: r.Board, Task: r.Task, PR: r.PR, Pull: pr, Log: p.log, Files: files, FilesReadErr: filesReadErr}
+	// The repo this evaluation lives in: the artifact URL's repo when
+	// the URL names one, else the configured repo. Every paid gate
+	// read and the merge act run against it (GateInput.Repo) — the
+	// configured repo is the fallback, never a blind override.
+	repo := resolveRepo(p.repo, r, p.log)
+	in := &GateInput{Board: r.Board, Task: r.Task, PR: r.PR, Repo: repo, Pull: pr, Log: p.log, Files: files, FilesReadErr: filesReadErr}
 	t, err := store.GetTaskByBoardKey(ctx, p.db, r.Board, r.Task)
 	if err != nil {
 		p.log.Warn("auto-merge policy: task lookup", "board", r.Board, "task", r.Task, "err", err)
@@ -1045,7 +1070,7 @@ func (p *Policy) consider(ctx context.Context, r store.PRArtifactRef, pr *Pull, 
 	if proofUsed == "" {
 		proofUsed = model.AutoMergeProofBar
 	}
-	p.mergeAndAudit(ctx, r, pr, proofUsed, t.Status)
+	p.mergeAndAudit(ctx, r, repo, pr, proofUsed, t.Status)
 }
 
 // recordRefusal surfaces a gate refusal on the row (M13, LIA-367): the
@@ -1072,7 +1097,9 @@ func (p *Policy) recordRefusal(ctx context.Context, r store.PRArtifactRef, reaso
 const mergeFailureQuietWindow = 5 * time.Minute
 
 // mergeAndAudit is the act and its trail: the merge (the squash method,
-// the repo's convention), then the audit event (the ACT, actor
+// the repo's convention) against the evaluation's resolved repo (repo —
+// the artifact URL's repo when the URL names one, never the configured
+// repo blindly), then the audit event (the ACT, actor
 // MergeActor) and the merged fact (the OBSERVATION, actor PollerActor —
 // its open→merged transition is the wake the assignee closes out with
 // the evidence note, like any other merge). proof is the proof that
@@ -1080,13 +1107,13 @@ const mergeFailureQuietWindow = 5 * time.Minute
 // data. role is the row's status at the act (R4's audit: the role the
 // merge came from — the active role, or the review role for the
 // agent-class admission).
-func (p *Policy) mergeAndAudit(ctx context.Context, r store.PRArtifactRef, pr *Pull, proof, role string) {
+func (p *Policy) mergeAndAudit(ctx context.Context, r store.PRArtifactRef, repo string, pr *Pull, proof, role string) {
 	ref, err := parseIntRef(r.PR)
 	if err != nil {
 		p.log.Warn("auto-merge policy: non-numeric pr ref", "board", r.Board, "task", r.Task, "ref", r.PR)
 		return
 	}
-	sha, err := p.merge.MergePull(ctx, p.repo, ref)
+	sha, err := p.merge.MergePull(ctx, repo, ref)
 	if err != nil {
 		// A failed merge changes nothing on the board: no fact, no
 		// version bump, no wake. The row stays in the owner's queue;
@@ -1108,7 +1135,7 @@ func (p *Policy) mergeAndAudit(ctx context.Context, r store.PRArtifactRef, pr *P
 			message = me.Message
 		}
 		p.log.Warn("auto-merge policy: merge failed", "board", r.Board, "task", r.Task, "pr", r.PR,
-			"class", class, "repo", p.repo, "status", status, "message", message)
+			"class", class, "repo", repo, "status", status, "message", message)
 		recent, err := p.core.AutoMergeFailedRecently(ctx, r.Board, r.PR, class, mergeFailureQuietWindow)
 		if err != nil {
 			p.log.Warn("auto-merge policy: failure window read", "board", r.Board, "task", r.Task, "pr", r.PR, "err", err)

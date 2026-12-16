@@ -53,8 +53,12 @@ const (
 // Config is the poller's opt-in configuration. A zero Config is OFF.
 type Config struct {
 	Token string // the operator's PAT (env LIAISELY_GITHUB_TOKEN at serve start; rotation = env change + restart, §4)
-	// Repo is the owner/repo the poller watches (one repo per
-	// deployment, design §6): REQUIRED when the poller is enabled —
+	// Repo is the owner/repo the poller is CONFIGURED with (design
+	// §6): the fallback repo for artifacts that carry no URL (the
+	// single-repo construction), the auto-link's discovery scope and
+	// the issue bridge's repo. A kind="pr" artifact whose URL names
+	// a github.com repo is observed (and merged) against the URL's
+	// repo, never this one. REQUIRED when the poller is enabled —
 	// there is no default, so a credential without a named repo is a
 	// startup refusal (api.New) and can never watch the wrong repo.
 	Repo     string
@@ -320,6 +324,15 @@ func (p *Poller) slowTick(ctx context.Context) {
 	}
 }
 
+// prID is the identity a PR fact is stored under (board, task, PR
+// ref): the sweep, the event tail and the comment sweep key their
+// terminal and dedup sets by it. The artifact URL is NOT part of the
+// identity — the same fact row serves the ref whatever URL carries
+// it; the URL only decides WHICH repo answers the query.
+type prID struct{ board, task, pr string }
+
+func idOf(r store.PRArtifactRef) prID { return prID{r.Board, r.Task, r.PR} }
+
 // sweep is the safety net (design §2): every PR-carrying task, one check
 // per PR — except the terminal refs (M13, LIA-540): a ref whose latest
 // observed state is terminal (merged, closed) is never re-read. Returns
@@ -336,7 +349,7 @@ func (p *Poller) sweep(ctx context.Context) (checked, terminal, rolled int) {
 		if ctx.Err() != nil {
 			return
 		}
-		if term[r] {
+		if term[idOf(r)] {
 			terminal++
 			continue
 		}
@@ -356,16 +369,16 @@ func (p *Poller) sweep(ctx context.Context) (checked, terminal, rolled int) {
 // state) is NOT terminal — the failure is transient and the next read
 // may well succeed. A query failure degrades to reading everything
 // (the old behavior — stickiness must not blind the poller).
-func (p *Poller) terminalSet(ctx context.Context) map[store.PRArtifactRef]bool {
+func (p *Poller) terminalSet(ctx context.Context) map[prID]bool {
 	states, err := store.ListPRFactStates(ctx, p.db)
 	if err != nil {
 		p.log.Warn("github poller: fact states", "err", err)
 		return nil
 	}
-	out := make(map[store.PRArtifactRef]bool, len(states))
+	out := make(map[prID]bool, len(states))
 	for _, s := range states {
 		if s.State == model.PRStateMerged || s.State == model.PRStateClosed {
-			out[store.PRArtifactRef{Board: s.Board, Task: s.TaskKey, PR: s.PRRef}] = true
+			out[prID{s.Board, s.TaskKey, s.PRRef}] = true
 		}
 	}
 	return out
@@ -412,18 +425,18 @@ func (p *Poller) eventsSince(ctx context.Context, cursor *int64) {
 		p.log.Warn("github poller: event tail", "err", err)
 		return
 	}
-	term := p.terminalSet(ctx)                 // M13, LIA-540: terminal refs are never re-read
-	seen := make(map[store.PRArtifactRef]bool) // M13, LIA-554: this pass's dedup
+	term := p.terminalSet(ctx)  // M13, LIA-540: terminal refs are never re-read
+	seen := make(map[prID]bool) // M13, LIA-554: this pass's dedup
 	for _, ev := range evs {
 		*cursor = ev.Seq
 		if ev.TaskKey == nil || *ev.TaskKey == "" {
 			continue // board-level event (board-created, workflow-set): no task
 		}
 		for _, r := range p.taskRefs(ctx, ev.Board, *ev.TaskKey) {
-			if term[r] || seen[r] {
+			if term[idOf(r)] || seen[idOf(r)] {
 				continue
 			}
-			seen[r] = true
+			seen[idOf(r)] = true
 			p.check(ctx, r)
 		}
 	}
@@ -443,15 +456,18 @@ func (p *Poller) taskRefs(ctx context.Context, board, key string) []store.PRArti
 	var out []store.PRArtifactRef
 	for _, a := range t.Artifacts {
 		if a.Kind == "pr" {
-			out = append(out, store.PRArtifactRef{Board: board, Task: key, PR: a.Ref})
+			out = append(out, store.PRArtifactRef{Board: board, Task: key, PR: a.Ref, URL: a.URL})
 		}
 	}
 	return out
 }
 
-// check is one PR observation: one GitHub GET, one engine report. A
-// failure class is reported as an ERROR observation (row only — no state
-// change, no wake; design §5) and steers the interval.
+// check is one PR observation: one GitHub GET, one engine report. The
+// query repo is resolved per artifact (resolveRepo): the artifact URL's
+// repo when it names one, else the configured repo — a cross-repo ref
+// never queries the configured repo. A failure class is reported as an
+// ERROR observation (row only — no state change, no wake; design §5)
+// and steers the interval.
 func (p *Poller) check(ctx context.Context, r store.PRArtifactRef) {
 	ref, err := strconv.Atoi(r.PR)
 	if err != nil {
@@ -460,7 +476,8 @@ func (p *Poller) check(ctx context.Context, r store.PRArtifactRef) {
 		p.log.Warn("github poller: non-numeric pr ref", "board", r.Board, "task", r.Task, "ref", r.PR)
 		return
 	}
-	pr, rate, err := p.client.GetPull(ctx, p.repo, ref)
+	repo := resolveRepo(p.repo, r, p.log)
+	pr, rate, err := p.client.GetPull(ctx, repo, ref)
 	if err != nil {
 		pe := IsPollError(err)
 		class := model.PRErrorUnreachable
@@ -518,7 +535,7 @@ func (p *Poller) check(ctx context.Context, r store.PRArtifactRef) {
 	var files []logic.FileDelta // the sweep's ONE paid files read (posture on, open PR with a head) — names + the per-file line shares
 	var filesReadErr string     // its failure class (the gate inherits it, no second read)
 	if rep.State == model.PRStateOpen && pr.HeadSHA != "" {
-		p.observeCheck(ctx, r, pr.HeadSHA)
+		p.observeCheck(ctx, r, repo, pr.HeadSHA)
 		// The diff observation (R2, LIA-725): the routing's facts (the
 		// changed files, the diff size, the commit authors) — the same
 		// open-PR-only law (a terminal PR's half gates nothing).
@@ -539,7 +556,7 @@ func (p *Poller) check(ctx context.Context, r store.PRArtifactRef) {
 		// check-runs read (whose failure the interval law excludes).
 		if p.policy != nil && p.policy.On() {
 			var err error
-			files, _, err = p.client.GetPullFiles(ctx, p.repo, ref)
+			files, _, err = p.client.GetPullFiles(ctx, repo, ref)
 			if err != nil {
 				class := model.PRErrorUnreachable
 				if pe := IsPollError(err); pe != nil {
@@ -549,7 +566,7 @@ func (p *Poller) check(ctx context.Context, r store.PRArtifactRef) {
 				files = nil
 				filesReadErr = class
 			}
-			p.observeDiff(ctx, r, pr, fileNames(files))
+			p.observeDiff(ctx, r, repo, pr, fileNames(files))
 		}
 	}
 	// The policy's turn: the observation landed (the fact is the
@@ -575,8 +592,8 @@ func (p *Poller) check(ctx context.Context, r store.PRArtifactRef) {
 // failure class and reports nothing, and steers no interval: the state
 // observation already succeeded (GitHub was reachable), and the check
 // half simply stays as it was.
-func (p *Poller) observeCheck(ctx context.Context, r store.PRArtifactRef, sha string) {
-	runs, _, err := p.client.GetCheckRuns(ctx, p.repo, sha)
+func (p *Poller) observeCheck(ctx context.Context, r store.PRArtifactRef, repo, sha string) {
+	runs, _, err := p.client.GetCheckRuns(ctx, repo, sha)
 	if err != nil {
 		pe := IsPollError(err)
 		class := model.PRErrorUnreachable
@@ -645,7 +662,7 @@ func fileNames(fs []logic.FileDelta) []string {
 // degrade; they steer NOTHING (the auxiliary-read law: the
 // check-runs failure precedent — the interval is the CORE read's
 // signal, and the core read succeeded to get here).
-func (p *Poller) observeDiff(ctx context.Context, r store.PRArtifactRef, pr *Pull, files []string) {
+func (p *Poller) observeDiff(ctx context.Context, r store.PRArtifactRef, repo string, pr *Pull, files []string) {
 	ref, err := strconv.Atoi(r.PR)
 	if err != nil {
 		return // non-numeric ref: check() already logged it
@@ -666,7 +683,7 @@ func (p *Poller) observeDiff(ctx context.Context, r store.PRArtifactRef, pr *Pul
 	if old != nil && old.HeadSHA == pr.HeadSHA {
 		return
 	}
-	authors, _, err := p.client.GetPullAuthors(ctx, p.repo, ref)
+	authors, _, err := p.client.GetPullAuthors(ctx, repo, ref)
 	if err != nil {
 		// The atomic-half law: no authors read, no report (a partial
 		// half is a false observation — the absent half is the honest

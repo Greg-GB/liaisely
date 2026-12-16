@@ -75,7 +75,9 @@ workable variant.
   `X-RateLimit-Remaining < 100`. Hand-rolled (stdlib `net/http` +
   `encoding/json`, no new dependencies). **Opt-in by law:**
   `LIAISELY_GITHUB_TOKEN` = the token's value, `LIAISELY_GITHUB_REPO`
-  = the repo it watches — token unset = zero outbound calls; token set
+  = the repo it watches BY DEFAULT — an artifact whose URL names a
+  github.com repo is observed against the URL's repo (§6) — token
+  unset = zero outbound calls; token set
   with no named repo = a startup refusal. Activation is gated on the
   operator (`docs/operations.md` §3). The poller reports into the same
   pr-fact store as `board-poller` (not an agent: no roster row, no
@@ -154,15 +156,18 @@ assignee stays in the durable event log and delivers on revival.
 - **The merge act:** the poller's OWN credential, single-credential
   mode — the same `LIAISELY_GITHUB_TOKEN` (classic `repo`) or the App
   installation token. Unset = the policy never constructs, and the
-  read client can never merge. The blast radius is the one repo's
-  pull-request write scope — not the owner-wide identity, not
-  `contents: write`.
+  read client can never merge. The blast radius is the credential's
+  pull-request write scope — one repo under the single-repo
+  construction, every repo the credential reaches once artifacts name
+  them (§6) — not the owner-wide identity, not `contents: write`.
 - **GitHub App: considered, deferred.** The seam is in place
   (`ghpoll.Client` holds an opaque bearer token; `New` is the only
-  credential-construction point). At one repo, one user, read-only an
-  App adds machinery (JWT RS256 signing, hourly refresh) and a
-  stronger secret. Revisit at a second repo/user or when app-level
-  attribution is wanted.
+  credential-construction point). Cross-repo observation (§6) needs no
+  new credential machinery under one owner: the client is
+  repo-agnostic (the repo is per-call), so a single classic PAT
+  reaches every repo that owner can see. The App's per-repo
+  installation tokens are the durable path at a SECOND owner/user —
+  revisit then, or when app-level attribution is wanted.
 
 ## 5. Failure modes — every one degrades to the convention loop
 
@@ -190,8 +195,21 @@ assignee stays in the durable event log and delivers on revival.
 - **No diff parsing, no comment scraping** beyond the PR's own
   description `body` (the auto-link's citation source), no head-repo
   tracking.
-- **One repo per deployment.** `LIAISELY_GITHUB_REPO` names it; a
-  poller credential without a named repo is a startup refusal.
+- **One configured repo, many observed repos — no repo registry.**
+  `LIAISELY_GITHUB_REPO` names the DEFAULT repo; a poller credential
+  without a named repo is a startup refusal. An artifact whose URL
+  names a github.com PR (`https://github.com/OWNER/REPO/pull/N`) is
+  observed — checks, comments, gates and the merge act included —
+  against the URL's repo: the credential's reach is the boundary, not
+  the configured repo. An artifact WITHOUT a URL keeps the
+  single-repo behavior (the configured repo answers — every historical
+  row's construction); a URL that is not a github.com PR URL falls
+  back to the configured repo with a warn log, never a silent skip.
+  The artifact ref is the fact's identity — a URL number that differs
+  from the ref is logged, the ref stands. What is NOT built: a repo
+  registry, per-repo credentials or pollers (one credential serves
+  every repo it can reach, §4), and cross-repo auto-link discovery
+  (the listing stays scoped to the configured repo).
 - **No poller control surface for tasks or agents.** The poller is an
   operator component with an env-var opt-in.
 

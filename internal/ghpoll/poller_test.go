@@ -112,10 +112,32 @@ func (e *penv) patchArtifact(t *testing.T, ref string) {
 	}
 }
 
+// patchArtifactURL sets the row's kind="pr" artifact with a URL — the
+// cross-repo identity: the URL names the repo the PR lives in, which
+// need not be the poller's configured one.
+func (e *penv) patchArtifactURL(t *testing.T, ref, url string) {
+	t.Helper()
+	st, err := e.core.GetTask(e.ctx, e.board, e.task, "")
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	arts := []model.Artifact{{Kind: "pr", Ref: ref, URL: url}}
+	if _, err := e.core.PatchTask(e.ctx, e.board, e.task,
+		logic.TaskPatch{Artifacts: &arts}, &st.Task.Version, "a1"); err != nil {
+		t.Fatalf("patch artifacts: %v", err)
+	}
+}
+
 // attach points the poller's client at a stub GitHub: the wrapper
 // counts the hit and sets a healthy rate header, and handle writes the
 // answer (code + body).
 func (e *penv) attach(t *testing.T, handle func(w http.ResponseWriter, r *http.Request)) {
+	e.attachWith(t, "", handle)
+}
+
+// attachWith is attach with a configured repo: the cross-repo tests
+// watch one repo while the artifact's URL names another.
+func (e *penv) attachWith(t *testing.T, repo string, handle func(w http.ResponseWriter, r *http.Request)) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.hits.Add(1)
@@ -124,7 +146,7 @@ func (e *penv) attach(t *testing.T, handle func(w http.ResponseWriter, r *http.R
 	}))
 	t.Cleanup(srv.Close)
 	e.gh = srv.URL
-	e.p = New(Config{Token: "tok", BaseURL: e.gh, Interval: time.Minute, Fast: time.Second}, e.db, e.core, discardLog())
+	e.p = New(Config{Token: "tok", Repo: repo, BaseURL: e.gh, Interval: time.Minute, Fast: time.Second}, e.db, e.core, discardLog())
 }
 
 // newPenv is the base penv over a stub GitHub answering EVERY request
@@ -277,6 +299,108 @@ func TestPollerSweepErrorObservation(t *testing.T) {
 	}
 	if evs := e.prFactEvents(t); len(evs) != 0 {
 		t.Fatalf("pr-fact events = %d, want 0 (an error observation never wakes)", len(evs))
+	}
+}
+
+// The cross-repo regression (the LIA-1020 shape): the configured repo
+// and the artifact's URL name DIFFERENT repos, and both carry a PR with
+// the same number. The configured repo's PR #2 is merged; the URL's
+// repo's PR #2 is open. The row must get the URL's repo's fact — the
+// configured repo must never answer for an artifact that names another
+// repo (the old behavior queried the configured repo and recorded its
+// merge as this row's fact, before the real PR even existed).
+func TestPollerSweepObservesArtifactURLRepo(t *testing.T) {
+	e := newPenvBase(t)
+	e.patchArtifactURL(t, "2", "https://github.com/acme/bbb/pull/2")
+
+	var wrongHits, rightHits atomic.Int64
+	e.attachWith(t, "acme/aaa", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/aaa/pulls/2":
+			wrongHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			io.WriteString(w, `{"number":2,"state":"closed","merged":true,"merged_at":"2026-12-13T17:14:11Z","merge_commit_sha":"deadbee"}`)
+		case "/repos/acme/bbb/pulls/2":
+			rightHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			io.WriteString(w, `{"number":2,"state":"open","merged":false}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"message":"not found"}`)
+		}
+	})
+
+	e.p.sweep(e.ctx)
+
+	rows := e.facts(t)
+	if len(rows) != 1 {
+		t.Fatalf("facts = %d rows, want 1", len(rows))
+	}
+	if rows[0].State != model.PRStateOpen || rows[0].MergeCommit != "" {
+		t.Fatalf("fact row: %+v — the row was observed against the configured repo instead of the artifact URL's repo", rows[0])
+	}
+	if wrongHits.Load() != 0 {
+		t.Fatalf("the configured repo answered %d reads — a cross-repo ref must never query the configured repo", wrongHits.Load())
+	}
+	if rightHits.Load() != 1 {
+		t.Fatalf("the artifact URL's repo answered %d reads, want 1", rightHits.Load())
+	}
+}
+
+// The no-URL law: an artifact WITHOUT a url is observed against the
+// configured repo (today's behavior, byte-for-byte — the URL is the
+// cross-repo identity, its absence is the single-repo default, never an
+// error class).
+func TestPollerSweepNoURLUsesConfiguredRepo(t *testing.T) {
+	e := newPenvBase(t)
+	e.patchArtifact(t, "42")
+
+	var hits atomic.Int64
+	e.attachWith(t, "acme/aaa", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/aaa/pulls/42" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, openBody)
+	})
+
+	e.p.sweep(e.ctx)
+
+	rows := e.facts(t)
+	if len(rows) != 1 || rows[0].State != model.PRStateOpen {
+		t.Fatalf("facts: %+v", rows)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("configured repo reads = %d, want 1", hits.Load())
+	}
+}
+
+// A URL that is not a github.com PR URL is a data anomaly: the
+// configured repo stands (the no-URL law extended), and the anomaly is
+// logged — the row keeps being observed, never silently blind.
+func TestPollerSweepUnparseableURLFallsBack(t *testing.T) {
+	e := newPenvBase(t)
+	e.patchArtifactURL(t, "42", "https://gitlab.com/acme/bbb/-/merge_requests/42")
+
+	var hits atomic.Int64
+	e.attachWith(t, "acme/aaa", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/aaa/pulls/42" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, openBody)
+	})
+
+	e.p.sweep(e.ctx)
+
+	rows := e.facts(t)
+	if len(rows) != 1 || rows[0].State != model.PRStateOpen {
+		t.Fatalf("facts: %+v", rows)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("configured repo reads = %d, want 1", hits.Load())
 	}
 }
 
@@ -549,6 +673,49 @@ func TestPollerEventTail(t *testing.T) {
 	e.p.eventsSince(e.ctx, &cursor)
 	if e.hits.Load() != 2 {
 		t.Fatalf("hits = %d, want 2 (the superset re-triggers on the poller's own events; the dedup reads once per pass)", e.hits.Load())
+	}
+}
+
+// The event tail honors the artifact URL too: a task event on a
+// cross-repo row re-checks the URL's repo, never the configured one —
+// the same resolution law as the sweep, on the second wiring (the
+// event tail builds its refs from the task row's artifacts).
+func TestPollerEventTailUsesArtifactURLRepo(t *testing.T) {
+	e := newPenvBase(t)
+	e.patchArtifactURL(t, "2", "https://github.com/acme/bbb/pull/2")
+
+	var wrongHits, rightHits atomic.Int64
+	e.attachWith(t, "acme/aaa", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/aaa/pulls/2":
+			wrongHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			io.WriteString(w, `{"number":2,"state":"closed","merged":true,"merged_at":"2026-12-13T17:14:11Z","merge_commit_sha":"deadbee"}`)
+		case "/repos/acme/bbb/pulls/2":
+			rightHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			io.WriteString(w, `{"number":2,"state":"open","merged":false}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"message":"not found"}`)
+		}
+	})
+
+	cursor, err := store.LastSeq(e.ctx, e.db)
+	if err != nil {
+		t.Fatalf("last seq: %v", err)
+	}
+	if _, err := e.core.AddComment(e.ctx, e.board, e.task, "pushed", "", "a1"); err != nil {
+		t.Fatalf("comment: %v", err)
+	}
+	e.p.eventsSince(e.ctx, &cursor)
+
+	rows := e.facts(t)
+	if len(rows) != 1 || rows[0].State != model.PRStateOpen {
+		t.Fatalf("facts: %+v — the event tail observed against the configured repo", rows)
+	}
+	if wrongHits.Load() != 0 || rightHits.Load() != 1 {
+		t.Fatalf("hits: configured repo %d, url repo %d — want 0, 1", wrongHits.Load(), rightHits.Load())
 	}
 }
 

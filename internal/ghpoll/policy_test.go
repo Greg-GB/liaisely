@@ -63,6 +63,9 @@ type autoEnv struct {
 	runs      *atomic.Int64
 	files     *atomic.Int64
 	merges    *atomic.Int64
+	// mergeRepo records the repo (owner/repo) the merge act targeted —
+	// the cross-repo tests pin it (the act follows the artifact URL).
+	mergeRepo atomic.Value
 	logBuf    *bytes.Buffer
 }
 
@@ -130,6 +133,10 @@ func newAutoEnv(t *testing.T, opts ...func(*Config)) *autoEnv {
 		switch {
 		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/pulls/42/merge"):
 			e.merges.Add(1)
+			// The repo the act targeted: /repos/<owner>/<repo>/pulls/42/merge
+			if parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/"); len(parts) >= 6 {
+				e.mergeRepo.Store(parts[1] + "/" + parts[2])
+			}
 			w.WriteHeader(e.mergeCode)
 			io.WriteString(w, e.mergeBody)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pulls/42"):
@@ -183,6 +190,22 @@ func (e *autoEnv) withNoAutoLabel(t *testing.T) {
 	if _, err := e.core.PatchTask(e.ctx, e.board, e.task,
 		logic.TaskPatch{Labels: &[]string{NoAutoLabel}}, &st.Task.Version, "a1"); err != nil {
 		t.Fatalf("patch labels: %v", err)
+	}
+}
+
+// withArtifactURL re-points the row's kind="pr" artifact at a URL —
+// the cross-repo identity: the URL names the repo the PR lives in,
+// which need not be the poller's configured one.
+func (e *autoEnv) withArtifactURL(t *testing.T, url string) {
+	t.Helper()
+	st, err := e.core.GetTask(e.ctx, e.board, e.task, "")
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	arts := []model.Artifact{{Kind: "pr", Ref: "42", URL: url}}
+	if _, err := e.core.PatchTask(e.ctx, e.board, e.task,
+		logic.TaskPatch{Artifacts: &arts}, &st.Task.Version, "a1"); err != nil {
+		t.Fatalf("patch artifacts: %v", err)
 	}
 }
 
@@ -538,6 +561,28 @@ func TestPolicyAllGreenMerges(t *testing.T) {
 	// success touches it not at all.
 	if got := e.p.Interval(); got != time.Minute {
 		t.Fatalf("interval = %v after a green policy run, want the base %v", got, time.Minute)
+	}
+}
+
+// The cross-repo merge act (the acceptance's second half): the row's
+// artifact URL names a DIFFERENT repo than the configured one. The
+// whole chain — the observation and the paid gate reads included —
+// runs against the URL's repo, and the merge act itself targets it:
+// the configured repo must never answer for a cross-repo artifact
+// (the old behavior would merge the configured repo's PR #42).
+func TestPolicyMergeTargetsArtifactURLRepo(t *testing.T) {
+	e := newAutoEnv(t, func(c *Config) { c.Repo = "acme/aaa" })
+	e.withArtifactURL(t, "https://github.com/acme/bbb/pull/42")
+	e.sweep(t)
+
+	if got, _ := e.mergeRepo.Load().(string); got != "acme/bbb" {
+		t.Fatalf("merge act repo = %q, want acme/bbb (the artifact URL's repo — the configured repo must never answer for a cross-repo artifact)", got)
+	}
+	if e.merges.Load() != 1 {
+		t.Fatalf("merge calls = %d, want 1", e.merges.Load())
+	}
+	if f := e.fact(t); f.State != model.PRStateMerged || f.MergeCommit != "aabbcc" {
+		t.Fatalf("fact row: %+v", f)
 	}
 }
 
@@ -1976,7 +2021,7 @@ func TestMergeFailureWindowReadErrorIsAWarning(t *testing.T) {
 	})
 
 	r := store.PRArtifactRef{Board: e.board, Task: e.task, PR: "42"}
-	e.p.policy.mergeAndAudit(e.ctx, r, &Pull{}, model.AutoMergeProofBar, "in_progress")
+	e.p.policy.mergeAndAudit(e.ctx, r, e.p.repo, &Pull{}, model.AutoMergeProofBar, "in_progress")
 
 	if e.merges.Load() != 1 {
 		t.Fatalf("merge attempts = %d, want 1 (the act is attempted)", e.merges.Load())
@@ -2000,7 +2045,7 @@ func TestMergeFailureEventRefusedIsAWarning(t *testing.T) {
 
 	// A key no task row owns: the record cannot find its row.
 	r := store.PRArtifactRef{Board: e.board, Task: "T-NOPE", PR: "42"}
-	e.p.policy.mergeAndAudit(e.ctx, r, &Pull{}, model.AutoMergeProofBar, "in_progress")
+	e.p.policy.mergeAndAudit(e.ctx, r, e.p.repo, &Pull{}, model.AutoMergeProofBar, "in_progress")
 
 	if e.merges.Load() != 1 {
 		t.Fatalf("merge attempts = %d, want 1 (the act is attempted)", e.merges.Load())
