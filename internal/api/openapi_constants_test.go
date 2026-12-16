@@ -119,6 +119,7 @@ func TestOpenAPIConstants(t *testing.T) {
 		string(model.EventAccountTokenRevoked),
 		string(model.EventWorkflowSet),
 		string(model.EventStaleWindowSet),
+		string(model.EventGitHubRepoSet),
 		string(model.EventTaskCreated),
 		string(model.EventTaskMoved),
 		string(model.EventTaskRecurred),

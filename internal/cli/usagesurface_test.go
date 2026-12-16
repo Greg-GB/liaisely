@@ -218,6 +218,8 @@ func TestForeignFlagIsUsageError(t *testing.T) {
 		{[]string{"board", "automerge", "set"}, "version", true},
 		{[]string{"board", "stale", "get"}, "version", true},
 		{[]string{"board", "stale", "set"}, "version", true},
+		{[]string{"board", "github-repo", "get"}, "version", true},
+		{[]string{"board", "github-repo", "set"}, "version", true},
 		// the top-level agent verbs
 		{[]string{"init"}, "version", true},
 		{[]string{"done", "X-1"}, "label", true},

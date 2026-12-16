@@ -44,9 +44,9 @@ func (p *Poller) commentSweep(ctx context.Context) {
 		if err != nil {
 			continue // a non-numeric ref is a data anomaly (the write law forbids it)
 		}
-		// The same repo resolution as the check path: a cross-repo
-		// artifact's comments live in the URL's repo, never the
-		// configured one.
+		// The same repo resolution as the check path (URL > board
+		// binding > configured): a cross-repo artifact's comments
+		// live in the URL's repo, never the wrong one.
 		repo := resolveRepo(p.repo, r, p.log)
 		for _, endpoint := range []string{"issue", "review"} {
 			if ctx.Err() != nil {

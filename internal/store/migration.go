@@ -275,6 +275,9 @@ var schemaObjects = []schemaObject{
 	// v39 — the board-scoped note entity (LIA-748 PR 1): the
 	// engine-authored, append-only record of a done task.
 	tableObject("notes", 39),
+	// v40 — the board's GitHub repo binding: the repo a board's
+	// URL-less PR artifacts are observed against.
+	columnObject("boards", "github_repo", 40),
 }
 
 // verifySchemaObjects checks the manifest at version: every object

@@ -575,11 +575,17 @@ const (
 	// roster stale window (data: field, seconds): the same board-level
 	// event class as auto-merge-bounds-set.
 	EventStaleWindowSet EventKind = "stale-window-set"
-	EventTaskCreated    EventKind = "task-created"
-	EventTaskMoved      EventKind = "task-moved"    // data: from, to, note?, reflex?
-	EventTaskRecurred   EventKind = "task-recurred" // data: parent, run (the LIA-452 spawn reflex: the child key is the task field)
-	EventClaimed        EventKind = "claimed"       // data: ttl_min
-	EventClaimExpired   EventKind = "claim-expired"
+	// EventGitHubRepoSet marks an operator-class write of the board's
+	// GitHub repo binding (LIA-1034, data: field, repo): the repo the
+	// board's URL-less PR artifacts are observed against. "" clears the
+	// binding back to the deployment's configured repo. The same
+	// board-level event class as stale-window-set.
+	EventGitHubRepoSet EventKind = "github-repo-set"
+	EventTaskCreated   EventKind = "task-created"
+	EventTaskMoved     EventKind = "task-moved"    // data: from, to, note?, reflex?
+	EventTaskRecurred  EventKind = "task-recurred" // data: parent, run (the LIA-452 spawn reflex: the child key is the task field)
+	EventClaimed       EventKind = "claimed"       // data: ttl_min
+	EventClaimExpired  EventKind = "claim-expired"
 	// EventCeilingReset — the operator's attempt-ceiling reset (LIA-449,
 	// docs/llm-surfaces.md §4a): the human "resume" decision after the
 	// ops ceiling. data: note (the required reason). The count derivation
@@ -1475,6 +1481,13 @@ type Board struct {
 	// the JSON in that case, so a board without a window is
 	// byte-for-byte the pre-roster-hygiene shape.
 	StaleWindow int64 `json:"stale_window,omitempty"`
+	// GitHubRepo is the board's GitHub repo binding (LIA-1034): the repo
+	// the board's URL-less PR artifacts are observed (and auto-merged)
+	// against — an artifact whose URL names a github.com PR outranks
+	// it. "" = unset — the deployment's configured repo answers,
+	// omitted from the JSON in that case, so a board without a binding
+	// is byte-for-byte the pre-LIA-1034 shape.
+	GitHubRepo string `json:"github_repo,omitempty"`
 	// Members is the board's membership (LIA-446): empty for a mode A
 	// board — omitted from the JSON, byte-for-byte the pre-tiers shape.
 	// On a tiered board the list carries every member (owner, editor,

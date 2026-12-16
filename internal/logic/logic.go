@@ -641,6 +641,7 @@ func boardToModel(b *store.BoardRow) (*model.Board, error) {
 		AutoMergeMaxFiles: b.AutoMergeMaxFiles,
 		AutoMergeMaxLines: b.AutoMergeMaxLines,
 		StaleWindow:       b.StaleWindow,
+		GitHubRepo:        b.GitHubRepo,
 	}, nil
 }
 

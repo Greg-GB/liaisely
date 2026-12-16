@@ -52,6 +52,7 @@ func registerREST(mux *http.ServeMux, s *Server) {
 	boardMux.HandleFunc("PUT /api/v1/boards/{key}/workflow", s.setWorkflow)
 	boardMux.HandleFunc("PUT /api/v1/boards/{key}/automerge", s.setAutoMerge)
 	boardMux.HandleFunc("PUT /api/v1/boards/{key}/stale-window", s.setStaleWindow)
+	boardMux.HandleFunc("PUT /api/v1/boards/{key}/github-repo", s.setGitHubRepo)
 	boardMux.HandleFunc("POST /api/v1/boards/{key}/claim", s.claim) // superset
 	boardMux.HandleFunc("GET /api/v1/boards/{key}/tasks", s.listTasks)
 	boardMux.HandleFunc("POST /api/v1/boards/{key}/tasks", s.createTask)
@@ -429,6 +430,40 @@ func (s *Server) setStaleWindow(w http.ResponseWriter, r *http.Request) {
 		caller = model.CallerAgent
 	}
 	b, err := s.svc.SetStaleWindow(r.Context(), r.PathValue("key"), body.Seconds, ctxAgent(r.Context()), caller)
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, b)
+}
+
+// gitHubRepoBody is the PUT /api/v1/boards/{key}/github-repo body
+// (LIA-1034): the board's repo binding, owner/repo. "" clears the
+// binding back to the deployment's configured repo.
+type gitHubRepoBody struct {
+	Repo string `json:"repo"`
+}
+
+// setGitHubRepo — PUT /api/v1/boards/{key}/github-repo → board. The
+// binding is an observation law (operator-class only, the same class
+// law as the stale window and the automerge bounds); the write is live
+// — the next poller sweep's ref read observes against the new repo, no
+// restart.
+func (s *Server) setGitHubRepo(w http.ResponseWriter, r *http.Request) {
+	var body gitHubRepoBody
+	if err := decodeJSON(r, &body); err != nil {
+		s.writeError(w, model.BadRequest("invalid JSON body: "+err.Error()))
+		return
+	}
+	// Caller class: the same resolution as setAutoMerge — a locked
+	// personal token is the agent class; the shared token and a locked
+	// operator token are the operator class. The client never decides
+	// the law.
+	caller := model.CallerOperator
+	if tokenLocked(r.Context()) && agentKind(r.Context()) != string(model.AgentKindOperator) {
+		caller = model.CallerAgent
+	}
+	b, err := s.svc.SetGitHubRepo(r.Context(), r.PathValue("key"), strings.TrimSpace(body.Repo), ctxAgent(r.Context()), caller)
 	if err != nil {
 		s.writeError(w, err)
 		return

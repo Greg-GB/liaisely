@@ -169,6 +169,8 @@ func (a *App) cmdBoard(args []string) int {
 		return a.cmdBoardAutomerge(rest)
 	case "stale":
 		return a.cmdBoardStale(rest)
+	case "github-repo":
+		return a.cmdBoardGitHubRepo(rest)
 	default:
 		return a.usageFail("board: unknown board subcommand %q", sub)
 	}
@@ -568,6 +570,80 @@ func (a *App) cmdBoardStaleSet(args []string) int {
 		return a.fail(err)
 	}
 	b, err := a.Svc.SetStaleWindow(ctx(), key, int(*seconds), resolveAgent(*agent), model.CallerOperator)
+	if err != nil {
+		return a.fail(err)
+	}
+	return a.emit(b)
+}
+
+// cmdBoardGitHubRepo — the board's GitHub repo binding (LIA-1034): get
+// prints the board (github_repo rides the board shape); set writes it
+// (owner/repo, "" clears the binding back to the deployment's
+// configured repo). The local CLI is the operator's surface (M12,
+// LIA-142): a human at the server host is the operator class by
+// construction. In remote mode the server resolves the class from the
+// token itself.
+func (a *App) cmdBoardGitHubRepo(args []string) int {
+	if len(args) == 0 {
+		return a.usageFail("board github-repo: need get | set")
+	}
+	sub, rest := args[0], args[1:]
+	switch sub {
+	case "help", "--help", "-h":
+		return a.routerHelp()
+	case "get":
+		return a.cmdBoardGitHubRepoGet(rest)
+	case "set":
+		return a.cmdBoardGitHubRepoSet(rest)
+	default:
+		return a.usageFail("board github-repo: unknown subcommand %q", sub)
+	}
+}
+
+func (a *App) cmdBoardGitHubRepoGet(args []string) int {
+	fs := flag.NewFlagSet("board github-repo get", flag.ContinueOnError)
+	db := fs.String("db", defaultDB, "local DB file")
+	board := fs.String("board", "", "board key")
+	if err := parseInterleaved(fs, args); err != nil {
+		return parseExit(err)
+	}
+	if fs.NArg() != 0 {
+		return a.usageFail("board github-repo get: takes no positional arguments (got: %s)", strings.Join(fs.Args(), " "))
+	}
+	if err := a.open(*db); err != nil {
+		return a.fail(err)
+	}
+	key, err := a.resolveBoard(*board)
+	if err != nil {
+		return a.fail(err)
+	}
+	b, err := a.Svc.GetBoard(ctx(), key)
+	if err != nil {
+		return a.fail(err)
+	}
+	return a.emit(b)
+}
+
+func (a *App) cmdBoardGitHubRepoSet(args []string) int {
+	fs := flag.NewFlagSet("board github-repo set", flag.ContinueOnError)
+	db := fs.String("db", defaultDB, "local DB file")
+	board := fs.String("board", "", "board key")
+	repo := fs.String("repo", "", "the board's GitHub repo (owner/repo; \"\" clears the binding back to LIAISELY_GITHUB_REPO)")
+	agent := fs.String("agent", "", "identity")
+	if err := parseInterleaved(fs, args); err != nil {
+		return parseExit(err)
+	}
+	if fs.NArg() != 0 {
+		return a.usageFail("board github-repo set: takes no positional arguments (got: %s)", strings.Join(fs.Args(), " "))
+	}
+	if err := a.open(*db); err != nil {
+		return a.fail(err)
+	}
+	key, err := a.resolveBoard(*board)
+	if err != nil {
+		return a.fail(err)
+	}
+	b, err := a.Svc.SetGitHubRepo(ctx(), key, strings.TrimSpace(*repo), resolveAgent(*agent), model.CallerOperator)
 	if err != nil {
 		return a.fail(err)
 	}

@@ -10,6 +10,7 @@
 package ghpoll
 
 import (
+	"database/sql"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -128,6 +129,80 @@ func TestIssueBridgeSeed(t *testing.T) {
 	}
 	if !seeded {
 		t.Fatalf("no task titled %q after the sweep", "the seed issue")
+	}
+}
+
+// TestIssueBridgeBoardRepoBinding — the bridge's repo law (LIA-1034):
+// the target board's EFFECTIVE repo answers — a board bound to acme/bbb
+// seeds and observes through /repos/acme/bbb/issues, and the configured
+// repo's issue endpoints are never read (the witness counter). The
+// single-board construction is unchanged: a board that binds nothing
+// reads the configured repo exactly as before.
+func TestIssueBridgeBoardRepoBinding(t *testing.T) {
+	openList := `[{"number":7,"title":"the bound-repo seed","body":"b","html_url":"https://github.com/acme/bbb/issues/7","state":"open"}]`
+	e := newPenvBase(t)
+	if err := store.WriteTx(e.ctx, e.db, func(tx *sql.Tx) error {
+		return store.SetBoardGitHubRepo(e.ctx, tx, e.board, "acme/bbb")
+	}); err != nil {
+		t.Fatalf("set board repo: %v", err)
+	}
+	var bbbHits, aaaHits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.hits.Add(1)
+		w.Header().Set("X-RateLimit-Remaining", "5000")
+		switch {
+		case r.URL.Path == "/repos/acme/bbb/issues":
+			bbbHits.Add(1)
+			io.WriteString(w, openList)
+		case r.URL.Path == "/repos/acme/aaa/issues":
+			aaaHits.Add(1) // the configured repo must NOT answer for a bound board
+			io.WriteString(w, `[]`)
+		default:
+			// The link list and any PR endpoint: an empty open-PR
+			// list keeps those passes quiet.
+			io.WriteString(w, `[]`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	cfg := Config{Token: "tok", Repo: "acme/aaa", BaseURL: srv.URL, Interval: time.Minute, Fast: time.Second}
+	cfg.Issues = true
+	e.p = New(cfg, e.db, e.core, discardLog())
+
+	count := func() int {
+		tasks, err := e.core.ListTasks(e.ctx, e.board, model.TaskFilter{}, 100, 0)
+		if err != nil {
+			t.Fatalf("list tasks: %v", err)
+		}
+		return len(tasks.Items)
+	}
+	before := count()
+	e.p.slowTick(e.ctx)
+
+	if got := count(); got-before != 1 {
+		t.Fatalf("slowTick seeded %d rows, want 1 (the bound repo's open issue)", got-before)
+	}
+	if bbbHits.Load() != 1 {
+		t.Fatalf("acme/bbb issue reads = %d, want 1 (the board's own repo)", bbbHits.Load())
+	}
+	if aaaHits.Load() != 0 {
+		t.Fatalf("acme/aaa issue reads = %d, want 0 (a bound board never reads the configured repo's issues)", aaaHits.Load())
+	}
+	tasks, err := e.core.ListTasks(e.ctx, e.board, model.TaskFilter{}, 100, 0)
+	if err != nil {
+		t.Fatalf("list tasks: %v", err)
+	}
+	found := false
+	for _, tk := range tasks.Items {
+		if tk.Title != "the bound-repo seed" {
+			continue
+		}
+		found = true
+		if tk.Description != "b\n\nSource: https://github.com/acme/bbb/issues/7" {
+			t.Fatalf("seed description: %q", tk.Description)
+		}
+	}
+	if !found {
+		t.Fatalf("no task titled %q after the sweep", "the bound-repo seed")
 	}
 }
 

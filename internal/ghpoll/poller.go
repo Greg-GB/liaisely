@@ -464,10 +464,10 @@ func (p *Poller) taskRefs(ctx context.Context, board, key string) []store.PRArti
 
 // check is one PR observation: one GitHub GET, one engine report. The
 // query repo is resolved per artifact (resolveRepo): the artifact URL's
-// repo when it names one, else the configured repo — a cross-repo ref
-// never queries the configured repo. A failure class is reported as an
-// ERROR observation (row only — no state change, no wake; design §5)
-// and steers the interval.
+// repo when it names one, else the board's binding, else the configured
+// repo — a cross-repo ref never queries the wrong repo. A failure class
+// is reported as an ERROR observation (row only — no state change, no
+// wake; design §5) and steers the interval.
 func (p *Poller) check(ctx context.Context, r store.PRArtifactRef) {
 	ref, err := strconv.Atoi(r.PR)
 	if err != nil {

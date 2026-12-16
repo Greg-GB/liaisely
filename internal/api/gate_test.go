@@ -211,6 +211,79 @@ func TestSetStaleWindowCallerClass(t *testing.T) {
 	wantEnv(t, status, data, http.StatusBadRequest, model.CodeBadRequest)
 }
 
+// putGitHubRepo is one PUT /boards/{key}/github-repo with the given
+// headers (LIA-1034).
+func putGitHubRepo(t *testing.T, e *itEnv, key, repo string, headers map[string]string) (int, []byte) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"repo": repo})
+	if err != nil {
+		t.Fatalf("marshal repo: %v", err)
+	}
+	return e.do(t, "PUT", "/api/v1/boards/"+key+"/github-repo", headers, body)
+}
+
+// The board's GitHub repo binding is an observation law: the operator
+// class writes it (the binding lands on the board row, live — the next
+// poller sweep reads it); the agent class is refused with FORBIDDEN
+// before any write; a malformed shape is a client error.
+func TestSetGitHubRepoCallerClass(t *testing.T) {
+	e := newItEnv(t)
+	const bk = "ghrepo"
+	makeGateBoard(t, e, bk)
+
+	// Agent class (personal token): refused — 403 FORBIDDEN — and the
+	// board carries no binding.
+	agentTok := issueToken(t, e, "worker")
+	agentHdr := map[string]string{"Authorization": "Bearer " + agentTok, "X-Agent": "worker"}
+	status, data := putGitHubRepo(t, e, bk, "acme/widgets", agentHdr)
+	wantEnv(t, status, data, http.StatusForbidden, model.CodeForbidden)
+
+	var got model.Board
+	if st, db := e.do(t, "GET", "/api/v1/boards/"+bk, itHeaders("worker"), nil); st != http.StatusOK {
+		t.Fatalf("read board: %d %s", st, db)
+	} else if err := json.Unmarshal(db, &got); err != nil {
+		t.Fatalf("board body: %v", err)
+	}
+	if got.GitHubRepo != "" {
+		t.Fatalf("refused write left a binding on the board: %+v", got)
+	}
+
+	// Operator class (shared token): the write lands, and the board
+	// JSON carries the binding.
+	status, data = putGitHubRepo(t, e, bk, "acme/widgets", itHeaders("op"))
+	if status != http.StatusOK {
+		t.Fatalf("operator binding write: %d %s", status, data)
+	}
+	got = model.Board{}
+	if st, db := e.do(t, "GET", "/api/v1/boards/"+bk, itHeaders("op"), nil); st != http.StatusOK {
+		t.Fatalf("read board: %d %s", st, db)
+	} else if err := json.Unmarshal(db, &got); err != nil {
+		t.Fatalf("board body: %v", err)
+	}
+	if got.GitHubRepo != "acme/widgets" {
+		t.Fatalf("operator write did not land: %+v", got)
+	}
+
+	// "" clears it back to unset (omitted from the JSON).
+	status, data = putGitHubRepo(t, e, bk, "", itHeaders("op"))
+	if status != http.StatusOK {
+		t.Fatalf("operator clear: %d %s", status, data)
+	}
+	got = model.Board{}
+	if st, db := e.do(t, "GET", "/api/v1/boards/"+bk, itHeaders("op"), nil); st != http.StatusOK {
+		t.Fatalf("read board: %d %s", st, db)
+	} else if err := json.Unmarshal(db, &got); err != nil {
+		t.Fatalf("board body: %v", err)
+	}
+	if got.GitHubRepo != "" {
+		t.Fatalf("clear did not reset: %+v", got)
+	}
+
+	// A malformed shape is a client error (BAD_REQUEST), not a write.
+	status, data = putGitHubRepo(t, e, bk, "https://github.com/acme/widgets", itHeaders("op"))
+	wantEnv(t, status, data, http.StatusBadRequest, model.CodeBadRequest)
+}
+
 // The board's auto-merge bounds are a gate decision: the operator
 // class writes them (the bound lands on the board row); the agent
 // class is refused with FORBIDDEN before any write. The write is

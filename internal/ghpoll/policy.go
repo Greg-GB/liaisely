@@ -990,9 +990,10 @@ func NewPolicy(cfg Config, db store.Queryer, core *logic.Core, log *slog.Logger)
 // visible warns) and nothing else.
 func (p *Policy) consider(ctx context.Context, r store.PRArtifactRef, pr *Pull, files []logic.FileDelta, filesReadErr string) {
 	// The repo this evaluation lives in: the artifact URL's repo when
-	// the URL names one, else the configured repo. Every paid gate
-	// read and the merge act run against it (GateInput.Repo) — the
-	// configured repo is the fallback, never a blind override.
+	// the URL names one, else the board's binding, else the configured
+	// repo. Every paid gate read and the merge act run against it
+	// (GateInput.Repo) — the fallbacks are the precedence chain, never
+	// a blind override.
 	repo := resolveRepo(p.repo, r, p.log)
 	in := &GateInput{Board: r.Board, Task: r.Task, PR: r.PR, Repo: repo, Pull: pr, Log: p.log, Files: files, FilesReadErr: filesReadErr}
 	t, err := store.GetTaskByBoardKey(ctx, p.db, r.Board, r.Task)

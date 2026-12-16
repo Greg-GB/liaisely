@@ -81,6 +81,7 @@ var contractFace = map[string][]string{
 	"SetWorkflow":        {"cli:board"},
 	"SetAutoMergeBounds": {"cli:board"},
 	"SetStaleWindow":     {"cli:board"}, // board stale set (the REST route is the agent's remote face)
+	"SetGitHubRepo":      {"cli:board"}, // board github-repo set (the REST route is the agent's remote face)
 
 	// ---- tasks
 	"CreateTask":       {"mcp:task_create"},

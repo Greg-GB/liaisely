@@ -116,29 +116,39 @@ func endRoleStatuses(workflowJSON string) ([]string, error) {
 	return out, nil
 }
 
-// linkSweep is the slow tick's auto-link pass (LIA-235): list the
-// repo's open PRs, match each body's LIA key citation against the
-// board rows, and create the missing kind="pr" artifact. It runs
-// BEFORE the artifact sweep on the same tick, so a freshly linked row
-// gets its first state check immediately (the sweep's list now
-// includes the new ref). A failure here is logged and never steers
-// the poller's interval — the check path owns the backoff.
+// linkSweep is the slow tick's auto-link pass (LIA-235): list the open
+// PRs of every repo the boards observe, match each body's LIA key
+// citation against the board rows, and create the missing kind="pr"
+// artifact. It runs BEFORE the artifact sweep on the same tick, so a
+// freshly linked row gets its first state check immediately (the
+// sweep's list now includes the new ref). A failure here is logged and
+// never steers the poller's interval — the check path owns the backoff.
+//
+// The discovery law (LIA-1034): each board's rows are discovered from
+// the board's EFFECTIVE repo — its github_repo binding when set, else
+// the configured repo — and a PR found in repo R binds only rows on
+// boards whose effective repo is R. Boards sharing a repo share one
+// list GET (one per distinct repo, one budget unit each); a repo's
+// failure warns and stands down that repo, never the others.
 func (p *Poller) linkSweep(ctx context.Context) {
-	if !p.mayRead() {
-		return // the read budget ran out before the link pass (M13, LIA-540)
-	}
-	pulls, _, err := p.client.ListOpenPulls(ctx, p.repo)
-	if err != nil {
-		p.log.Warn("github poller: link sweep", "err", err)
-		return
-	}
-	if len(pulls) == 0 {
-		return
-	}
 	boards, err := store.ListBoards(ctx, p.db)
 	if err != nil {
 		p.log.Warn("github poller: link sweep boards", "err", err)
 		return
+	}
+	// The effective-repo grouping: board order decides the repo order
+	// (deterministic passes), boards sharing a repo share its list.
+	repoBoards := make(map[string][]*store.BoardRow, len(boards))
+	var repos []string
+	for _, b := range boards {
+		repo := p.repo
+		if b.GitHubRepo != "" {
+			repo = b.GitHubRepo
+		}
+		if _, seen := repoBoards[repo]; !seen {
+			repos = append(repos, repo)
+		}
+		repoBoards[repo] = append(repoBoards[repo], b)
 	}
 	// The terminal-row law's lookup (M13, LIA-551): each board's
 	// end-role statuses, read once per pass. A board whose workflow
@@ -158,22 +168,43 @@ func (p *Poller) linkSweep(ctx context.Context) {
 		}
 		ends[b.Key] = m
 	}
-	for _, pr := range pulls {
+	for _, repo := range repos {
 		if ctx.Err() != nil {
 			return
 		}
-		if key := linkKeyFor(pr.Body); key != "" {
-			p.linkKeys(ctx, boards, ends, pr.Number, key)
+		if !p.mayRead() {
+			return // the budget ran out mid-pass: the next pass retries
+		}
+		pulls, _, err := p.client.ListOpenPulls(ctx, repo)
+		if err != nil {
+			// One repo's failure stands that repo down for this pass
+			// (the log line is its trace); the other repos still run —
+			// a board's unreachable repo never silences its neighbours.
+			p.log.Warn("github poller: link sweep", "repo", repo, "err", err)
+			continue
+		}
+		for _, pr := range pulls {
+			if ctx.Err() != nil {
+				return
+			}
+			if key := linkKeyFor(pr.Body); key != "" {
+				p.linkKeys(ctx, repoBoards[repo], ends, pr.Number, key)
+			}
 		}
 	}
 }
 
-// linkKeys resolves the cited key to a row (keys are unique per
-// board; a key present on several boards links each row — every row
-// declares the same PR) and upserts the artifact through the engine.
-// A terminal row is refused (M13, LIA-551): the refusal is the
-// sweep's visible trace of the terminal-row law — a warning log line
-// naming the board, the row and its status.
+// linkKeys resolves the cited key to a row among the boards that share
+// the PR's discovery repo (keys are unique per board; a key present on
+// several of THESE boards links each row — every one of them declares
+// the same PR in the same repo) and upserts the artifact through the
+// engine. Boards bound to other repos are not in this list at all
+// (LIA-1034): a citation found in repo R must never plant an artifact
+// on a board whose effective repo is not R — that artifact would
+// observe the wrong repo's PR of the same number. A terminal row is
+// refused (M13, LIA-551): the refusal is the sweep's visible trace of
+// the terminal-row law — a warning log line naming the board, the row
+// and its status.
 func (p *Poller) linkKeys(ctx context.Context, boards []*store.BoardRow, ends map[string]map[string]bool, prNumber int, key string) {
 	ref := strconv.Itoa(prNumber)
 	for _, b := range boards {
