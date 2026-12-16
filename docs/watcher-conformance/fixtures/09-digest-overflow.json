@@ -1,0 +1,53 @@
+{
+  "$schema": "digest-fixture/v1",
+  "id": "digest-day-overflow",
+  "class": "digest-overflow",
+  "provenance": "The §5 overflow amendment (DOC-3 v4; the mechanism blessed on LIA-1001): a busy day's digest must post whole and postable — every receipt of the day posts (the union of the posted bodies is the full day's receipt set), every body is postable (<= the board's 65536-byte comment cap), and the split is visible. The seed spec materializes the busy day per the §8 materialization law: 600 receipts, ASCII-only content (the three adapters measure the cap in three regimes — pi in UTF-8 bytes, hermes in Python characters, opencode in UTF-16 code units; ASCII-only keeps the three measurements identical, so the invariant is honest across all three). The expect block pins each adapter's split shape: pi posts the day as the numbered SAME-DAY series (the at-day filter makes a cross-day remainder unsatisfiable — the series is the transport); hermes and opencode post ONE body listing what fits with the overflow note, the remainder stays buffered and rides the next digest. The fixture's digest run is the SINK side only: the buffer seed is fixture data (the watchers' emit path is pinned by each adapter's receipts suite), the digest entry point is the real adapter code.",
+  "seed": {
+    "agent": "<self>",
+    "day": "2026-12-14",
+    "count": 600,
+    "seqBase": 1000,
+    "episodePattern": "<self>|ROW-{i}",
+    "build": "fixture@0.0.0+deadbeefcafe",
+    "reason": "a fixture reason long enough to push the rendered digest of a busy day past the body cap in every adapter's measurement regime",
+    "verdicts": ["delivered", "skipped-stamped", "failed"]
+  },
+  "expect": {
+    "maxBodyBytes": 65536,
+    "digestCap": 60000,
+    "pi": {
+      "posts": { "min": 2 },
+      "splitVisible": "numbered-parts",
+      "partHeaderPrefix": "**Watcher receipts — <self> — 2026-12-14 (UTC)** — part ",
+      "summaryMarker": "surfacing-unknowns",
+      "summaryInFirstPartOnly": true,
+      "continuationMarker": "continues in part",
+      "continuationNotes": true,
+      "finalPartHasNoContinuation": true,
+      "unionEqualsSeed": true,
+      "seqOrderAcrossParts": true,
+      "eachPartWithinDigestCap": true
+    },
+    "hermes": {
+      "posts": { "exactly": 1 },
+      "splitVisible": "overflow-note",
+      "headerPrefix": "**Receipt digest — <self> · 2026-12-14** (receipt schema 1, DOC-3 settled v1)",
+      "overflowMarker": "more receipt(s) buffered — they ride the next digest",
+      "overflowNonZero": true,
+      "listedPlusOverflowEqualsSeed": true,
+      "remainderStaysBuffered": true,
+      "bodyWithinDigestCap": true
+    },
+    "opencode": {
+      "posts": { "exactly": 1 },
+      "splitVisible": "overflow-note",
+      "headerPrefix": "**Receipt digest — <self> · 2026-12-14** (receipt schema 1, DOC-3 settled v1)",
+      "overflowMarker": "more receipt(s) buffered — they ride the next digest",
+      "overflowNonZero": true,
+      "listedPlusOverflowEqualsSeed": true,
+      "remainderStaysBuffered": true,
+      "bodyWithinDigestCap": true
+    }
+  }
+}

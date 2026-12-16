@@ -28,6 +28,9 @@ import { createJiti } from "jiti";
 const here = dirname(fileURLToPath(import.meta.url));
 const jiti = createJiti(import.meta.url);
 const { createWatcher } = jiti(join(here, "..", "watcher.ts"));
+// The digest harness (the §5 overflow amendment's sink side): the REAL digest
+// entry point + the buffer writer, from the adapter's own receipts module.
+const { appendReceipt, runDailyDigest } = jiti(join(here, "..", "receipts.ts"));
 
 const FIXTURES_DIR = join(here, "..", "..", "docs", "watcher-conformance", "fixtures");
 const AGENT = "pi";
@@ -141,6 +144,7 @@ function deriveVerdicts(dbg) {
 }
 
 for (const fx of loadFixtures()) {
+  if (fx.$schema === "digest-fixture/v1") continue; // the sink-side class — the digest harness below drives it
   const expected = fx.expect.pi;
   if (!expected) continue; // the class does not apply to this adapter (registry §9)
 
@@ -233,5 +237,104 @@ for (const fx of loadFixtures()) {
     assert.equal(w.drainSuppressed().count, expected.suppressed, "suppression count");
 
     await w.stop();
+  });
+}
+
+// --- the digest-overflow class (digest-fixture/v1, §8) --------------------------------
+//
+// The SINK side of the §5 overflow amendment (DOC-3 v4): materialize the
+// fixture's busy-day seed into the adapter's buffer (the §8 materialization
+// law — identical across the three runners), run the REAL digest entry point
+// (runDailyDigest) with a recording postDigest, and assert the per-adapter
+// expect block: pi's transport is the NUMBERED SAME-DAY SERIES — every
+// receipt of the day posts (the union is the full seed set), every part is
+// postable (<= 65536 bytes, the board's comment cap; <= DIGEST_BODY_CAP),
+// the split is visible (part k of N, the summary in part 1 only, the
+// continuation note on every non-final part).
+
+function materializeDigestSeed(fx) {
+  const s = fx.seed;
+  const out = [];
+  for (let i = 0; i < s.count; i++) {
+    const verdict = s.verdicts[i % s.verdicts.length];
+    out.push({
+      receipt: 1,
+      episode: s.episodePattern.replaceAll("{i}", String(i)),
+      seq: s.seqBase + i,
+      verdict,
+      completed: verdict === "delivered",
+      session: null,
+      build: s.build,
+      at: `${s.day}T12:00:00.000Z`,
+      reason: s.reason,
+      surfacing: "unknown",
+    });
+  }
+  return out;
+}
+
+for (const fx of loadFixtures()) {
+  if (fx.$schema !== "digest-fixture/v1") continue;
+  const expected = fx.expect.pi;
+  if (!expected) continue; // the class does not apply to this adapter (registry §9)
+
+  test(`conformance [${fx.class}] ${fx.id} — the §5 numbered same-day series`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "liaisely-conformance-pi-digest-"));
+    const seed = materializeDigestSeed(fx);
+    for (const rec of seed) appendReceipt(dir, rec);
+
+    const posted = [];
+    const postedOk = await runDailyDigest({
+      stateDir: dir,
+      row: "digest-carrier",
+      agent: AGENT,
+      day: fx.seed.day,
+      isLeader: () => true,
+      fetchRowComments: async () => [], // the fold is best-effort; the fixture carries no attestations
+      postDigest: async (b) => { posted.push(b); },
+    });
+    assert.equal(postedOk, true, "the digest posts");
+
+    // Every part is postable: the fixture's pinned caps (the board's
+    // expect.maxBodyBytes and the digest's expect.digestCap — the kit
+    // asserts the fixture's words, not the adapter's internal constant).
+    // On the pre-LIA-1001 receipts.ts this is the RED: one oversized body
+    // (the uncapped classic shape) breaches both.
+    for (const [k, b] of posted.entries()) {
+      const bytes = Buffer.byteLength(b, "utf8");
+      assert.ok(bytes <= fx.expect.maxBodyBytes, `part ${k + 1} must be postable (<= ${fx.expect.maxBodyBytes} bytes), got ${bytes}`);
+      assert.ok(bytes <= fx.expect.digestCap, `part ${k + 1} must respect the digest cap (${fx.expect.digestCap}), got ${bytes}`);
+    }
+
+    // The busy day splits into a SERIES (not one body) — the split is visible.
+    const n = posted.length;
+    assert.ok(n >= expected.posts.min, `a busy day splits into at least ${expected.posts.min} parts, got ${n}`);
+
+    // The split is visible: numbered parts, the summary in part 1 only, the
+    // continuation note naming the next part on every non-final part.
+    for (const [k, b] of posted.entries()) {
+      assert.ok(b.startsWith(`${expected.partHeaderPrefix}${k + 1} of ${n}`), `part ${k + 1} is numbered`);
+      if (k === 0) {
+        assert.ok(b.includes(expected.summaryMarker), "part 1 carries the attention summary");
+      } else {
+        assert.ok(!b.includes(expected.summaryMarker), `part ${k + 1} carries no summary`);
+      }
+      if (k < n - 1) {
+        assert.match(b, new RegExp(`${expected.continuationMarker} ${k + 2} of ${n}`), `part ${k + 1} names the continuation`);
+      } else {
+        assert.ok(!b.includes(expected.continuationMarker), "the final part carries no continuation note");
+      }
+    }
+
+    // The union of the parts = the day's full seed set — nothing silently
+    // dropped, nothing carried across days (the at-day filter is the sole
+    // listing path; the series is the transport).
+    const union = new Set();
+    for (const b of posted) for (const m of b.matchAll(/seq (\d+)/g)) union.add(parseInt(m[1], 10));
+    const seedSeqs = new Set(seed.map((r) => r.seq));
+    assert.deepEqual([...union].sort((a, b) => a - b), [...seedSeqs].sort((a, b) => a - b), `the union of the parts is the full day (${union.size}/${seedSeqs.size})`);
+    // Seq order across the series.
+    const flat = posted.flatMap((b) => [...b.matchAll(/seq (\d+)/g)].map((m) => parseInt(m[1], 10)));
+    assert.deepEqual(flat, [...flat].sort((a, b) => a - b), "receipts are in seq order across the series");
   });
 }

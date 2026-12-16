@@ -204,7 +204,10 @@ Per-adapter observation (the runner's derivation source):
 Location: `docs/watcher-conformance/fixtures/*.json`. The shared surface is
 DATA — one corpus, three runners (two node `--test` runners for the TS
 adapters, one pytest harness for hermes), each asserting the corpus against
-its adapter. `$schema: "watcher-fixture/v1"`.
+its adapter. The corpus carries TWO schemas — runners dispatch on `$schema`:
+`watcher-fixture/v1` is the FEED side (batches, wakes, cursor — the watcher
+harness); `digest-fixture/v1` is the SINK side (buffer seed, digest run,
+posted bodies — the digest harness below).
 
 ### Fixture schema
 
@@ -253,6 +256,72 @@ its adapter. `$schema: "watcher-fixture/v1"`.
 REAL shapes from the activity log (the `provenance` field names the seq
 range / comment); timings are normalized to the contract's laws where the
 real timeline predates a settled law (noted per fixture).
+
+### Digest fixture schema (`digest-fixture/v1`) — the sink side
+
+The corpus's second schema pins the SINK side of the receipts layer: the
+daily digest's overflow amendment (DOC-3 §5 v4 — the mechanism blessed on
+LIA-1001). A digest fixture is a SEED SPEC, not an enumeration: the busy
+day's 600 receipts are materialized from the spec by the §8 materialization
+law (below), identically by all three runners.
+
+```jsonc
+{
+  "$schema": "digest-fixture/v1",
+  "id": "digest-day-overflow",
+  "class": "digest-overflow",
+  "provenance": "…",                      // the amendment's own record (DOC-3 §5 v4)
+  "seed": {
+    "agent": "<self>",
+    "day": "2026-12-14",                  // the digest day (UTC)
+    "count": 600,                         // the busy day's size — volume IS the class
+    "seqBase": 1000,
+    "episodePattern": "<self>|ROW-{i}",   // {i} = the receipt index
+    "build": "fixture@0.0.0+deadbeefcafe",
+    "reason": "…",                        // shared, ASCII, long enough to overflow every regime
+    "verdicts": ["delivered", "skipped-stamped", "failed"]  // cycled: verdicts[i % len]
+  },
+  "expect": {
+    "maxBodyBytes": 65536,                // the board's comment-body cap (UTF-8 bytes)
+    "digestCap": 60000,                   // the digest's own cap — the fixture pins the value
+    "pi": { … }, "hermes": { … }, "opencode": { … }  // per-adapter expect blocks
+  }
+}
+```
+
+**The materialization law** — every runner materializes the seed identically:
+for i in [0, count), ONE receipt as a JSON line, in exactly this key order,
+appended to the adapter's buffer file (`receipts.jsonl` in the state dir):
+`receipt: 1`, `episode` (the pattern with `{i}` substituted; `<self>` already
+substituted by the loader), `seq: seqBase + i`, `verdict: verdicts[i % len]`,
+`completed: (verdict === "delivered")`, `session: null`, `build`,
+`at: day + "T12:00:00.000Z"`, `reason`, `surfacing: "unknown"`. All content
+is ASCII-ONLY: the three adapters measure the cap in three regimes (pi:
+UTF-8 bytes; hermes: Python characters; opencode: UTF-16 code units), and
+ASCII-only keeps the three measurements identical — the invariant is honest
+across all three. The seed is fixture DATA: the watchers' emit path is
+pinned by each adapter's receipts suite; the digest harness drives the
+digest ENTRY POINT itself (pi: `runDailyDigest`; hermes:
+`ReceiptSink.maybe_digest`; opencode: `ReceiptSink.maybeDigest`) against a
+stub board and a recording post surface.
+
+**The invariant** (DOC-3 §5 v4): every receipt of the day POSTS (the union of
+the posted bodies is the full seed set — nothing silently dropped); every
+body is POSTABLE (<= `maxBodyBytes`; the runner also checks `digestCap`);
+the split is VISIBLE, per the adapter's transport (§9 D7): pi posts the day
+as the NUMBERED SAME-DAY SERIES — `part k of N`, the attention summary in
+part 1 only, the continuation note on every non-final part (the at-day
+filter makes a cross-day remainder unsatisfiable, so the series is pi's
+transport); hermes and opencode post ONE capped body with the OVERFLOW NOTE
+("… N more receipt(s) buffered — they ride the next digest"), the remainder
+STAYING BUFFERED (it rides the next digest). The per-adapter expect block
+pins the shape: post counts (`posts.min` / `posts.exactly`), the header and
+note markers, the set identities (`unionEqualsSeed` /
+`listedPlusOverflowEqualsSeed`), and the remainder's persistence
+(`remainderStaysBuffered` — the buffered tail equals the note's N, in seq
+order). The runner asserts the FIXTURE's pinned values (not the adapter's
+internal cap constant) — the corpus is the law's surface, the adapter's
+constants are the implementation's.
 
 ### Runner contract (what each runner MUST do)
 
@@ -320,6 +389,7 @@ differ today:
 | D4 | deliverer resolution | session COMPLETION | QUEUE time (single-session host) | synchronous call | execution (benign under the grace law; the watcher contract requires completion-resolution) |
 | D5 | suppression surface | `takeSuppressedCount` → per-turn context hook | `drainSuppressed` → per-turn hook | logger (no session hook) | execution |
 | D6 | delivery ceiling | 2h watchdog (`boundedDeliver` — a hung deliverer is abandoned at the ceiling: failed + `watchdog:true`; the fixture's ceiling is configurable, F8) | NONE — inline await (a hung deliverer blocks the loop; benign in production: queue-time resolution (D4) makes the hang impossible) | n/a — synchronous call | execution (F8 pins the opencode reading; the pi/hermes expects are omitted) |
+| D7 | digest overflow transport | overflow note — one capped body, the remainder stays buffered and rides the next digest | NUMBERED SAME-DAY SERIES (`part k of N` — the at-day filter makes a cross-day remainder unsatisfiable, so the series is pi's transport) | overflow note (as opencode) | execution, recorded (DOC-3 §5 v4 blesses both shapes; the digest-overflow fixture's expect blocks pin each reading — §8) |
 
 D2 is the one candidate for the core-decision trigger if a third semantic
 disagreement lands; today it is ONE, and it is hermes's documented design
@@ -357,7 +427,11 @@ mid-delivery, same-episode double event, both skip classes, deferred-then-
 fetched) plus the filter class (F7) and the frozen-session class (F8 —
 delivered-never-surfaced, the seq 12508 case; the addition beyond the
 DOC-3 §8 list, from the LIA-990 relay record), each with provenance to the
-real log;
-(iii) the three runners assert the corpus against the three adapters, green
-in each adapter's own suite command;
+real log; plus the digest-overflow class — the SINK side of the §5 overflow
+amendment (DOC-3 §5 v4; `09-digest-overflow.json`, provenance to the
+amendment's own record): §8 records the class and the amendment's pin, and
+the per-adapter expect blocks record each transport (§9 D7);
+(iii) the three runners assert the corpus against the three adapters — the
+watcher classes AND the digest-overflow class — green in each adapter's own
+suite command;
 (iv) every divergence is in the §9 registry — nothing diverges silently.
