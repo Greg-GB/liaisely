@@ -380,6 +380,49 @@ const { resolveConfig, parseWatchFlag, parseWakeFilter } = jiti(path.resolve(her
     const got = runDrive(work, "liaisely_task", { key });
     check("work loop: read back shows done", got.out?.ok === true && /"status"\s*:\s*"done"/.test(got.out?.text ?? ""), got.out?.error ?? "");
 
+    // claim-by-key: a keyed claim names the row, so it lands on the keyed task
+    // even when the pool tie-break would pick a different ready row. Two
+    // same-priority ready rows are up: the pool claim takes the older key, the
+    // keyed claim must take the keyed (newer) one. Landing on the keyed row is
+    // the proof the key was honored — an ignored key would pool-claim to the
+    // older row instead.
+    const poolRow = runDrive(work, "liaisely_create", {
+      title: "scratch: claim-by-key pool row",
+      description: "A ready row the pool tie-break would take (older key).",
+    });
+    const poolKey = poolRow.out?.details?.task?.key ?? "";
+    check("claim-by-key: pool row created", poolRow.out?.ok === true, poolRow.out?.error ?? poolRow.raw);
+    const poolMoved = runDrive(work, "liaisely_move", { key: poolKey, to: "ready", version: poolRow.out?.details?.task?.version ?? 0 });
+    check("claim-by-key: pool row ready", poolMoved.out?.ok === true, poolMoved.out?.error ?? poolMoved.raw);
+
+    const keyedRow = runDrive(work, "liaisely_create", {
+      title: "scratch: claim-by-key keyed row",
+      description: "The row the keyed claim must land on (newer key).",
+    });
+    const keyedKey = keyedRow.out?.details?.task?.key ?? "";
+    check("claim-by-key: keyed row created", keyedRow.out?.ok === true, keyedRow.out?.error ?? keyedRow.raw);
+    const keyedMoved = runDrive(work, "liaisely_move", { key: keyedKey, to: "ready", version: keyedRow.out?.details?.task?.version ?? 0 });
+    check("claim-by-key: keyed row ready", keyedMoved.out?.ok === true, keyedMoved.out?.error ?? keyedMoved.raw);
+
+    const keyedClaim = runDrive(work, "liaisely_claim", { key: keyedKey });
+    check(
+      "claim-by-key: keyed claim lands on the keyed row, not the pool tie-break",
+      keyedClaim.out?.ok === true && keyedClaim.out?.details?.task?.key === keyedKey,
+      keyedClaim.out?.error ?? JSON.stringify(keyedClaim.out?.details),
+    );
+
+    // Cleanup: release the keyed claim + cancel both scratch rows so the
+    // ready pool is empty for the downstream sections. A leftover held row
+    // would make the conflict section's idempotent pool claim return it.
+    const relKeyed = runDrive(work, "liaisely_release", { key: keyedKey, note: "test cleanup: claim-by-key done" });
+    const poolCancel = runDrive(work, "liaisely_move", { key: poolKey, to: "cancelled", note: "test cleanup", version: poolMoved.out?.details?.task?.version ?? 0 });
+    const keyedCancel = runDrive(work, "liaisely_move", { key: keyedKey, to: "cancelled", note: "test cleanup", version: relKeyed.out?.details?.task?.version ?? 0 });
+    check(
+      "claim-by-key: cleanup cancels both scratch rows",
+      poolCancel.out?.ok === true && keyedCancel.out?.ok === true,
+      poolCancel.out?.error ?? keyedCancel.out?.error ?? "",
+    );
+
     const who = runDrive(work, "liaisely_who", {});
     check("reads: who shows the test agent alive", who.out?.ok === true && /testagent: alive/.test(who.out?.text ?? ""), who.out?.error ?? who.out?.text);
 

@@ -314,27 +314,37 @@ export default function (pi: ExtensionAPI) {
     name: "liaisely_claim",
     label: "Board: Claim",
     description:
-      "Claim the best ready task on the liaisely board (idempotent: while you hold a task it returns that one and refreshes its TTL — that is your heartbeat). Returns task: null when nothing is ready (a success). Re-claim every ~15 min during long work (claim TTL is 30 min).",
+      "Claim the best ready task on the liaisely board (idempotent: while you hold a task it returns that one and refreshes its TTL — that is your heartbeat), or — with `key` — a specific task by key. Returns task: null when nothing is ready (a success). Re-claim every ~15 min during long work (claim TTL is 30 min).",
     promptSnippet: "liaisely_claim: claim the best ready board task (or heartbeat a held one)",
     promptGuidelines: [
       "liaisely_claim is the work-loop entry: claim -> work -> liaisely_done. A null task means the pool is empty; do not re-claim in a loop — liaisely_wait is how you wait for work.",
+      "Pass `key` to claim one specific row (e.g. to attach a PR artifact to its row) instead of the best-ready pool claim; label/caps are pool filters and do not apply to a keyed claim.",
     ],
     parameters: Type.Object({
       board: boardParam,
+      key: Type.Optional(Type.String({ description: "Claim this specific task key (e.g. LIA-42) instead of the best ready row — routes to the engine's per-task claim. label/caps do not apply." })),
       label: Type.Optional(Type.String({ description: "Only claim ready rows carrying this label" })),
       caps: Type.Optional(Type.String({ description: "Comma-separated capability set: only rows whose labels intersect it" })),
     }),
 
     async execute(_id, params, signal) {
       const board = await getBoard(params.board);
-      const qs = new URLSearchParams();
-      if (params.label) qs.set("label", params.label);
-      if (params.caps) qs.set("caps", params.caps);
-      const q = qs.toString();
+      let path: string;
+      if (params.key) {
+        // Claim a specific row — the engine's ClaimTask route. label/caps are
+        // pool-search filters; a keyed claim names the row, so they do not apply.
+        path = boardPath(board) + `/tasks/${encodeURIComponent(params.key)}/claim`;
+      } else {
+        const qs = new URLSearchParams();
+        if (params.label) qs.set("label", params.label);
+        if (params.caps) qs.set("caps", params.caps);
+        const q = qs.toString();
+        path = boardPath(board) + `/claim${q ? `?${q}` : ""}`;
+      }
       const data = (await call(
         cfg,
         "POST",
-        boardPath(board) + `/claim${q ? `?${q}` : ""}`,
+        path,
         {},
         signal,
       )) as { task?: TaskView | null; [k: string]: unknown };
@@ -344,8 +354,9 @@ export default function (pi: ExtensionAPI) {
     },
 
     renderCall(args, theme) {
-      const a = args as { board?: string; label?: string };
-      return new Text(theme.fg("toolTitle", "board claim") + (a.label ? theme.fg("accent", ` [${a.label}]`) : ""), 0, 0);
+      const a = args as { board?: string; key?: string; label?: string };
+      const tag = a.key ? ` ${a.key}` : a.label ? ` [${a.label}]` : "";
+      return new Text(theme.fg("toolTitle", "board claim") + (tag ? theme.fg("accent", tag) : ""), 0, 0);
     },
     renderResult(result, _opts, theme) {
       const t = (result.details as { task?: TaskView })?.task;
