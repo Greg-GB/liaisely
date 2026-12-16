@@ -37,13 +37,17 @@ func (p *Poller) commentSweep(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if term[r] {
+		if term[idOf(r)] {
 			continue
 		}
 		n, err := strconv.Atoi(r.PR)
 		if err != nil {
 			continue // a non-numeric ref is a data anomaly (the write law forbids it)
 		}
+		// The same repo resolution as the check path: a cross-repo
+		// artifact's comments live in the URL's repo, never the
+		// configured one.
+		repo := resolveRepo(p.repo, r, p.log)
 		for _, endpoint := range []string{"issue", "review"} {
 			if ctx.Err() != nil {
 				return
@@ -51,7 +55,7 @@ func (p *Poller) commentSweep(ctx context.Context) {
 			if !p.mayRead() {
 				return // the read budget ran out: the rest rolls to the next tick
 			}
-			comments, rate, err := p.client.ListPRComments(ctx, p.repo, n, endpoint)
+			comments, rate, err := p.client.ListPRComments(ctx, repo, n, endpoint)
 			if err != nil {
 				class := model.PRErrorUnreachable
 				if pe := IsPollError(err); pe != nil {

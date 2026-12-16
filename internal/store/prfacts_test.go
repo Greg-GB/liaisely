@@ -51,7 +51,7 @@ func TestListPRArtifactRefs(t *testing.T) {
 		t.Fatalf("get A-1: %v", err)
 	}
 	if _, err := core.PatchTask(ctx, "a", a1.Key, logic.TaskPatch{
-		Artifacts: &[]model.Artifact{{Kind: "pr", Ref: "7"}, {Kind: "pr", Ref: "8"}},
+		Artifacts: &[]model.Artifact{{Kind: "pr", Ref: "7", URL: "https://github.com/acme/bbb/pull/7"}, {Kind: "pr", Ref: "8"}},
 	}, &stA1.Task.Version, "a1"); err != nil {
 		t.Fatalf("patch A-1: %v", err)
 	}
@@ -94,6 +94,16 @@ func TestListPRArtifactRefs(t *testing.T) {
 		k := r.Board + "/" + r.Task + ":" + r.PR
 		if !want[k] {
 			t.Fatalf("unexpected ref %+v (got %+v)", r, refs)
+		}
+		// The URL rides the sweep unit: it carries the repo identity
+		// the ref is observed against (an empty URL = the
+		// configured-repo default, never an error).
+		if k == "a/"+a1.Key+":7" {
+			if r.URL != "https://github.com/acme/bbb/pull/7" {
+				t.Fatalf("ref %s: URL = %q, want the artifact's URL", k, r.URL)
+			}
+		} else if r.URL != "" {
+			t.Fatalf("ref %s: URL = %q, want empty (no URL = the configured-repo default)", k, r.URL)
 		}
 	}
 }

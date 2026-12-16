@@ -103,6 +103,12 @@ type PRArtifactRef struct {
 	Board string
 	Task  string
 	PR    string
+	// URL is the artifact's url field: the repo identity the PR lives
+	// in when the URL names one (the cross-repo observation law —
+	// the poller queries the URL's repo, not blindly the configured
+	// one). "" when the artifact carries no URL: the single-repo
+	// default, the configured repo answers.
+	URL string
 }
 
 // ListPRArtifactRefs returns every kind="pr" artifact on every board —
@@ -129,7 +135,7 @@ func ListPRArtifactRefs(ctx context.Context, db Queryer) ([]PRArtifactRef, error
 		}
 		for _, a := range arts {
 			if a.Kind == "pr" {
-				out = append(out, PRArtifactRef{Board: board, Task: key, PR: a.Ref})
+				out = append(out, PRArtifactRef{Board: board, Task: key, PR: a.Ref, URL: a.URL})
 			}
 		}
 	}

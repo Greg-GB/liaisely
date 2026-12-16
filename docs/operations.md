@@ -271,8 +271,11 @@ fire exactly as for an agent-reported fact.
 outbound calls.**
 When enabled, the poller also REQUIRES `LIAISELY_GITHUB_REPO`
 (`owner/repo`): a credential without a named repo is a startup refusal
-— there is no default, so a misconfiguration cannot watch the wrong
-repo.
+— there is no default. The named repo is the DEFAULT: an artifact
+without a URL is observed against it, while an artifact whose URL names
+a github.com PR is observed (and auto-merged) against the URL's repo —
+the credential's reach is the boundary (`docs/github-integration.md`
+§6).
 The board's network law (no telemetry, no external endpoints until the
 operator opts in) is unchanged; activation is an operator action:
 
