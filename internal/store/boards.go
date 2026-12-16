@@ -45,7 +45,14 @@ type BoardRow struct {
 	// default (30 days), the same 0 = inherit pattern as InputCap and
 	// Retention.
 	StaleWindow int64
-	CreatedAt   time.Time
+	// GitHubRepo is the board's GitHub repo binding: the repo the
+	// board's URL-less PR artifacts are observed (and auto-merged)
+	// against. "" (the default) = unset — the deployment's configured
+	// repo (LIAISELY_GITHUB_REPO) answers, byte-for-byte the
+	// single-repo construction. An artifact whose URL names a
+	// github.com PR outranks this binding (the per-artifact identity).
+	GitHubRepo string
+	CreatedAt  time.Time
 }
 
 // CreateBoard inserts a board. key must be unique.
@@ -63,7 +70,7 @@ func CreateBoard(ctx context.Context, tx *sql.Tx, key, name, prefix, workflowJSO
 // GetBoard loads one board by key.
 func GetBoard(ctx context.Context, db Queryer, key string) (*BoardRow, error) {
 	row := db.QueryRowContext(ctx,
-		`SELECT id, key, name, key_prefix, workflow_json, input_cap, retention, recurrence, automerge_max_files, automerge_max_lines, stale_window, created_at FROM boards WHERE key = ?`, key)
+		`SELECT id, key, name, key_prefix, workflow_json, input_cap, retention, recurrence, automerge_max_files, automerge_max_lines, stale_window, github_repo, created_at FROM boards WHERE key = ?`, key)
 	b, err := scanBoard(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -77,7 +84,7 @@ func GetBoard(ctx context.Context, db Queryer, key string) (*BoardRow, error) {
 // ListBoards returns all boards, oldest first.
 func ListBoards(ctx context.Context, db Queryer) ([]*BoardRow, error) {
 	rows, err := db.QueryContext(ctx,
-		`SELECT id, key, name, key_prefix, workflow_json, input_cap, retention, recurrence, automerge_max_files, automerge_max_lines, stale_window, created_at FROM boards ORDER BY id`)
+		`SELECT id, key, name, key_prefix, workflow_json, input_cap, retention, recurrence, automerge_max_files, automerge_max_lines, stale_window, github_repo, created_at FROM boards ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +147,22 @@ func SetBoardStaleWindow(ctx context.Context, tx *sql.Tx, key string, seconds in
 	return nil
 }
 
+// SetBoardGitHubRepo replaces the board's GitHub repo binding: the repo
+// the board's URL-less PR artifacts are observed against. "" clears it
+// back to the deployment's configured repo (the single-repo default).
+func SetBoardGitHubRepo(ctx context.Context, tx *sql.Tx, key, repo string) error {
+	res, err := tx.ExecContext(ctx,
+		`UPDATE boards SET github_repo = ? WHERE key = ?`, repo, key)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("board %q not found", key)
+	}
+	return nil
+}
+
 // CountBoards returns the number of boards (board resolution: sole board).
 func CountBoards(ctx context.Context, db Queryer) (int, error) {
 	var n int
@@ -157,7 +180,7 @@ func scanBoard(s scanner) (*BoardRow, error) {
 		recurrence int
 		createdAt  string
 	)
-	err := s.Scan(&b.ID, &b.Key, &b.Name, &b.KeyPrefix, &b.WorkflowJSON, &b.InputCap, &b.Retention, &recurrence, &b.AutoMergeMaxFiles, &b.AutoMergeMaxLines, &b.StaleWindow, &createdAt)
+	err := s.Scan(&b.ID, &b.Key, &b.Name, &b.KeyPrefix, &b.WorkflowJSON, &b.InputCap, &b.Retention, &recurrence, &b.AutoMergeMaxFiles, &b.AutoMergeMaxLines, &b.StaleWindow, &b.GitHubRepo, &createdAt)
 	if err != nil {
 		return nil, err
 	}

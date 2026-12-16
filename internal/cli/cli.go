@@ -146,6 +146,9 @@ COMMANDS
   board workflow get|set            inspect / replace a board workflow
   board automerge get|set           inspect / set the live auto-merge bounds
                                      (operator; M13, LIA-577)
+  board github-repo get|set         inspect / set the board's GitHub repo binding
+                                     — the repo its URL-less PR artifacts observe
+                                     (operator; LIA-1034)
   task add|list|get|delete|claim|move|patch|comment|comments|block|unblock|release|approve|reject
   task get <key> [--resume]         resume brief: facts / open questions / decisions (prose when LLM_BASE_URL is set)
   task artifact <key>               the task's artifact bodies: plan/markdown inline text, diff text (M13, LIA-312)

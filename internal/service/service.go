@@ -128,6 +128,15 @@ type Service interface {
 	// restart.
 	SetStaleWindow(ctx context.Context, board string, seconds int, actor string, caller model.CallerClass) (*model.Board, error)
 
+	// SetGitHubRepo replaces the board's GitHub repo binding
+	// (LIA-1034): the repo the board's URL-less PR artifacts are
+	// observed (and auto-merged) against — an artifact whose URL names
+	// a github.com PR outranks it. Operator-class only (same class law
+	// as the stale window); "" clears the binding back to the
+	// deployment's configured repo. The write is live: the next poller
+	// sweep's ref read observes against the new repo, no restart.
+	SetGitHubRepo(ctx context.Context, board, repo, actor string, caller model.CallerClass) (*model.Board, error)
+
 	// ---- tasks
 	CreateTask(ctx context.Context, board string, spec model.TaskSpec, actor string) (*model.Task, error)
 	GetTask(ctx context.Context, board, key, actor string) (*model.TaskState, error)
@@ -405,6 +414,10 @@ func (s *Core) SetAutoMergeBounds(ctx context.Context, board string, maxFiles, m
 
 func (s *Core) SetStaleWindow(ctx context.Context, board string, seconds int, actor string, caller model.CallerClass) (*model.Board, error) {
 	return s.c.SetStaleWindow(ctx, board, seconds, actor, caller)
+}
+
+func (s *Core) SetGitHubRepo(ctx context.Context, board, repo, actor string, caller model.CallerClass) (*model.Board, error) {
+	return s.c.SetGitHubRepo(ctx, board, repo, actor, caller)
 }
 
 func (s *Core) CreateTask(ctx context.Context, board string, spec model.TaskSpec, actor string) (*model.Task, error) {

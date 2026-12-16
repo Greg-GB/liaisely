@@ -547,6 +547,23 @@ func (c *Remote) SetStaleWindow(ctx context.Context, board string, seconds int, 
 	return &out, nil
 }
 
+// SetGitHubRepo — PUT /api/v1/boards/{key}/github-repo (LIA-1034).
+// caller rides along for interface conformance: the server resolves the
+// caller class from the token itself (the binding is an observation law
+// — operator-class only).
+func (c *Remote) SetGitHubRepo(ctx context.Context, board, repo, actor string, caller model.CallerClass) (*model.Board, error) {
+	c.agent = c.withActor(c.agent, actor)
+	defer func(old string) { c.agent = old }(c.agent)
+	body := struct {
+		Repo string `json:"repo"`
+	}{Repo: repo}
+	var out model.Board
+	if err := c.do(ctx, http.MethodPut, "/api/v1/boards/"+url.PathEscape(board)+"/github-repo", body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ---- tasks --------------------------------------------------------------------------
 
 // dueIn renders the schedule's typed instant into its wire string

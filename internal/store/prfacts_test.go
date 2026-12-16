@@ -7,6 +7,7 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 
@@ -78,6 +79,14 @@ func TestListPRArtifactRefs(t *testing.T) {
 		t.Fatalf("patch B-1: %v", err)
 	}
 
+	// Bind board a's repo (the board binding, LIA-1034); b stays
+	// unbound (the configured repo answers for it).
+	if err := store.WriteTx(ctx, db, func(tx *sql.Tx) error {
+		return store.SetBoardGitHubRepo(ctx, tx, "a", "acme/aaa")
+	}); err != nil {
+		t.Fatalf("bind board a: %v", err)
+	}
+
 	refs, err := store.ListPRArtifactRefs(ctx, db)
 	if err != nil {
 		t.Fatalf("list refs: %v", err)
@@ -104,6 +113,16 @@ func TestListPRArtifactRefs(t *testing.T) {
 			}
 		} else if r.URL != "" {
 			t.Fatalf("ref %s: URL = %q, want empty (no URL = the configured-repo default)", k, r.URL)
+		}
+		// The board binding rides the same read (LIA-1034): the bound
+		// board carries its repo, the unbound board stays empty (the
+		// configured repo answers for it).
+		wantRepo := ""
+		if r.Board == "a" {
+			wantRepo = "acme/aaa"
+		}
+		if r.BoardRepo != wantRepo {
+			t.Fatalf("ref %s: BoardRepo = %q, want %q", k, r.BoardRepo, wantRepo)
 		}
 	}
 }

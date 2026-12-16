@@ -3,14 +3,18 @@
 // repo.go — the artifact-URL repo resolution: the repo identity a PR
 // artifact is observed (and merged) under.
 //
-// The artifact's URL carries the repo identity: a kind="pr" artifact
-// names the PR's repo in its url field, and the query follows it — an
-// artifact whose URL names a github.com repo is observed against THAT
-// repo, whatever the configured repo is. The configured repo
-// (LIAISELY_GITHUB_REPO) is the fallback: an artifact WITHOUT a URL
-// (the single-repo construction every historical row carries) is
-// observed against it, byte-for-byte the pre-cross-repo behavior —
-// never an error class, never a silent skip.
+// The precedence law (LIA-1034): the artifact's URL carries the repo
+// identity when it names one (a kind="pr" artifact's url field), else
+// the BOARD's github_repo binding answers (the per-board default — the
+// board-level binding between the deployment's credential reach and
+// each board's repos), else the configured repo
+// (LIAISELY_GITHUB_REPO) — the fallback the single-repo construction
+// every historical row and unset board carries, byte-for-byte the
+// pre-cross-repo behavior — never an error class, never a silent skip.
+//
+// The chain is read LIVE per observation (the binding rides the
+// sweep's ref read, a join to boards): repointing a board needs no
+// restart, and a board that binds nothing reads exactly the old shape.
 //
 // The client is token-scoped and repo-agnostic (the repo is per-call),
 // so one credential serves every repo it can reach: a classic PAT
@@ -57,25 +61,29 @@ func repoFromURL(raw string) (repo string, num int, ok bool) {
 	return parts[0] + "/" + parts[1], n, true
 }
 
-// resolveRepo is the repo one artifact ref is observed against: the
-// artifact URL's owner/repo when the URL names a github.com PR, else
-// the configured repo. A URL whose PR number differs from the artifact
-// ref is a data anomaly — the ref is the fact's identity (the engine
-// validates it on write) and stands; the anomaly is logged for the
-// operator, once per occurrence.
+// resolveRepo is the repo one artifact ref is observed against, by the
+// precedence law (LIA-1034): the artifact URL's owner/repo when the URL
+// names a github.com PR (the per-artifact identity), else the board's
+// github_repo binding (the per-board default), else the configured repo
+// (the deployment's single-repo baseline). A URL whose PR number differs
+// from the artifact ref is a data anomaly — the ref is the fact's
+// identity (the engine validates it on write) and stands; the anomaly is
+// logged for the operator, once per occurrence.
 func resolveRepo(configured string, r store.PRArtifactRef, log *slog.Logger) string {
-	if r.URL == "" {
-		return configured
-	}
-	repo, num, ok := repoFromURL(r.URL)
-	if !ok {
-		log.Warn("github poller: artifact url is not a github pr url — observing against the configured repo",
+	if r.URL != "" {
+		repo, num, ok := repoFromURL(r.URL)
+		if ok {
+			if strconv.Itoa(num) != r.PR {
+				log.Warn("github poller: artifact url pr number differs from the ref — the ref is the fact identity",
+					"board", r.Board, "task", r.Task, "ref", r.PR, "url-repo", repo, "url-pr", num)
+			}
+			return repo
+		}
+		log.Warn("github poller: artifact url is not a github pr url — falling through to the board binding / configured repo",
 			"board", r.Board, "task", r.Task, "pr", r.PR)
-		return configured
 	}
-	if strconv.Itoa(num) != r.PR {
-		log.Warn("github poller: artifact url pr number differs from the ref — the ref is the fact identity",
-			"board", r.Board, "task", r.Task, "ref", r.PR, "url-repo", repo, "url-pr", num)
+	if r.BoardRepo != "" {
+		return r.BoardRepo
 	}
-	return repo
+	return configured
 }

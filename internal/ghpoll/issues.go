@@ -160,22 +160,25 @@ func (c *Client) GetIssue(ctx context.Context, repo string, n int) (*Issue, Rate
 // with no explicit: a named refusal, logged ONCE (a fresh operator
 // creating the board later finds the bridge live on the next sweep —
 // the refusal is a log line, not a restart). ok = whether a target
-// exists this tick.
-func (p *Poller) issueTargetBoard(ctx context.Context) (string, bool) {
+// exists this tick. The row rides back for the board's EFFECTIVE repo
+// (LIA-1034): the bridge lists and observes the target board's repo —
+// its github_repo binding when set, else the configured one.
+func (p *Poller) issueTargetBoard(ctx context.Context) (*store.BoardRow, bool) {
 	if p.issuesBoard != "" {
-		if b, err := store.GetBoard(ctx, p.db, p.issuesBoard); err != nil || b == nil {
+		b, err := store.GetBoard(ctx, p.db, p.issuesBoard)
+		if err != nil || b == nil {
 			if !p.issueBoardWarned {
 				p.issueBoardWarned = true
 				p.log.Warn("issue bridge: the configured board does not exist — the bridge is off until it does", "board", p.issuesBoard)
 			}
-			return "", false
+			return nil, false
 		}
-		return p.issuesBoard, true
+		return b, true
 	}
 	boards, err := store.ListBoards(ctx, p.db)
 	if err != nil {
 		p.log.Warn("issue bridge: board list", "err", err)
-		return "", false
+		return nil, false
 	}
 	switch len(boards) {
 	case 0:
@@ -183,15 +186,15 @@ func (p *Poller) issueTargetBoard(ctx context.Context) (string, bool) {
 			p.issueBoardWarned = true
 			p.log.Warn("issue bridge: no board on this instance — the bridge is off until one exists (or LIAISELY_ISSUES_BOARD names one)")
 		}
-		return "", false
+		return nil, false
 	case 1:
-		return boards[0].Key, true
+		return boards[0], true
 	default:
 		if !p.issueBoardWarned {
 			p.issueBoardWarned = true
 			p.log.Warn("issue bridge: several boards and no LIAISELY_ISSUES_BOARD — the bridge is off until the operator names one")
 		}
-		return "", false
+		return nil, false
 	}
 }
 
@@ -208,7 +211,16 @@ func (p *Poller) issueSweep(ctx context.Context) {
 	if !ok {
 		return
 	}
-	open, rate, err := p.client.ListOpenIssues(ctx, p.repo)
+	boardKey := board.Key
+	// The bridge's repo law (LIA-1034): the target board's EFFECTIVE
+	// repo — its github_repo binding when set, else the configured one.
+	// The bridge seeds and observes ONE board, so one repo serves the
+	// whole sweep.
+	repo := p.repo
+	if board.GitHubRepo != "" {
+		repo = board.GitHubRepo
+	}
+	open, rate, err := p.client.ListOpenIssues(ctx, repo)
 	if err != nil {
 		class := model.PRErrorUnreachable
 		if pe := IsPollError(err); pe != nil {
@@ -227,7 +239,7 @@ func (p *Poller) issueSweep(ctx context.Context) {
 	}
 	trackedOnBoard := make(map[string]bool, len(tracked))
 	for _, r := range tracked {
-		if r.Board == board {
+		if r.Board == boardKey {
 			trackedOnBoard[r.Issue] = true
 		}
 	}
@@ -249,7 +261,7 @@ func (p *Poller) issueSweep(ctx context.Context) {
 			Number: is.Number, Title: is.Title, Body: is.Body,
 			URL: is.URL, Labels: is.Labels,
 		}
-		if _, _, err := p.core.SyncIssueTask(ctx, board, seed, model.PollerActor); err != nil {
+		if _, _, err := p.core.SyncIssueTask(ctx, boardKey, seed, model.PollerActor); err != nil {
 			// The common case: the title hit a cap or the board
 			// raced away. The refusal is named; the next sweep
 			// retries (idempotency makes it safe).
@@ -263,7 +275,7 @@ func (p *Poller) issueSweep(ctx context.Context) {
 	// closed observation; guessing an instant is exactly what it
 	// must not do).
 	for _, r := range tracked {
-		if r.Board != board {
+		if r.Board != boardKey {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -273,7 +285,7 @@ func (p *Poller) issueSweep(ctx context.Context) {
 		if err != nil {
 			continue // a non-numeric ref is a data anomaly (the write law forbids it)
 		}
-		is, rate2, err := p.client.GetIssue(ctx, p.repo, n)
+		is, rate2, err := p.client.GetIssue(ctx, repo, n)
 		if err != nil {
 			class := model.PRErrorUnreachable
 			if pe := IsPollError(err); pe != nil {

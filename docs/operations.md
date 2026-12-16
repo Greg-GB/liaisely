@@ -382,6 +382,18 @@ operator opts in) is unchanged; activation is an operator action:
    re-query on restart is deliberate — GitHub's state is the source of
    truth).
 
+**Several boards, different repos**: a board may bind its own repo —
+`liaisely board github-repo set --board <key> --repo <owner>/<repo>`
+(or `PUT /api/v1/boards/{key}/github-repo`), operator-class only,
+audit event `github-repo-set`, read LIVE (the next sweep reads the
+binding — no restart to repoint). Precedence: artifact URL > board
+binding > `LIAISELY_GITHUB_REPO` (the baseline + startup gate);
+auto-link discovery and the issue bridge are board-scoped with it.
+The credential stays deployment-wide — a board naming a repo the
+token cannot reach classes not-found/unauthorized loudly on the row,
+never a silent wrong-repo observation. `docs/github-integration.md`
+§6 carries the law.
+
 **In the compose deployment**, the `liaisely` service forwards the
 credential variables (docs/install.md "Docker"): `LIAISELY_GITHUB_TOKEN`,
 `LIAISELY_GITHUB_REPO`, the issue-bridge / comment-surfacing toggles, and

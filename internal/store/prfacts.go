@@ -106,9 +106,15 @@ type PRArtifactRef struct {
 	// URL is the artifact's url field: the repo identity the PR lives
 	// in when the URL names one (the cross-repo observation law —
 	// the poller queries the URL's repo, not blindly the configured
-	// one). "" when the artifact carries no URL: the single-repo
-	// default, the configured repo answers.
+	// one). "" when the artifact carries no URL.
 	URL string
+	// BoardRepo is the board's github_repo binding (LIA-1034): the repo
+	// the board's URL-less artifacts are observed against. "" = unset —
+	// the deployment's configured repo answers (the single-repo
+	// construction, byte-for-byte). Carried by this read (the join to
+	// boards) so the resolution law (URL > board > configured) is a
+	// pure function of the ref, live per observation.
+	BoardRepo string
 }
 
 // ListPRArtifactRefs returns every kind="pr" artifact on every board —
@@ -118,15 +124,17 @@ type PRArtifactRef struct {
 // LIKE on a JSON blob would couple the poller to the encoding.
 func ListPRArtifactRefs(ctx context.Context, db Queryer) ([]PRArtifactRef, error) {
 	rows, err := db.QueryContext(ctx,
-		`SELECT board, key, artifacts_json FROM tasks ORDER BY board, key`)
+		`SELECT t.board, t.key, t.artifacts_json, b.github_repo
+		 FROM tasks t JOIN boards b ON b.key = t.board
+		 ORDER BY t.board, t.key`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []PRArtifactRef
 	for rows.Next() {
-		var board, key, artifacts string
-		if err := rows.Scan(&board, &key, &artifacts); err != nil {
+		var board, key, artifacts, boardRepo string
+		if err := rows.Scan(&board, &key, &artifacts, &boardRepo); err != nil {
 			return nil, err
 		}
 		arts, err := decodeJSONArtifacts(artifacts)
@@ -135,7 +143,7 @@ func ListPRArtifactRefs(ctx context.Context, db Queryer) ([]PRArtifactRef, error
 		}
 		for _, a := range arts {
 			if a.Kind == "pr" {
-				out = append(out, PRArtifactRef{Board: board, Task: key, PR: a.Ref, URL: a.URL})
+				out = append(out, PRArtifactRef{Board: board, Task: key, PR: a.Ref, URL: a.URL, BoardRepo: boardRepo})
 			}
 		}
 	}

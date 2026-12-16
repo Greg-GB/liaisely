@@ -195,21 +195,41 @@ assignee stays in the durable event log and delivers on revival.
 - **No diff parsing, no comment scraping** beyond the PR's own
   description `body` (the auto-link's citation source), no head-repo
   tracking.
-- **One configured repo, many observed repos — no repo registry.**
-  `LIAISELY_GITHUB_REPO` names the DEFAULT repo; a poller credential
-  without a named repo is a startup refusal. An artifact whose URL
-  names a github.com PR (`https://github.com/OWNER/REPO/pull/N`) is
-  observed — checks, comments, gates and the merge act included —
-  against the URL's repo: the credential's reach is the boundary, not
-  the configured repo. An artifact WITHOUT a URL keeps the
-  single-repo behavior (the configured repo answers — every historical
-  row's construction); a URL that is not a github.com PR URL falls
-  back to the configured repo with a warn log, never a silent skip.
-  The artifact ref is the fact's identity — a URL number that differs
-  from the ref is logged, the ref stands. What is NOT built: a repo
-  registry, per-repo credentials or pollers (one credential serves
-  every repo it can reach, §4), and cross-repo auto-link discovery
-  (the listing stays scoped to the configured repo).
+- **Per-board repo binding — still no repo registry.**
+  `LIAISELY_GITHUB_REPO` names the BASELINE repo; a poller credential
+  without a named repo is a startup refusal (the env stays the
+  baseline + startup gate). The resolution precedence is
+  **artifact URL > board `github_repo` > configured repo**:
+  - An artifact whose URL names a github.com PR
+    (`https://github.com/OWNER/REPO/pull/N`) is observed — checks,
+    comments, gates and the merge act included — against the URL's
+    repo: the per-artifact identity outranks everything.
+  - A board may bind its own repo (`github_repo`, `owner/repo`,
+    operator-class setter `PUT /api/v1/boards/{key}/github-repo` /
+    `liaisely board github-repo set`, audit event `github-repo-set`,
+    read LIVE per sweep — no restart to repoint): a URL-less artifact
+    on that board is observed against the BOARD's repo. A board that
+    binds nothing reads exactly the old shape (the configured repo
+    answers — every historical row's construction, byte-for-byte).
+  - A URL that is not a github.com PR URL falls through to the board
+    binding / the configured repo with a warn log, never a silent
+    skip. The artifact ref is the fact's identity — a URL number that
+    differs from the ref is logged, the ref stands.
+  - **Discovery is board-scoped with it:** auto-link lists each
+    board's EFFECTIVE repo (its binding, else the configured one —
+    one list GET per distinct repo) and a PR found in repo R binds
+    only rows on boards whose effective repo is R (a citation from
+    repo A must never plant an artifact on a board bound to repo B —
+    that artifact would observe the wrong repo's PR); the issue
+    bridge lists and observes its target board's effective repo.
+  - Perimeter: the board names the repo, NOT a secret — the
+    credential stays deployment-wide and its reach is the boundary
+    (a board naming a repo the credential cannot see classes
+    not-found/unauthorized loudly on the row, never a silent
+    wrong-repo observation). What is NOT built: a repo registry,
+    per-board or per-repo credentials or pollers (one credential
+    serves every repo it can reach, §4; the App mode's
+    installation tokens are the multi-owner path).
 - **No poller control surface for tasks or agents.** The poller is an
   operator component with an env-var opt-in.
 

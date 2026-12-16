@@ -4250,6 +4250,7 @@
               "account-token-revoked",
               "workflow-set",
               "stale-window-set",
+              "github-repo-set",
               "task-created",
               "task-moved",
               "task-recurred",

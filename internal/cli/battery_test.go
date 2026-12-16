@@ -73,6 +73,12 @@ func TestCommandBattery(t *testing.T) {
 	if c := v.call(t, "board", "automerge", "set", "--board", "w1", "--files", "5", "--lines", "200"); c.code != 0 {
 		t.Fatalf("board automerge set: exit %d\nstderr: %s", c.code, c.stderr)
 	}
+	if c := v.call(t, "board", "github-repo", "get", "--board", "w1"); c.code != 0 {
+		t.Fatalf("board github-repo get: exit %d\nstderr: %s", c.code, c.stderr)
+	}
+	if c := v.call(t, "board", "github-repo", "set", "--board", "w1", "--repo", "acme/widgets"); c.code != 0 {
+		t.Fatalf("board github-repo set: exit %d\nstderr: %s", c.code, c.stderr)
+	}
 	if c := v.call(t, "board", "export", "--board", "w1"); c.code != 0 {
 		t.Fatalf("board export: exit %d\nstderr: %s", c.code, c.stderr)
 	}

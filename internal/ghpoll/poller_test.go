@@ -9,6 +9,7 @@ package ghpoll
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -719,6 +720,130 @@ func TestPollerEventTailUsesArtifactURLRepo(t *testing.T) {
 	}
 }
 
+// The board repo binding (the URL-less half of the cross-repo law):
+// two boards, two repos, colliding refs, NO artifact URLs — each
+// board's fact must come from its OWN board's repo. The configured
+// repo answers only for boards that bind nothing (the single-repo
+// default, byte-for-byte).
+func TestPollerSweepBoardRepoBinding(t *testing.T) {
+	e := newPenvBase(t) // board "t" + task LIA-1, claimed by a1
+
+	// The second board + its PR-carrying task.
+	if _, err := e.core.CreateBoard(e.ctx, model.BoardSpec{
+		Key: "u", Name: "u", Prefix: "LIA", Workflow: model.W1Default,
+	}, "setup"); err != nil {
+		t.Fatalf("create board u: %v", err)
+	}
+	tk2, err := e.core.CreateTask(e.ctx, "u", model.TaskSpec{Title: "second board target", Priority: 2}, "setup")
+	if err != nil {
+		t.Fatalf("create task u: %v", err)
+	}
+	if _, err := e.core.MoveTask(e.ctx, "u", tk2.Key, "ready", "", nil, "setup"); err != nil {
+		t.Fatalf("move u: %v", err)
+	}
+	if _, err := e.core.ClaimTask(e.ctx, "u", tk2.Key, "a1"); err != nil {
+		t.Fatalf("claim u: %v", err)
+	}
+	// The boards' repo bindings (the operator's act — the direct store
+	// write here; the setter surface has its own tests).
+	if err := store.WriteTx(e.ctx, e.db, func(tx *sql.Tx) error {
+		if err := store.SetBoardGitHubRepo(e.ctx, tx, e.board, "acme/aaa"); err != nil {
+			return err
+		}
+		return store.SetBoardGitHubRepo(e.ctx, tx, "u", "acme/bbb")
+	}); err != nil {
+		t.Fatalf("set board repos: %v", err)
+	}
+	// The colliding refs — NO URLs (the URL-less construction).
+	e.patchArtifact(t, "2")
+	st2, err := e.core.GetTask(e.ctx, "u", tk2.Key, "")
+	if err != nil {
+		t.Fatalf("get task u: %v", err)
+	}
+	arts2 := []model.Artifact{{Kind: "pr", Ref: "2"}}
+	if _, err := e.core.PatchTask(e.ctx, "u", tk2.Key,
+		logic.TaskPatch{Artifacts: &arts2}, &st2.Task.Version, "a1"); err != nil {
+		t.Fatalf("patch u artifacts: %v", err)
+	}
+
+	var hitsA, hitsB atomic.Int64
+	e.attachWith(t, "acme/aaa", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/aaa/pulls/2":
+			hitsA.Add(1)
+			w.WriteHeader(http.StatusOK)
+			io.WriteString(w, `{"number":2,"state":"closed","merged":true,"merged_at":"2026-12-13T17:14:11Z","merge_commit_sha":"deadbee"}`)
+		case "/repos/acme/bbb/pulls/2":
+			hitsB.Add(1)
+			w.WriteHeader(http.StatusOK)
+			io.WriteString(w, `{"number":2,"state":"open","merged":false}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"message":"not found"}`)
+		}
+	})
+
+	e.p.sweep(e.ctx)
+
+	fT, err := store.GetPRFact(e.ctx, e.db, e.board, e.task, "2")
+	if err != nil {
+		t.Fatalf("fact t: %v", err)
+	}
+	fU, err := store.GetPRFact(e.ctx, e.db, "u", tk2.Key, "2")
+	if err != nil {
+		t.Fatalf("fact u: %v", err)
+	}
+	if fT == nil || fT.State != model.PRStateMerged {
+		t.Fatalf("board t fact: %+v — want merged (board t binds acme/aaa, whose PR #2 is merged)", fT)
+	}
+	if fU == nil || fU.State != model.PRStateOpen || fU.MergeCommit != "" {
+		t.Fatalf("board u fact: %+v — want open (board u binds acme/bbb, whose PR #2 is open; the configured repo must not answer for it)", fU)
+	}
+	if hitsB.Load() != 1 {
+		t.Fatalf("acme/bbb reads = %d, want 1 (board u's own repo)", hitsB.Load())
+	}
+}
+
+// The precedence pin: the artifact URL outranks the board binding — a
+// URL naming a third repo is observed against it (the board binding
+// and the configured repo both stand down).
+func TestPollerSweepArtifactURLBeatsBoardRepo(t *testing.T) {
+	e := newPenvBase(t)
+	if err := store.WriteTx(e.ctx, e.db, func(tx *sql.Tx) error {
+		return store.SetBoardGitHubRepo(e.ctx, tx, e.board, "acme/bbb")
+	}); err != nil {
+		t.Fatalf("set board repo: %v", err)
+	}
+	e.patchArtifactURL(t, "2", "https://github.com/acme/ccc/pull/2")
+
+	var hitsB, hitsC atomic.Int64
+	e.attachWith(t, "acme/aaa", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/bbb/pulls/2":
+			hitsB.Add(1)
+			w.WriteHeader(http.StatusOK)
+			io.WriteString(w, openBody)
+		case "/repos/acme/ccc/pulls/2":
+			hitsC.Add(1)
+			w.WriteHeader(http.StatusOK)
+			io.WriteString(w, openBody)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"message":"not found"}`)
+		}
+	})
+
+	e.p.sweep(e.ctx)
+
+	rows := e.facts(t)
+	if len(rows) != 1 || rows[0].State != model.PRStateOpen {
+		t.Fatalf("facts: %+v", rows)
+	}
+	if hitsC.Load() != 1 || hitsB.Load() != 0 {
+		t.Fatalf("reads: url repo %d, board repo %d — want 1, 0 (the URL outranks the board binding)", hitsC.Load(), hitsB.Load())
+	}
+}
+
 // Run drives the loop: the board-restart re-query is the first sweep
 // (design §5), the loop then tails until ctx is canceled.
 func TestPollerRunStartupSweep(t *testing.T) {
@@ -1062,6 +1187,77 @@ func TestPollerLinkTerminalRefused(t *testing.T) {
 	}
 	if len(st.Task.Artifacts) != 0 {
 		t.Fatalf("uncited row bound: %+v (no fallback to rows the body does not cite)", st.Task.Artifacts)
+	}
+}
+
+// The auto-link discovery law (LIA-1034): each board's rows are
+// discovered from the board's EFFECTIVE repo (its binding, else the
+// configured one), and a PR found in repo R binds only rows on boards
+// whose effective repo is R. The cross-repo citation attack (the
+// relocated collision class): acme/aaa's PR 13 cites board u's row —
+// u is bound to acme/bbb, so PR 13 must plant NOTHING anywhere (an
+// unscoped sweep plants 13 on u, and u's URL-less artifact would then
+// observe acme/bbb's PR 13). Both boards' happy paths hold: t takes
+// its repo's PR 11, u takes its repo's PR 22.
+func TestPollerLinkBoardRepoScoped(t *testing.T) {
+	e := newPenvBase(t) // board "t" + task LIA-1, claimed by a1
+
+	// The second board + its task (the global key sequence makes it
+	// LIA-2 on this board — a citation from ANOTHER repo's PR is the
+	// attack), and the boards' repo bindings.
+	if _, err := e.core.CreateBoard(e.ctx, model.BoardSpec{
+		Key: "u", Name: "u", Prefix: "LIA", Workflow: model.W1Default,
+	}, "setup"); err != nil {
+		t.Fatalf("create board u: %v", err)
+	}
+	tk2, err := e.core.CreateTask(e.ctx, "u", model.TaskSpec{Title: "second board target", Priority: 2}, "setup")
+	if err != nil {
+		t.Fatalf("create task u: %v", err)
+	}
+	if err := store.WriteTx(e.ctx, e.db, func(tx *sql.Tx) error {
+		if err := store.SetBoardGitHubRepo(e.ctx, tx, e.board, "acme/aaa"); err != nil {
+			return err
+		}
+		return store.SetBoardGitHubRepo(e.ctx, tx, "u", "acme/bbb")
+	}); err != nil {
+		t.Fatalf("set board repos: %v", err)
+	}
+
+	// The routing stub: acme/aaa answers PR 11 (citing board t's row —
+	// the happy path) AND PR 13 (citing board u's row — the
+	// cross-repo attack); acme/bbb answers PR 22 (citing board u's
+	// row — the happy path).
+	e.attachWith(t, "acme/aaa", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/aaa/pulls":
+			io.WriteString(w, `[
+				{"number":11,"state":"open","merged":false,"body":"Task: `+e.task+`\n\nengine: t's own PR"},
+				{"number":13,"state":"open","merged":false,"body":"Task: `+tk2.Key+`\n\nengine: the cross-repo citation"}
+			]`)
+		case "/repos/acme/bbb/pulls":
+			io.WriteString(w, `[{"number":22,"state":"open","merged":false,"body":"Task: `+tk2.Key+`\n\nengine: u's own PR"}]`)
+		case "/repos/acme/aaa/pulls/11", "/repos/acme/bbb/pulls/22":
+			io.WriteString(w, openBody)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"message":"not found"}`)
+		}
+	})
+	e.p.slowTick(e.ctx)
+
+	stT, err := e.core.GetTask(e.ctx, e.board, e.task, "")
+	if err != nil {
+		t.Fatalf("get task t: %v", err)
+	}
+	stU, err := e.core.GetTask(e.ctx, "u", tk2.Key, "")
+	if err != nil {
+		t.Fatalf("get task u: %v", err)
+	}
+	if len(stT.Task.Artifacts) != 1 || stT.Task.Artifacts[0].Ref != "11" {
+		t.Fatalf("board t artifacts: %+v — want the single ref 11 (acme/aaa's own PR)", stT.Task.Artifacts)
+	}
+	if len(stU.Task.Artifacts) != 1 || stU.Task.Artifacts[0].Ref != "22" {
+		t.Fatalf("board u artifacts: %+v — want the single ref 22 (acme/bbb's own PR); PR 13 cites this row from a repo this board does not observe and must plant nothing", stU.Task.Artifacts)
 	}
 }
 
