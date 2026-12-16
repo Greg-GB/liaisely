@@ -27,6 +27,7 @@ import json
 import re
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -41,6 +42,13 @@ _spec = importlib.util.spec_from_file_location("liaisely_watcher_under_test", HE
 _watcher_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_watcher_mod)
 WakeWatcher = _watcher_mod.WakeWatcher
+
+# The digest harness (the §5 overflow amendment's sink side): the REAL digest
+# machinery (ReceiptSink.maybe_digest + the buffer/marker constants), loaded
+# by path the same way.
+_rspec = importlib.util.spec_from_file_location("liaisely_receipts_under_test", HERE / "receipts.py")
+_receipts_mod = importlib.util.module_from_spec(_rspec)
+_rspec.loader.exec_module(_receipts_mod)
 
 
 def _substitute_self(v):
@@ -64,7 +72,12 @@ def _load_fixtures():
 
 
 _FIXTURES = _load_fixtures()
-_CASES = [fx for fx in _FIXTURES if "hermes" in fx.get("expect", {})]
+# The feed-side classes drive the watcher harness; the sink-side class
+# (digest-fixture/v1) drives the digest harness below (§8 dispatch).
+_CASES = [fx for fx in _FIXTURES
+          if fx.get("$schema") == "watcher-fixture/v1" and "hermes" in fx.get("expect", {})]
+_DIGEST_CASES = [fx for fx in _FIXTURES
+                 if fx.get("$schema") == "digest-fixture/v1" and "hermes" in fx.get("expect", {})]
 
 
 class _StubClient:
@@ -201,3 +214,102 @@ def test_conformance(fx):
     assert w.cursor == expected["cursor"], f"cursor: {w.cursor}"
     assert len(calls) == expected["sessions"], "session count"
     assert w.suppressed == expected["suppressed"], "suppression count"
+
+
+# --- the digest-overflow class (digest-fixture/v1, §8) --------------------------------
+#
+# The SINK side of the §5 overflow amendment (DOC-3 v4): materialize the
+# fixture's busy-day seed into the adapter's buffer (the §8 materialization
+# law — identical across the three runners), run the REAL digest entry point
+# (ReceiptSink.maybe_digest) with a stub board, and assert the per-adapter
+# expect block: hermes's transport is the OVERFLOW NOTE — one postable body
+# listing what fits, the remainder staying buffered to ride the next digest.
+
+
+class _DigestStubClient:
+    """The board's comment face for the digest harness: the fold's GET is
+    served empty (the fixture carries no attestations), POSTs are recorded."""
+
+    def __init__(self):
+        self.posts = []
+
+    def call(self, method, path, body=None, **kw):
+        if method == "POST" and isinstance(body, dict) and "body" in body:
+            self.posts.append(body["body"])
+            return json.dumps({})
+        return json.dumps({"items": [], "next_cursor": ""})
+
+
+def _materialize_digest_seed(fx):
+    """The §8 materialization law — identical across the three runners."""
+    s = fx["seed"]
+    out = []
+    for i in range(s["count"]):
+        verdict = s["verdicts"][i % len(s["verdicts"])]
+        out.append({
+            "receipt": 1,
+            "episode": s["episodePattern"].replace("{i}", str(i)),
+            "seq": s["seqBase"] + i,
+            "verdict": verdict,
+            "completed": verdict == "delivered",
+            "session": None,
+            "build": s["build"],
+            "at": f"{s['day']}T12:00:00.000Z",
+            "reason": s["reason"],
+            "surfacing": "unknown",
+        })
+    return out
+
+
+@pytest.mark.parametrize("fx", _DIGEST_CASES, ids=[fx["id"] for fx in _DIGEST_CASES])
+def test_digest_overflow(fx, tmp_path):
+    expected = fx["expect"]["hermes"]
+    seed = _materialize_digest_seed(fx)
+    (tmp_path / _receipts_mod.BUFFER_FILE).write_text(
+        "".join(json.dumps(r) + "\n" for r in seed))
+
+    fixed_ms = int(datetime.strptime(f"{fx['seed']['day']}T12:00:00",
+                                     "%Y-%m-%dT%H:%M:%S")
+                   .replace(tzinfo=timezone.utc).timestamp() * 1000)
+    client = _DigestStubClient()
+    sink = _receipts_mod.ReceiptSink(
+        client=client, board="liaisely", row="digest-carrier", agent=AGENT,
+        build=fx["seed"]["build"], instance="1:test", wake_filter="off",
+        state_dir=str(tmp_path), now=lambda: fixed_ms)
+    assert sink.maybe_digest(True) is True, "the digest posts"
+
+    # Exactly one digest post for the day (hermes's transport: the capped
+    # single body + the overflow note — NOT a series).
+    assert len(client.posts) == expected["posts"]["exactly"], \
+        f"posts: {len(client.posts)}"
+    body = client.posts[0]
+
+    # Postable: the board's cap (UTF-8 bytes) and the digest's own cap.
+    assert len(body.encode("utf-8")) <= fx["expect"]["maxBodyBytes"], \
+        f"body must be postable (<= {fx['expect']['maxBodyBytes']} bytes), got {len(body.encode('utf-8'))}"
+    assert len(body) <= fx["expect"]["digestCap"], \
+        f"body must respect the digest cap ({fx['expect']['digestCap']}), got {len(body)}"
+
+    # The header + the visible split (the overflow note).
+    assert body.startswith(expected["headerPrefix"]), "the digest header"
+    m = re.search(r"… (\d+) more receipt\(s\) buffered", body)
+    assert m, "the overflow note is present"
+    n_overflow = int(m.group(1))
+    assert expected["overflowMarker"] in body
+    assert n_overflow > 0 if expected["overflowNonZero"] else True, \
+        "a busy day overflows — the note is not decorative"
+
+    # listed + overflow = the seed — nothing silently dropped.
+    listed = [json.loads(line) for line in body.split("\n") if line.startswith('{"receipt"')]
+    assert len(listed) + n_overflow == len(seed), \
+        f"listed ({len(listed)}) + overflow ({n_overflow}) != seed ({len(seed)})"
+    seqs = [r["seq"] for r in listed]
+    assert seqs == sorted(seqs), "listed receipts are in seq order"
+
+    # The remainder stays buffered — it rides the NEXT digest (the overflow
+    # law), and it is the seq-ordered TAIL of the seed.
+    remaining = _receipts_mod.read_receipt_buffer(str(tmp_path))
+    assert len(remaining) == n_overflow, f"remainder buffered: {len(remaining)}"
+    base = fx["seed"]["seqBase"]
+    assert [r["seq"] for r in remaining] == list(range(base + len(listed), base + len(seed))), \
+        "the remainder is the seed's tail"

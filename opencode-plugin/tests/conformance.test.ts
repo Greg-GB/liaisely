@@ -22,6 +22,9 @@ import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createWatcher, type WakeBriefing, type WakeEvent } from "../watcher.ts";
+// The digest harness (the §5 overflow amendment's sink side): the REAL digest
+// sink, from the adapter's own receipts module.
+import { ReceiptSink, type DecisionReceipt } from "../receipts.ts";
 
 const FIXTURES_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "docs", "watcher-conformance", "fixtures");
 const AGENT = "opencode";
@@ -53,11 +56,51 @@ type Fixture = {
   }>;
 };
 
+// The sink-side class (digest-fixture/v1): the busy-day seed spec + the
+// per-adapter expect block. The shape is looser than the watcher Fixture —
+// the digest harness reads the fields it drives.
+type DigestAdapterExpect = {
+  posts?: { min?: number; exactly?: number };
+  splitVisible?: string;
+  [k: string]: unknown;
+};
+type DigestFixture = {
+  $schema: string;
+  id: string;
+  class: string;
+  seed: {
+    agent: string;
+    day: string;
+    count: number;
+    seqBase: number;
+    episodePattern: string;
+    build: string;
+    reason: string;
+    verdicts: string[];
+  };
+  expect: {
+    maxBodyBytes: number;
+    digestCap: number;
+    pi?: DigestAdapterExpect;
+    hermes?: DigestAdapterExpect;
+    opencode?: DigestAdapterExpect;
+  };
+};
+
 function loadFixtures(): Fixture[] {
   return readdirSync(FIXTURES_DIR)
     .filter((f) => f.endsWith(".json"))
     .sort()
-    .map((f) => substituteSelf(JSON.parse(readFileSync(join(FIXTURES_DIR, f), "utf8")) as Fixture));
+    .map((f) => substituteSelf(JSON.parse(readFileSync(join(FIXTURES_DIR, f), "utf8")) as Fixture))
+    .filter((fx) => fx.$schema === "watcher-fixture/v1");
+}
+
+function loadDigestFixtures(): DigestFixture[] {
+  return readdirSync(FIXTURES_DIR)
+    .filter((f) => f.endsWith(".json"))
+    .sort()
+    .map((f) => substituteSelf(JSON.parse(readFileSync(join(FIXTURES_DIR, f), "utf8")) as DigestFixture))
+    .filter((fx) => fx.$schema === "digest-fixture/v1");
 }
 
 // The <self> parameterization (the runner contract, docs/watcher-conformance.md
@@ -287,5 +330,112 @@ for (const fx of loadFixtures()) {
     assert.equal(w.suppressedCount(), expected.suppressed, "suppression count");
 
     await w.stop();
+  });
+}
+
+// --- the digest-overflow class (digest-fixture/v1, §8) --------------------------------
+//
+// The SINK side of the §5 overflow amendment (DOC-3 v4): materialize the
+// fixture's busy-day seed into the adapter's buffer (the §8 materialization
+// law — identical across the three runners, through the adapter's own emit
+// path), run the REAL digest entry point (ReceiptSink.maybeDigest) with a
+// stub board, and assert the per-adapter expect block: opencode's transport
+// is the OVERFLOW NOTE — one postable body listing what fits, the remainder
+// staying buffered to ride the next digest.
+
+function materializeDigestSeed(fx: DigestFixture): DecisionReceipt[] {
+  const s = fx.seed;
+  const out: DecisionReceipt[] = [];
+  for (let i = 0; i < s.count; i++) {
+    const verdict = s.verdicts[i % s.verdicts.length] as DecisionReceipt["verdict"];
+    out.push({
+      receipt: 1,
+      episode: s.episodePattern.replaceAll("{i}", String(i)),
+      seq: s.seqBase + i,
+      verdict,
+      completed: verdict === "delivered",
+      session: null,
+      build: s.build,
+      at: `${s.day}T12:00:00.000Z`,
+      reason: s.reason,
+      surfacing: "unknown",
+    });
+  }
+  return out;
+}
+
+for (const fx of loadDigestFixtures()) {
+  const expected = fx.expect.opencode;
+  if (!expected) continue; // the class does not apply to this adapter (registry §9)
+
+  test(`conformance [${fx.class}] ${fx.id} — the §5 overflow note`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "liaisely-conformance-oc-digest-"));
+    const seed = materializeDigestSeed(fx);
+    const posts: string[] = [];
+    const fixedMs = Date.parse(`${fx.seed.day}T12:00:00.000Z`);
+    const sink = new ReceiptSink({
+      url: "http://board.invalid",
+      token: "<fixture>",
+      agent: AGENT,
+      board: "liaisely",
+      row: "digest-carrier",
+      build: fx.seed.build,
+      instance: "1:test",
+      wakeFilter: "off",
+      stateDir: dir,
+      fetch: (async (_url: string, init?: { method?: string; body?: string }) => {
+        if (init?.method === "POST" && init.body) {
+          posts.push(JSON.parse(init.body).body as string);
+          return { ok: true, json: async () => ({}) };
+        }
+        return { ok: true, json: async () => ({ items: [], next_cursor: "" }) };
+      }) as unknown as typeof fetch,
+      now: () => fixedMs,
+      debug: () => {},
+    });
+
+    // The seed through the adapter's own emit path (the §8 materialization law).
+    for (const rec of seed) sink.emit(rec);
+
+    await sink.maybeDigest(true);
+
+    // Exactly one digest post for the day (opencode's transport: the capped
+    // single body + the overflow note — NOT a series).
+    assert.equal(posts.length, expected.posts?.exactly ?? 1, `posts: ${posts.length}`);
+    const body = posts[0];
+
+    // Postable: the board's cap (UTF-16 code units — the adapter's measure —
+    // and UTF-8 bytes) and the digest's own cap.
+    assert.ok(Buffer.byteLength(body, "utf8") <= fx.expect.maxBodyBytes,
+      `body must be postable (<= ${fx.expect.maxBodyBytes} bytes), got ${Buffer.byteLength(body, "utf8")}`);
+    assert.ok(body.length <= fx.expect.digestCap,
+      `body must respect the digest cap (${fx.expect.digestCap}), got ${body.length}`);
+
+    // The header + the visible split (the overflow note).
+    assert.ok(body.startsWith(String(expected.headerPrefix)), "the digest header");
+    const m = body.match(/… (\d+) more receipt\(s\) buffered/);
+    assert.ok(m, "the overflow note is present");
+    const nOverflow = parseInt(m[1], 10);
+    assert.ok(body.includes(String(expected.overflowMarker)),
+      "the overflow note names the next digest");
+    assert.ok(nOverflow > 0, "a busy day overflows — the note is not decorative");
+
+    // listed + overflow = the seed — nothing silently dropped.
+    const listed = body.split("\n")
+      .filter((l) => l.startsWith('{"receipt"'))
+      .map((l) => JSON.parse(l) as DecisionReceipt);
+    assert.equal(listed.length + nOverflow, seed.length,
+      `listed (${listed.length}) + overflow (${nOverflow}) != seed (${seed.length})`);
+    const seqs = listed.map((r) => r.seq);
+    assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b), "listed receipts are in seq order");
+
+    // The remainder stays buffered — it rides the NEXT digest (the overflow
+    // law), and it is the seq-ordered TAIL of the seed.
+    const remaining = sink.loadBuffer();
+    assert.equal(remaining.length, nOverflow, `remainder buffered: ${remaining.length}`);
+    const base = fx.seed.seqBase;
+    assert.deepEqual(remaining.map((r) => r.seq),
+      Array.from({ length: nOverflow }, (_, j) => base + listed.length + j),
+      "the remainder is the seed's tail");
   });
 }
