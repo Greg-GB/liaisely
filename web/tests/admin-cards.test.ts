@@ -114,3 +114,22 @@ test("the mobile face collapses the grids — no horizontal overflow (LIA-926)",
   assert.ok(block.includes("#admin .agrid4, #admin .agrid5 { grid-template-columns: 1fr;"), "tables must collapse on mobile");
   assert.ok(block.includes("#admin .arow-head { display: none; }"), "the header row is desktop-only");
 });
+
+test("the auto-merge card carries the board's GitHub repo binding (read + save)", () => {
+  // The binding (the per-board repo the URL-less PR artifacts and
+  // discovery observe against) is operator-settable from the card: the
+  // field reads the board's current binding, the save writes it through
+  // the client's setter, and the card's caption states the inheritance
+  // (empty clears back to the server's configured repo). Presentation
+  // pins against the emitted dist — the engine is the referee (the
+  // owner/repo shape, the caller class); the save's route/verb/method
+  // is pinned in api.test.ts's coverage table.
+  assert.match(admin, /"github repo"/, "the binding's key/value row must be emitted");
+  assert.match(admin, /"save repo"/, "the binding's save button must be emitted");
+  assert.match(admin, /\.setGitHubRepo\(/, "the save path must ride the client's setter");
+  assert.match(admin, /\.github_repo\b/, "the field must read the board's current binding");
+  assert.ok(
+    admin.includes("owner/repo"),
+    "the field must state the owner/repo shape",
+  );
+});

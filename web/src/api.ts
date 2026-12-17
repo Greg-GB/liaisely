@@ -243,6 +243,11 @@ export interface Board {
   // Settable live from the admin view (operator class only).
   automerge_max_files?: number;
   automerge_max_lines?: number;
+  // The board's GitHub repo binding: owner/repo — the repo a URL-less
+  // PR artifact and discovery observe against; absent/"" = the
+  // deployment's configured repo (LIAISELY_GITHUB_REPO) answers.
+  // Settable live from the admin view (operator class only).
+  github_repo?: string;
 }
 
 export interface BoardPage {
@@ -909,6 +914,9 @@ const ROUTES = {
   // applies the change-safety rules).
   workflow: "/api/v1/boards/{key}/workflow",
   automerge: "/api/v1/boards/{key}/automerge",
+  // The board's GitHub repo binding: the repo the board's URL-less PR
+  // artifacts and discovery observe (and auto-merge) against.
+  githubRepo: "/api/v1/boards/{key}/github-repo",
   // Agent token management (the admin surface; ?board= names the
   // per-board ownership ACL).
   agentTokens: "/api/v1/agents/tokens",
@@ -1374,6 +1382,20 @@ export class Client extends Core {
       "PUT",
       ROUTES.automerge.replace("{key}", esc(key)),
       { max_files: maxFiles, max_lines: maxLines },
+    );
+  }
+
+  // setGitHubRepo — the board's GitHub repo binding: the repo the board's
+  // URL-less PR artifacts and discovery observe (and auto-merge) against.
+  // "" clears the binding back to the deployment's configured repo. Operator class only — the engine is the referee (the
+  // owner/repo shape, the caller class): a refusal renders verbatim. The
+  // write is live: the next poller sweep observes against the new repo,
+  // no restart.
+  setGitHubRepo(key: string, repo: string): Promise<Board> {
+    return this.request<Board>(
+      "PUT",
+      ROUTES.githubRepo.replace("{key}", esc(key)),
+      { repo },
     );
   }
 
