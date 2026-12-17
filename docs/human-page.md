@@ -83,10 +83,11 @@ the page never bypasses the engine's law.
 
 The panel's admin section is the deployment read — what the server
 is running (db path, listener, token strictness, retention, backup,
-GitHub poller, OTLP, the two rate limiters, uptime) — the agent
-token inventory (mint and revoke; a minted token prints once), and
-the mode-B account surface (create / revoke / delete). Every mutation
-rides an existing engine route; the token laws apply unchanged.
+GitHub poller, the auto-merge act's on/off state, OTLP, the two rate
+limiters, uptime) — the agent token inventory (mint and revoke; a
+minted token prints once), and the mode-B account surface (create /
+revoke / delete). Every mutation rides an existing engine route; the
+token laws apply unchanged.
 
 **What it is not.** The human page is an operator surface bundled
 into the server binary, not an application. No account login, no

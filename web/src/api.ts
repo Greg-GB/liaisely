@@ -439,6 +439,7 @@ export interface InfoAttention {
 // what the poller's gate chain actually reads (absent = the poller's
 // opt-in is off).
 export interface InfoAutoMerge {
+  on: boolean; // the posture: on = the merge act is enabled (the perimeter law's opt-in)
   max_lines: number; // the diff bound on total lines
   max_files: number; // the diff bound on changed files
   frozen: boolean; // the operator's kill switch
