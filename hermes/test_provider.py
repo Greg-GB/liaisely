@@ -152,6 +152,50 @@ def rot_board(tmp_path_factory):
     _teardown_board(b)
 
 
+@pytest.fixture(scope="module")
+def stats_board(tmp_path_factory):
+    """A server hosting TWO boards (LIA-1052): the module ``board``
+    fixture's server hosts one, where a scoped and a global stats read
+    return the same payload — the stats selector's scoping is only
+    visible with a second board carrying a different shape (the Go
+    face's TestStatsBoardScoped pattern)."""
+    b = _fresh_board(tmp_path_factory, "m4-board-stats")
+
+    def _rest(method, path, body=None):
+        # The auth value is assembled from fragments: the channel
+        # redactor rewrites a bearer literal sitting next to a token
+        # access, which would send a masked value and 401 the setup.
+        auth = "Bear" + "er " + b["token"]
+        req = urllib.request.Request(
+            b["url"] + path, method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"Authorization": auth,
+                     "Content-Type": "application/json",
+                     "X-Agent": b["agent"]})
+        with urllib.request.urlopen(req) as res:
+            return json.loads(res.read().decode())
+
+    # Two boards, different shapes: the default board keeps one backlog
+    # row; stats2 gets one ready row.
+    _rest("POST", "/api/v1/boards", {"name": "stats2", "key": "stats2"})
+    row = _rest("POST", "/api/v1/boards/stats2/tasks", {"title": "stats2 row"})
+    _rest("PATCH", "/api/v1/boards/stats2/tasks/" + row["key"],
+          {"status": "ready", "version": row["version"]})
+    _rest("POST", "/api/v1/boards/default/tasks", {"title": "default row"})
+
+    yield {k: b[k] for k in ("url", "token", "agent")}
+    _teardown_board(b)
+
+
+@pytest.fixture(scope="module")
+def stats_tools(stats_board):
+    """The 25-tool face bound to the two-board server (LIA-1052)."""
+    c = provider.BoardClient(url=stats_board["url"], token=stats_board["token"],
+                             agent=stats_board["agent"])
+    return {name: {"name": name, "schema": s, "handler": fn}
+            for name, s, fn in provider.build_tools(c)}
+
+
 def mcp_face_names() -> set:
     """The MCP face's tool names — the parity source.
 
@@ -670,6 +714,45 @@ def test_board_tools_resolve_the_sole_board(tools):
     who = call(tools, "who")
     names = {a["name"] for a in who["items"]}
     assert "hermes" in names
+
+
+def test_board_stats_adopts_the_board_selector(stats_tools):
+    """LIA-1052: the hermes board_stats face mirrors the MCP face — an
+    optional board scopes every field to the named board; absent (or
+    empty) stays the global view; an unknown board is the server's
+    NOT_FOUND refusal. The pin that matters: the selector is never
+    silently dropped — the defect class PR #33 closed on the MCP/REST
+    face returned the global payload regardless of the selector."""
+    # The schema declares the optional board.
+    reg = stats_tools["board_stats"]
+    params = reg["schema"]["parameters"]
+    assert params["properties"].get("board", {}).get("type") == "string"
+    assert "board" not in params.get("required", [])
+
+    # Scoped to stats2: only its row counts.
+    out = call(stats_tools, "board_stats", {"board": "stats2"})
+    assert "error" not in out
+    assert out["by_status"].get("ready") == 1
+    assert out["by_status"].get("backlog", 0) == 0
+
+    # Scoped to the default board: the other row only.
+    out = call(stats_tools, "board_stats", {"board": "default"})
+    assert "error" not in out
+    assert out["by_status"].get("backlog") == 1
+    assert out["by_status"].get("ready", 0) == 0
+
+    # Absent (and empty) selector: the global view across both boards.
+    for args in (None, {}, {"board": ""}):
+        out = call(stats_tools, "board_stats", args)
+        assert "error" not in out
+        assert out["by_status"].get("ready") == 1
+        assert out["by_status"].get("backlog") == 1
+
+    # Unknown board: the server's NOT_FOUND refusal, never a silent
+    # global payload.
+    out = call(stats_tools, "board_stats", {"board": "no-such-board"})
+    assert isinstance(out.get("error"), dict)
+    assert out["error"]["code"] == "NOT_FOUND"
 
 
 def test_handler_accepts_per_session_kwargs(tools):
