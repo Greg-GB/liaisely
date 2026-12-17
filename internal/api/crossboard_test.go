@@ -327,3 +327,100 @@ func TestStatsAllMerged(t *testing.T) {
 	}
 	_ = rawAll
 }
+
+// TestStatsBoardScoped pins the REST face of the board-scoped stats
+// read: stats?board= scopes every field to the named board (the
+// membership gate, the read class — the same pattern as who?board=), an
+// absent selector stays the global view, an unknown board is a NOT_FOUND
+// refusal, and ?board= wins over ?all=1 (the specific read over the
+// merged one). The fixture's two boards carry different shapes, so a
+// silently-dropped selector (the defect: the global payload regardless)
+// fails every assertion.
+func TestStatsBoardScoped(t *testing.T) {
+	e := newItEnv(t)
+	cbBoard(t, e, "b1")
+	cbBoard(t, e, "b2")
+
+	// Board b1: two ready rows. Board b2: one ready row and one blocked
+	// row — the shapes differ, so a leak in either direction is visible.
+	cbReadyRow := func(board, title string) {
+		t.Helper()
+		st, data := e.do(t, "POST", "/api/v1/boards/"+board+"/tasks", itHeaders("setup"),
+			jsonBody(t, map[string]any{"title": title}))
+		if st != http.StatusCreated {
+			t.Fatalf("create %s row: %d %s", board, st, data)
+		}
+		var task model.Task
+		if err := json.Unmarshal(data, &task); err != nil {
+			t.Fatalf("task body: %v\n%s", err, data)
+		}
+		if st, data := e.do(t, "PATCH", "/api/v1/boards/"+board+"/tasks/"+task.Key,
+			itHeaders("setup"), jsonBody(t, map[string]any{"status": "ready", "version": task.Version})); st != http.StatusOK {
+			t.Fatalf("ready %s/%s: %d %s", board, task.Key, st, data)
+		}
+	}
+	cbReadyRow("b1", "b1 ready 1")
+	cbReadyRow("b1", "b1 ready 2")
+	cbReadyRow("b2", "b2 ready")
+	st, data := e.do(t, "POST", "/api/v1/boards/b2/tasks", itHeaders("setup"),
+		jsonBody(t, map[string]any{"title": "b2 blocked"}))
+	if st != http.StatusCreated {
+		t.Fatalf("create blocked row: %d %s", st, data)
+	}
+	var blocked model.Task
+	if err := json.Unmarshal(data, &blocked); err != nil {
+		t.Fatalf("blocked task body: %v\n%s", err, data)
+	}
+	st, data = e.do(t, "PATCH", "/api/v1/boards/b2/tasks/"+blocked.Key, itHeaders("setup"),
+		jsonBody(t, map[string]any{"status": "ready", "version": blocked.Version}))
+	if st != http.StatusOK {
+		t.Fatalf("blocked ready: %d %s", st, data)
+	}
+	st, data = e.do(t, "PATCH", "/api/v1/boards/b2/tasks/"+blocked.Key, itHeaders("setup"),
+		jsonBody(t, map[string]any{"status": "blocked", "note": "waiting", "version": blocked.Version + 1}))
+	if st != http.StatusOK {
+		t.Fatalf("blocked: %d %s", st, data)
+	}
+
+	statsOf := func(query, agent string) model.Stats {
+		t.Helper()
+		st, data := e.do(t, "GET", "/api/v1/stats"+query, itHeaders(agent), nil)
+		if st != http.StatusOK {
+			t.Fatalf("stats%s: %d %s", query, st, data)
+		}
+		var out model.Stats
+		if err := json.Unmarshal(data, &out); err != nil {
+			t.Fatalf("stats%s body: %v\n%s", query, err, data)
+		}
+		return out
+	}
+
+	// Absent selector: the global view across all boards (unchanged).
+	if g := statsOf("", "bob"); g.ByStatus["ready"] != 3 || g.ByStatus["blocked"] != 1 {
+		t.Fatalf("global by_status: %+v, want ready=3 blocked=1", g.ByStatus)
+	}
+	// board=b1: scoped to b1 — b2's rows must not appear.
+	if b1 := statsOf("?board=b1", "bob"); b1.ByStatus["ready"] != 2 || b1.ByStatus["blocked"] != 0 {
+		t.Fatalf("b1 by_status: %+v, want ready=2 blocked=0", b1.ByStatus)
+	}
+	// board=b2: scoped to b2 — b1's rows must not appear, and the
+	// blocked_oldest is b2's row.
+	b2 := statsOf("?board=b2", "bob")
+	if b2.ByStatus["ready"] != 1 || b2.ByStatus["blocked"] != 1 {
+		t.Fatalf("b2 by_status: %+v, want ready=1 blocked=1", b2.ByStatus)
+	}
+	if b2.BlockedOldest == nil || b2.BlockedOldest.Key != blocked.Key {
+		t.Fatalf("b2 blocked_oldest: %+v, want %s", b2.BlockedOldest, blocked.Key)
+	}
+	// board= wins over all=1: the specific read, not the merged view.
+	mixed := statsOf("?board=b1&all=1", "bob")
+	if mixed.ByStatus["ready"] != 2 || mixed.ByStatus["blocked"] != 0 {
+		t.Fatalf("board+all by_status: %+v, want the b1-scoped payload", mixed.ByStatus)
+	}
+	if mixed.Boards != nil {
+		t.Fatalf("board+all carries merged-view boards: %+v", mixed.Boards)
+	}
+	// Unknown board: a NOT_FOUND refusal, never a silent global payload.
+	st, data = e.do(t, "GET", "/api/v1/stats?board=nope", itHeaders("bob"), nil)
+	wantEnv(t, st, data, http.StatusNotFound, model.CodeNotFound)
+}

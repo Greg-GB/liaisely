@@ -310,7 +310,7 @@ JSON), `--table` (table output). The verbs' own flags, by group:
 | `init` | `--board` (default `default`), `--name`, `--prefix` (default `LIA`), `--workflow` (`w1` \| `w2`, default `w1`), `--demo` |
 | `board create` | `--name` (required), `--key` (default: the name), `--prefix`, `--workflow` (`w1` \| `w2` \| `<file.json>`), `--input-cap` (0 = inherit the engine default, positive = the board's own bound), `--retention` (0 = inherit the server's `--retention`) |
 | `board delete` | `--force` (delete even with non-terminal tasks) |
-| `board stats` | `--all` (the merged cross-board view: per-board attention arrays + combined waiting-on) |
+| `board stats` | `--board` (scopes every stats field to that board; absent = the global view across all boards), `--all` (the merged cross-board view: per-board attention arrays + combined waiting-on) |
 | `board workflow set` | `--workflow` (`w1` \| `w2` \| `<file.json>`, required) |
 | `task add` | `--title` (required), `--desc`, `--priority` (0..5, default 2), `--reviewer`, `--label` (repeatable), `--path` (repeatable, declared scope), `--parent`, `--blocked-by` (repeatable), `--status` (start/ready roles only), `--ordered`, `--due` (RFC3339), `--template` (fills the fields the flags leave empty; flag values win), `--file` (the full create-spec JSON — recursive `children`, the atomic multi-row create; single source of truth when present) |
 | `task list` | `--status`, `--assignee`, `--reviewer`, `--label`, `--parent`, `--limit` (default 50, max 200), `--cursor`, `--all` (follow pages until exhausted — page size: `--limit` if set, else 200; the truncation notice names the next page if the walk stops early) |

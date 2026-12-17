@@ -1024,3 +1024,79 @@ func TestVerbMatrixNote(t *testing.T) {
 		t.Fatalf("note get NT-99: stderr must carry the NOT_FOUND envelope: %s", c.stderr)
 	}
 }
+
+// TestBoardStatsBoardFlag pins the CLI face of the board-scoped stats
+// read: board stats --board scopes every field to that board,
+// an absent flag stays the global view, and an unknown board exits
+// non-zero with the NOT_FOUND envelope — never a silent global payload.
+// The fixture's two boards carry different shapes, so a dropped flag
+// fails every assertion.
+func TestBoardStatsBoardFlag(t *testing.T) {
+	v := newVerbApp(t, "default")
+
+	// The second board.
+	if c := v.call(t, "board", "create", "--name", "Two", "--key", "two"); c.code != 0 {
+		t.Fatalf("board create: exit %d: %s", c.code, c.stderr)
+	}
+
+	// Board default: two ready rows. Board two: one ready row and one
+	// blocked row — the shapes differ, so a leak in either direction is
+	// visible.
+	addReady := func(board, title string) string {
+		t.Helper()
+		c := v.call(t, "task", "add", "--title", title, "--board", board, "--status", "ready")
+		if c.code != 0 {
+			t.Fatalf("task add %s/%s: exit %d: %s", board, title, c.code, c.stderr)
+		}
+		var task model.Task
+		if err := json.Unmarshal([]byte(c.stdout), &task); err != nil {
+			t.Fatalf("task add %s: bad JSON: %v\n%s", board, err, c.stdout)
+		}
+		return task.Key
+	}
+	addReady("default", "d1 ready")
+	addReady("default", "d2 ready")
+	addReady("two", "t ready")
+	blocked := addReady("two", "t blocked")
+	if c := v.call(t, "task", "move", blocked, "--to", "blocked", "--note", "waiting", "--board", "two"); c.code != 0 {
+		t.Fatalf("task move blocked: exit %d: %s", c.code, c.stderr)
+	}
+
+	statsOf := func(args ...string) model.Stats {
+		t.Helper()
+		c := v.call(t, "board", append([]string{"stats"}, args...)...)
+		if c.code != 0 {
+			t.Fatalf("board stats %v: exit %d: %s", args, c.code, c.stderr)
+		}
+		var st model.Stats
+		if err := json.Unmarshal([]byte(c.stdout), &st); err != nil {
+			t.Fatalf("board stats %v: bad JSON: %v\n%s", args, err, c.stdout)
+		}
+		return st
+	}
+
+	// Absent flag: the global view across all boards (unchanged).
+	if g := statsOf(); g.ByStatus["ready"] != 3 || g.ByStatus["blocked"] != 1 {
+		t.Fatalf("global: %+v, want ready=3 blocked=1", g.ByStatus)
+	}
+	// --board default: scoped to the default board — two's rows must not
+	// appear.
+	if d := statsOf("--board", "default"); d.ByStatus["ready"] != 2 || d.ByStatus["blocked"] != 0 {
+		t.Fatalf("default: %+v, want ready=2 blocked=0", d.ByStatus)
+	}
+	// --board two: scoped to two — default's rows must not appear, and
+	// the blocked_oldest is two's row.
+	if o := statsOf("--board", "two"); o.ByStatus["ready"] != 1 || o.ByStatus["blocked"] != 1 {
+		t.Fatalf("two: %+v, want ready=1 blocked=1", o.ByStatus)
+	}
+	if o := statsOf("--board", "two"); o.BlockedOldest == nil || o.BlockedOldest.Key != blocked {
+		t.Fatalf("two blocked_oldest: %+v, want %s", o.BlockedOldest, blocked)
+	}
+	// Unknown board: a non-zero exit with the NOT_FOUND envelope on
+	// stderr — never a silent global payload.
+	if c := v.call(t, "board", "stats", "--board", "nope"); c.code == 0 {
+		t.Fatalf("board stats --board nope must fail: %s", c.stdout)
+	} else if !strings.Contains(c.stderr, "NOT_FOUND") {
+		t.Fatalf("board stats --board nope: stderr must carry the NOT_FOUND envelope: %s", c.stderr)
+	}
+}

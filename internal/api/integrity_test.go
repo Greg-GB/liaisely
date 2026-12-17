@@ -191,6 +191,17 @@ func TestHealthzIntegrityDegrades(t *testing.T) {
 	// lands in ~100ms). The deadline re-tunes per the dispatcher's
 	// formula: 45s = 3x the worst observed (15s). A green run returns
 	// the moment the degradation lands; a true red costs 45s.
+	// 2026-12-17: the recurrence — the same 45s deadline exceeded
+	// inside the coverage floor's measured api run (a 24-core host,
+	// four package binaries concurrent; the re-run green on the same
+	// tree AND on the base tree, so no change in flight is implicated).
+	// The host was NOT saturated this time, so the scheduler-starvation
+	// story is incomplete: the open root-cause thread is the page cache
+	// (a sweep landing in the pre-corruption window caches the fixture
+	// page, and quick_check then reads the stale copy — detection
+	// timing-dependent, not broken). The deadline is NOT re-tuned
+	// again: per the flake law a second silent stretch means root-
+	// causing the detection path, not widening the budget.
 	var lastBody []byte
 	deadline := time.Now().Add(45 * time.Second)
 	for {

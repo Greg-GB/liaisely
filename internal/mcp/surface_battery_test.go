@@ -333,3 +333,112 @@ func TestSurfaceBattery(t *testing.T) {
 		t.Fatalf("resources/read unknown template: want a refusal, got %s", raw)
 	}
 }
+
+// TestBoardStatsBoardScoping pins the board_stats face fix end to end
+// through the wire: the tool's input schema declares its board parameter, the parameter routes to the board-scoped read (every
+// field scoped to the named board), an absent parameter stays the global
+// view (the tool's historical shape), and an unknown board is an IsError
+// refusal — never a silent global payload. The fixture's two boards
+// carry different shapes, so a dropped parameter (the defect: the tool
+// was registered with an empty input, the board silently ignored) fails
+// every assertion.
+func TestBoardStatsBoardScoping(t *testing.T) {
+	db, err := store.Open(t.TempDir() + "/statscope.db")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	svc := service.NewCore(logic.New(db))
+	ctx := context.Background()
+	if _, err := svc.CreateBoard(ctx, model.BoardSpec{
+		Name: "One", Key: "w1", Prefix: "W1", Workflow: model.W1Default,
+	}, "op"); err != nil {
+		t.Fatalf("board w1: %v", err)
+	}
+	if _, err := svc.CreateBoard(ctx, model.BoardSpec{
+		Name: "Two", Key: "w2", Prefix: "W2", Workflow: model.W1Default,
+	}, "op"); err != nil {
+		t.Fatalf("board w2: %v", err)
+	}
+	// Board w1: two ready rows. Board w2: one ready row and one blocked
+	// row — the shapes differ, so a leak in either direction is visible.
+	for i := range 2 {
+		tau, err := svc.CreateTask(ctx, "w1", model.TaskSpec{Title: "w1 ready"}, "op")
+		if err != nil {
+			t.Fatalf("w1 task %d: %v", i, err)
+		}
+		if _, err := svc.MoveTask(ctx, "w1", tau.Key, "ready", "queue", nil, "op"); err != nil {
+			t.Fatalf("w1 move %s: %v", tau.Key, err)
+		}
+	}
+	w2Ready, err := svc.CreateTask(ctx, "w2", model.TaskSpec{Title: "w2 ready"}, "op")
+	if err != nil {
+		t.Fatalf("w2 ready: %v", err)
+	}
+	if _, err := svc.MoveTask(ctx, "w2", w2Ready.Key, "ready", "queue", nil, "op"); err != nil {
+		t.Fatalf("w2 move ready: %v", err)
+	}
+	w2Blocked, err := svc.CreateTask(ctx, "w2", model.TaskSpec{Title: "w2 blocked"}, "op")
+	if err != nil {
+		t.Fatalf("w2 blocked: %v", err)
+	}
+	if _, err := svc.MoveTask(ctx, "w2", w2Blocked.Key, "ready", "queue", nil, "op"); err != nil {
+		t.Fatalf("w2 move ready: %v", err)
+	}
+	if _, err := svc.MoveTask(ctx, "w2", w2Blocked.Key, "blocked", "waiting", nil, "op"); err != nil {
+		t.Fatalf("w2 move blocked: %v", err)
+	}
+
+	h := boardmcp.New(svc, "sc", "w1", "scoping", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ts := httptest.NewServer(h.HTTPHandler())
+	t.Cleanup(ts.Close)
+	s := &surface{t: t, ts: ts}
+
+	// The input schema declares board: the contract fix. Before the
+	// parameter was declared (empty input), a caller could not even send
+	// it — the schema is the face of the parameter.
+	list := s.rpc("tools/list", map[string]any{})
+	tools, _ := list["tools"].([]any)
+	var declared bool
+	for _, tl := range tools {
+		tool, _ := tl.(map[string]any)
+		if tool["name"] != "board_stats" {
+			continue
+		}
+		declared = true
+		schema, _ := tool["inputSchema"].(map[string]any)
+		props, _ := schema["properties"].(map[string]any)
+		if _, ok := props["board"]; !ok {
+			t.Fatalf("board_stats inputSchema lacks the board property: %v", schema)
+		}
+	}
+	if !declared {
+		t.Fatal("board_stats missing from tools/list")
+	}
+
+	statsOf := func(args map[string]any) model.Stats {
+		var st model.Stats
+		if err := json.Unmarshal([]byte(s.okText("board_stats", args)), &st); err != nil {
+			t.Fatalf("board_stats %v: bad payload: %v", args, err)
+		}
+		return st
+	}
+
+	// Absent board: the global view across all boards (unchanged).
+	if st := statsOf(nil); st.ByStatus["ready"] != 3 || st.ByStatus["blocked"] != 1 {
+		t.Fatalf("global by_status: %+v, want ready=3 blocked=1", st.ByStatus)
+	}
+	// board w1: scoped to w1 — w2's rows must not appear.
+	if st := statsOf(map[string]any{"board": "w1"}); st.ByStatus["ready"] != 2 || st.ByStatus["blocked"] != 0 {
+		t.Fatalf("w1 by_status: %+v, want ready=2 blocked=0", st.ByStatus)
+	}
+	// board w2: scoped to w2 — w1's rows must not appear.
+	if st := statsOf(map[string]any{"board": "w2"}); st.ByStatus["ready"] != 1 || st.ByStatus["blocked"] != 1 {
+		t.Fatalf("w2 by_status: %+v, want ready=1 blocked=1", st.ByStatus)
+	}
+	if st := statsOf(map[string]any{"board": "w2"}); st.BlockedOldest == nil || st.BlockedOldest.Key != w2Blocked.Key {
+		t.Fatalf("w2 blocked_oldest: %+v, want %s", st.BlockedOldest, w2Blocked.Key)
+	}
+	// Unknown board: an IsError refusal (NOT_FOUND), not a silent global
+	// payload — the §18.2 convention.
+	s.fails("board_stats", map[string]any{"board": "nope"})
+}

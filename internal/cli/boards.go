@@ -324,6 +324,7 @@ func (a *App) cmdBoardExport(args []string) int {
 func (a *App) cmdBoardStats(args []string) int {
 	fs := flag.NewFlagSet("board stats", flag.ContinueOnError)
 	db := fs.String("db", defaultDB, "local DB file")
+	board := fs.String("board", "", "board key (scopes every stats field to that board; absent = the global view across all boards)")
 	all := fs.Bool("all", false, "the merged cross-board view (M13, LIA-347): per-board attention arrays + the combined waiting_on, over the boards this identity can reach (skipped boards named)")
 	if err := parseInterleaved(fs, args); err != nil {
 		return parseExit(err)
@@ -336,9 +337,16 @@ func (a *App) cmdBoardStats(args []string) int {
 	}
 	var stats *model.Stats
 	var err error
-	if *all {
+	switch {
+	case *board != "":
+		// The board-scoped stats read: every field scoped to that board.
+		// The flag value is used as-is (StatsBoard refuses an unknown
+		// board with NOT_FOUND); an absent --board stays the global view, so
+		// resolveBoard's sole-board default does not apply here.
+		stats, err = a.Svc.StatsBoard(ctx(), *board)
+	case *all:
 		stats, err = a.Svc.StatsAll(ctx(), a.Agent)
-	} else {
+	default:
 		stats, err = a.Svc.Stats(ctx())
 	}
 	if err != nil {

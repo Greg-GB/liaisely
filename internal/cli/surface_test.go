@@ -57,9 +57,13 @@ var contractFace = map[string][]string{
 	// BoardHealth — the board health probe (LIA-465): the top-level CLI
 	// probe (no MCP tool; the page renders the verdict in a later web
 	// row). The REST route is the agent's remote face.
-	"BoardHealth":        {"cli:board-health"},
-	"Roster":             {}, // allowlist: the human page's operator view
+	"BoardHealth": {"cli:board-health"},
+	"Roster":      {}, // allowlist: the human page's operator view
+	// The stats reads: Stats is the global view, StatsBoard
+	// the board-scoped read (the board_stats tool's board parameter;
+	// absent = the global view).
 	"Stats":              {"mcp:board_stats"},
+	"StatsBoard":         {"mcp:board_stats"},
 	"StatsAll":           {}, // allowlist: the mode B merged view, the page's
 	"Export":             {"mcp:board_export"},
 	"WaitEvents":         {"mcp:event_wait"},

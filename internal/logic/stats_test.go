@@ -54,6 +54,87 @@ func TestU18Stats(t *testing.T) {
 	}
 }
 
+// TestStatsBoardScoping pins the board-scoped stats read at the engine
+// level: StatsBoard scopes EVERY field to the named board — the per-status
+// counts, the attention array, the oldest blocked — where the global Stats
+// sums across all boards. A board selector must never surface another
+// board's rows (the ghost-row defect: a board scan named a blocked row
+// that does not exist on the board under scan). The fixture makes the
+// boards' shapes differ so a global leak fails every assertion: board t
+// carries two ready rows and an older blocked row, board t2 carries one
+// ready row and a newer blocked row, and each board carries its own
+// attention mark.
+func TestStatsBoardScoping(t *testing.T) {
+	e := newEnv(t, model.W1Default)
+	e.addBoard(t, "t2", "T2")
+
+	// Board t: two ready rows, one blocked row, one attention mark.
+	e.move(t, e.add(t, "t ready 1", nil).Key, "ready", "", "alice")
+	e.move(t, e.add(t, "t ready 2", nil).Key, "ready", "", "alice")
+	tBlocked := e.add(t, "t blocked", nil).Key
+	e.move(t, tBlocked, "ready", "", "alice")
+	e.move(t, tBlocked, "blocked", "waiting on t", "alice")
+	tMark := e.markOn(t, e.board, "t marked", "blocked-stale: no row events since 2026-01-01T12:00:00Z (>=12h)")
+
+	// Board t2: one ready row, one blocked row (created an hour later, so
+	// t's blocked row is globally older — a scoping leak on t2 would surface
+	// it), one attention mark.
+	e.clock.advance(time.Hour)
+	t2Ready := e.addOn(t, "t2", "t2 ready", nil).Key
+	e.moveOn(t, "t2", t2Ready, "ready", "", "bob")
+	t2Blocked := e.addOn(t, "t2", "t2 blocked", nil).Key
+	e.moveOn(t, "t2", t2Blocked, "ready", "", "bob")
+	e.moveOn(t, "t2", t2Blocked, "blocked", "waiting on t2", "bob")
+	t2Mark := e.markOn(t, "t2", "t2 marked", "blocked-stale: no row events since 2026-01-01T12:00:00Z (>=12h)")
+
+	// --- board t: every field scoped to t ---
+	stT, err := e.core.StatsBoard(e.ctx(), "t")
+	if err != nil {
+		t.Fatalf("stats board t: %v", err)
+	}
+	if stT.ByStatus["ready"] != 2 || stT.ByStatus["blocked"] != 1 {
+		t.Fatalf("t by_status: %+v, want ready=2 blocked=1", stT.ByStatus)
+	}
+	if stT.BlockedOldest == nil || stT.BlockedOldest.Key != tBlocked {
+		t.Fatalf("t blocked_oldest: %+v, want %s", stT.BlockedOldest, tBlocked)
+	}
+	if len(stT.Attention) != 1 || stT.Attention[0] != tMark {
+		t.Fatalf("t attention: %v, want [%s]", stT.Attention, tMark)
+	}
+
+	// --- board t2: every field scoped to t2 (no leak of t's older rows) ---
+	stT2, err := e.core.StatsBoard(e.ctx(), "t2")
+	if err != nil {
+		t.Fatalf("stats board t2: %v", err)
+	}
+	if stT2.ByStatus["ready"] != 1 || stT2.ByStatus["blocked"] != 1 {
+		t.Fatalf("t2 by_status: %+v, want ready=1 blocked=1 (t's rows must not leak)", stT2.ByStatus)
+	}
+	if stT2.BlockedOldest == nil || stT2.BlockedOldest.Key != t2Blocked {
+		t.Fatalf("t2 blocked_oldest: %+v, want %s (t's older blocked row must not leak)", stT2.BlockedOldest, t2Blocked)
+	}
+	if len(stT2.Attention) != 1 || stT2.Attention[0] != t2Mark {
+		t.Fatalf("t2 attention: %v, want [%s] (t's mark must not leak)", stT2.Attention, t2Mark)
+	}
+
+	// --- global Stats: the sum across both boards (unchanged behavior) ---
+	stAll, err := e.core.Stats(e.ctx())
+	if err != nil {
+		t.Fatalf("global stats: %v", err)
+	}
+	if stAll.ByStatus["ready"] != 3 || stAll.ByStatus["blocked"] != 2 {
+		t.Fatalf("global by_status: %+v, want ready=3 blocked=2", stAll.ByStatus)
+	}
+	if len(stAll.Attention) != 2 {
+		t.Fatalf("global attention: %v, want both marks", stAll.Attention)
+	}
+
+	// --- unknown board: NOT_FOUND (the board-scoped read contract) ---
+	if _, err := e.core.StatsBoard(e.ctx(), "nope"); e.code(t, err) != model.CodeNotFound {
+		t.Fatalf("StatsBoard(nope): code %v, want NOT_FOUND", err)
+	}
+}
+
 // U18 — who: liveness is last_seen within LivenessWindow (server clock
 // only) OR a held, unexpired claim (M13, LIA-344), and the held task lapses
 // with the claim TTL.
