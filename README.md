@@ -138,7 +138,7 @@ transition law, so no face can disagree about what a move means:
 - **CLI** — local mode (a `--db`, no server) or remote (`$LIAISELY_URL`).
 - **REST** — `/api/v1`, bearer-token auth; the wire contract is pinned
   in `openapi.json`.
-- **MCP** — stdio or streamable HTTP (`/mcp`): 36 tools + 5 read-only
+- **MCP** — stdio or streamable HTTP (`/mcp`): 37 tools + 5 read-only
   resources, the work loop and the review gate included.
 - **A2A** — JSON-RPC + the agent card at `/.well-known/agent-card.json`.
 - **Board page** — `GET /board`: the live board, the human's write

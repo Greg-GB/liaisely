@@ -258,8 +258,8 @@ func TestOpenAPIContract(t *testing.T) {
 	if manifest.Server != "contract-test" {
 		t.Fatalf("manifest server: %q, want %q", manifest.Server, "contract-test")
 	}
-	if len(manifest.Tools) != 36 {
-		t.Fatalf("manifest tool count: %d, want 36", len(manifest.Tools))
+	if len(manifest.Tools) != 37 {
+		t.Fatalf("manifest tool count: %d, want 37", len(manifest.Tools))
 	}
 	for _, name := range manifest.Tools {
 		if name == "" {

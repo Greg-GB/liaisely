@@ -209,7 +209,7 @@ func TestStdioRoundTrip(t *testing.T) {
 		t.Fatal("instructions must be set (the client shows them to the LLM)")
 	}
 
-	// --- tools/list: the full 36-tool surface ------------------------------
+	// --- tools/list: the full 37-tool surface ------------------------------
 	tools, err := cs.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatalf("tools/list: %v", err)
@@ -222,7 +222,7 @@ func TestStdioRoundTrip(t *testing.T) {
 	want := []string{
 		"ask", "attention", "board_export", "board_list", "board_stats", "board_workflow",
 		"doc_create", "doc_delete", "doc_get", "doc_list", "doc_search", "doc_transfer", "doc_update",
-		"event_wait", "note_get", "note_list", "summary", "task_approve", "task_brief", "task_claim", "task_comment",
+		"event_wait", "health", "note_get", "note_list", "summary", "task_approve", "task_brief", "task_claim", "task_comment",
 		"task_comments", "task_create", "task_done", "task_get", "task_handover",
 		"task_list", "task_move", "task_patch", "task_pr_report", "task_reject", "task_release",
 		"task_search", "task_subtree_move", "task_unblock", "who",
@@ -377,6 +377,18 @@ func TestStdioRoundTrip(t *testing.T) {
 	}
 	if whoPage.Server != info.ServerInfo.Version {
 		t.Fatalf("who: server %q, handshake version %q", whoPage.Server, info.ServerInfo.Version)
+	}
+
+	// health: the /healthz payload on the wire — the same build identity
+	// as the handshake (the deployed-build probe: an agent reads the
+	// server's code state without a shell).
+	var health model.Health
+	wantText(t, call(t, cs, "health", map[string]any{}), &health)
+	if health.Version != info.ServerInfo.Version {
+		t.Fatalf("health: version %q, handshake version %q", health.Version, info.ServerInfo.Version)
+	}
+	if !health.OK {
+		t.Fatalf("health: ok = false on a live server: %+v", health)
 	}
 
 	// board_list: the seeded board.

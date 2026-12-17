@@ -180,7 +180,7 @@ func TestMCPHTTPStatelessRoundTrip(t *testing.T) {
 		t.Fatalf("initialize: serverInfo = %v, want name \"liaisely\"", si)
 	}
 
-	// tools/list — the full 27-tool surface, exact names.
+	// tools/list — the full 37-tool surface, exact names.
 	res = e.mcpCall(t, 2, "tools/list", map[string]any{})
 	tools, _ := res["tools"].([]any)
 	var names []string
@@ -191,12 +191,12 @@ func TestMCPHTTPStatelessRoundTrip(t *testing.T) {
 	want := []string{"ask", "attention", "board_export", "board_list", "board_stats",
 		"board_workflow",
 		"doc_create", "doc_delete", "doc_get", "doc_list", "doc_search", "doc_transfer", "doc_update",
-		"event_wait", "note_get", "note_list", "summary", "task_approve", "task_brief", "task_claim", "task_comment", "task_comments",
+		"event_wait", "health", "note_get", "note_list", "summary", "task_approve", "task_brief", "task_claim", "task_comment", "task_comments",
 		"task_create", "task_done", "task_get", "task_handover", "task_list",
 		"task_move", "task_patch", "task_pr_report", "task_reject", "task_release", "task_search",
 		"task_subtree_move", "task_unblock", "who"}
 	if len(names) != len(want) {
-		t.Fatalf("tools/list: %d tools, want the 36-tool surface: %v", len(names), names)
+		t.Fatalf("tools/list: %d tools, want the 37-tool surface: %v", len(names), names)
 	}
 	for i := range want {
 		if names[i] != want[i] {

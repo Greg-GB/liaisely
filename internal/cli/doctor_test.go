@@ -125,25 +125,25 @@ func TestDoctorRemoteDrift(t *testing.T) {
 	if c.code != 1 {
 		t.Fatalf("drift: exit %d, want 1\nstdout: %s\nstderr: %s", c.code, c.stdout, c.stderr)
 	}
-	if !strings.Contains(c.stdout, "server stub-ahead — 37 tools") {
+	if !strings.Contains(c.stdout, "server stub-ahead — 38 tools") {
 		t.Fatalf("header line: %q", c.stdout)
 	}
-	// The hermes surface: 25 of the 26 it is measured against (37
-	// server tools minus the 11 exempt) — missing the one non-exempt
+	// The hermes surface: 25 of the 26 it is measured against (38
+	// server tools minus the 12 exempt) — missing the one non-exempt
 	// tool, the exemption count visible.
-	if !strings.Contains(c.stdout, "hermes: 25/26 — missing: task_future (11 exempt)") {
+	if !strings.Contains(c.stdout, "hermes: 25/26 — missing: task_future (12 exempt)") {
 		t.Fatalf("hermes line: %q", c.stdout)
 	}
 	// The opencode surface (the CLI's own set): no exemptions, missing
 	// the same tool.
-	if !strings.Contains(c.stdout, "opencode: 36/37 — missing: task_future") {
+	if !strings.Contains(c.stdout, "opencode: 37/38 — missing: task_future") {
 		t.Fatalf("opencode line: %q", c.stdout)
 	}
 }
 
 // TestDoctorRemoteInSync — a server exactly matching the selected
 // surface: exit 0 (the gate passes), the cron/pre-work contract. The
-// hermes face is in sync through its exemption list (LIA-986): the 11
+// hermes face is in sync through its exemption list (LIA-986): the 12
 // tools it deliberately does not register are not drift.
 func TestDoctorRemoteInSync(t *testing.T) {
 	server := manifestStub(t, "stub-sync", cliTools)
@@ -153,7 +153,7 @@ func TestDoctorRemoteInSync(t *testing.T) {
 	if c.code != 0 {
 		t.Fatalf("in sync: exit %d, want 0\nstdout: %s\nstderr: %s", c.code, c.stdout, c.stderr)
 	}
-	if !strings.Contains(c.stdout, "opencode: 36/36 — in sync") {
+	if !strings.Contains(c.stdout, "opencode: 37/37 — in sync") {
 		t.Fatalf("opencode in-sync line: %q", c.stdout)
 	}
 
@@ -163,7 +163,7 @@ func TestDoctorRemoteInSync(t *testing.T) {
 	if c.code != 0 {
 		t.Fatalf("hermes in sync: exit %d, want 0\nstdout: %s\nstderr: %s", c.code, c.stdout, c.stderr)
 	}
-	if !strings.Contains(c.stdout, "hermes: 25/25 — in sync (11 exempt)") {
+	if !strings.Contains(c.stdout, "hermes: 25/25 — in sync (12 exempt)") {
 		t.Fatalf("hermes in-sync line: %q", c.stdout)
 	}
 }
@@ -225,7 +225,7 @@ func TestDoctorRemoteRealServer(t *testing.T) {
 	if c.code != 0 {
 		t.Fatalf("real server, opencode: exit %d, want 0\nstdout: %s\nstderr: %s", c.code, c.stdout, c.stderr)
 	}
-	if !strings.Contains(c.stdout, "opencode: 36/36 — in sync") {
+	if !strings.Contains(c.stdout, "opencode: 37/37 — in sync") {
 		t.Fatalf("real server line: %q", c.stdout)
 	}
 	// Both surfaces: the hermes face is in sync through its exemption
@@ -234,7 +234,7 @@ func TestDoctorRemoteRealServer(t *testing.T) {
 	if c.code != 0 {
 		t.Fatalf("real server, all: exit %d, want 0\nstdout: %s", c.code, c.stdout)
 	}
-	if !strings.Contains(c.stdout, "hermes: 25/25 — in sync (11 exempt)") {
+	if !strings.Contains(c.stdout, "hermes: 25/25 — in sync (12 exempt)") {
 		t.Fatalf("hermes line: %q", c.stdout)
 	}
 }
@@ -335,7 +335,7 @@ func TestHermesExemptionsAreHonest(t *testing.T) {
 			t.Errorf("stale exemption: %q ships on the hermes face but is exempt — remove the exemption", shipped)
 		}
 	}
-	if len(hermesExempt) != 11 {
-		t.Fatalf("hermes exemption count: %d, want 11", len(hermesExempt))
+	if len(hermesExempt) != 12 {
+		t.Fatalf("hermes exemption count: %d, want 12", len(hermesExempt))
 	}
 }

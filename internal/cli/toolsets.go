@@ -68,6 +68,7 @@ var cliTools = []string{
 	"summary",           // summary
 	"ask",               // ask
 	"who",               // who
+	"health",            // health
 	"doc_create",        // doc create
 	"doc_get",           // doc get
 	"doc_list",          // doc list
@@ -99,6 +100,7 @@ var hermesExempt = map[string]string{
 	"note_list":      "the hermes side reads notes through the board's web page and the CLI",
 	"task_handover":  "the human-decided transfer has no Hermes-side workflow",
 	"task_pr_report": "the board's poller and the CLI carry the PR facts on the hermes side",
+	"health":         "the server build state reaches the hermes side through the CLI (liaisely health) and the public /healthz; the plugin tool is a tracked follow-up",
 }
 
 // surface is one client surface: its name (the --surface selector),
