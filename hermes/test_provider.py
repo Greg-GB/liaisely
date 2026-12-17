@@ -161,10 +161,13 @@ def mcp_face_names() -> set:
     the face is an invented name. The exclusions: ``task_handover``
     (LIA-38) — the human-decided transfer has no Hermes-side workflow;
     ``task_pr_report`` — the board's poller and the CLI carry the PR
-    facts on the hermes side; the docs face (``doc_*``) and the notes
-    face (``note_*``) — the hermes side reads documents through the
-    board's web page and the CLI, and the 25-tool contract is
-    unchanged (LIA-757 pins it). History: the plugin's 18-tool list was
+    facts on the hermes side; ``health`` — the server build state
+    reaches the hermes side through the CLI (liaisely health) and the
+    public /healthz, the plugin tool is a tracked follow-up (the
+    Go-side hermesExempt mirrors it); the docs face (``doc_*``) and
+    the notes face (``note_*``) — the hermes side reads documents
+    through the board's web page and the CLI, and the 25-tool contract
+    is unchanged (LIA-757 pins it). History: the plugin's 18-tool list was
     silently outgrown by the face (the LIA-471 incident — ``task_release``
     was the verb an agent could not reach); LIA-471 added the release
     verb, and LIA-480 closed the rest of the gap (task_brief, ask,
@@ -172,7 +175,7 @@ def mcp_face_names() -> set:
     """
     src = MCP_TOOLS_GO.read_text()
     excluded = {
-        "task_handover", "task_pr_report",
+        "task_handover", "task_pr_report", "health",
         "doc_create", "doc_get", "doc_list", "doc_update",
         "doc_transfer", "doc_delete", "doc_search",
         "note_get", "note_list",
