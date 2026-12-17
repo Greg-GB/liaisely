@@ -634,7 +634,17 @@ def build_tools(c: BoardClient) -> list:
             return out  # already an error JSON string
 
     def board_stats(args):
-        return c.call("GET", "/api/v1/stats")
+        # Optional board selector (mirrors event_wait): present scopes
+        # every field to the named board — an unknown board is the
+        # server's NOT_FOUND refusal, never a silently dropped selector
+        # returning the global payload; absent stays the global view.
+        q = {}
+        if args.get("board"):
+            q["board"] = args["board"]
+        path = "/api/v1/stats"
+        if q:
+            path += "?" + urllib.parse.urlencode(q)
+        return c.call("GET", path)
 
     def event_wait(args):
         timeout_s = args.get("timeout_s", 30)
@@ -902,7 +912,13 @@ def build_tools(c: BoardClient) -> list:
          h(board_workflow)),
         ("board_stats",
          schema("Board monitoring: task counts by status, per-agent done/active flow, the oldest "
-                "blocked task and its age, the last activity seq, and server uptime.", {}),
+                "blocked task and its age, the last activity seq, and server uptime. Without "
+                "board: the global view across all boards. With board: every field scoped to "
+                "that board (an unknown board is a NOT_FOUND refusal).",
+                {"board": {"type": "string",
+                           "description": "board key to scope the stats to "
+                                          "(default: absent = the global view across all boards)"}},
+                ),
          h(board_stats)),
         ("attention",
          schema("The pending-decision window: the board's rows whose pending "
