@@ -208,10 +208,12 @@ export async function renderAdmin(d: AdminDeps) {
     kv(dep, "backup", i.backup.dir + " every " + i.backup.every_s +
       "s, keep " + i.backup.keep);
   kv(dep, "github poller", stat(i.github_poller ? "on" : "off", i.github_poller ? "on" : "off"));
-  // The effective auto-merge policy (M11, LIA-576): the bounds the
-  // poller's gate chain actually reads; absent = the poller's opt-in
-  // is off.
+  // The effective auto-merge policy (M11, LIA-576): the act's posture
+  // first — the one fact the perimeter law turns on (on = the merge act
+  // is enabled) — then the bounds the poller's gate chain actually
+  // reads; absent = the poller's opt-in is off.
   if (i.auto_merge) {
+    kv(dep, "auto-merge act", stat(i.auto_merge.on ? "on" : "off", i.auto_merge.on ? "on" : "off"));
     kv(dep, "auto-merge bounds",
       "lines " + i.auto_merge.max_lines + " / files " + i.auto_merge.max_files +
       " / frozen " + (i.auto_merge.frozen ? "on" : "off"));
@@ -357,6 +359,48 @@ export async function renderAdmin(d: AdminDeps) {
         : posture === true
           ? "on (explicit — still subject to the server posture)"
           : "inherit (the server posture decides)");
+    // The board-level merge prediction: the gates this card can see —
+    // the server act, the kill switch, the board posture, the proof
+    // mode, the repo binding. The row-level gates (the no-auto label,
+    // the diff bounds, the verdict, the bar check) are per-PR and stay
+    // with the row's refusal mark; the prediction must not claim to see
+    // them. The server's configured repo is not on the wire, so an empty
+    // binding is named as "the server's configured repo" without
+    // asserting its value.
+    const ai = i.auto_merge;
+    const proof = bInfo.workflow?.auto_merge?.proof;
+    let verdict: string;
+    let tone: string;
+    let reason: string;
+    if (!ai) {
+      verdict = "no";
+      tone = "off";
+      reason = "the poller's opt-in is off (no GitHub credential) — no gate chain runs";
+    } else if (ai.frozen) {
+      verdict = "no";
+      tone = "warn";
+      reason = "frozen (the kill switch) — clear LIAISELY_AUTO_MERGE_FROZEN and restart";
+    } else if (!ai.on) {
+      verdict = "no";
+      tone = "warn";
+      reason = "the server act is off — set LIAISELY_AUTO_MERGE=on and restart";
+    } else if (posture === false) {
+      verdict = "no";
+      tone = "warn";
+      reason = "the board posture is off (auto_merge.enabled=false) — other boards keep merging";
+    } else {
+      verdict = "yes";
+      tone = "on";
+      reason =
+        "act on · posture " + (posture === true ? "explicit on" : "inherit") +
+        " · proof " + (proof || "default (bar)") +
+        " · repo " + (bInfo.github_repo || "the server's configured repo") +
+        " — the row gates (no-auto, bounds, verdict, bar check) decide per PR";
+    }
+    const willMerge = d.el("span");
+    willMerge.appendChild(stat(verdict, tone));
+    willMerge.appendChild(d.el("span", " " + reason, "dim"));
+    kv(am, "will merge?", willMerge);
     // The board's GitHub repo binding: the repo the board's URL-less PR
     // artifacts and discovery observe (and auto-merge) against —
     // precedence artifact URL > this binding > the server's configured

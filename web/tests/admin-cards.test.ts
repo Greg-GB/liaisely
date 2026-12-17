@@ -133,3 +133,47 @@ test("the auto-merge card carries the board's GitHub repo binding (read + save)"
     "the field must state the owner/repo shape",
   );
 });
+
+test("the auto-merge act's state is visible on the Deployment card", () => {
+  // The perimeter law's one fact — is the merge act enabled? — rides a
+  // status chip on the Deployment card, above the bounds. The wire
+  // already carried `on` (model.InfoAutoMerge.On); the card simply never
+  // rendered it. The absent branch (the poller's opt-in off) keeps its
+  // own "off" row.
+  assert.match(admin, /"auto-merge act"/, "the act's key/value row must be emitted");
+  assert.match(
+    admin,
+    /i\.auto_merge\.on \? "on" : "off"/,
+    "the chip must read the act's on state",
+  );
+});
+
+test("the auto-merge card predicts whether this board merges", () => {
+  // The board-level prediction: a yes/no chip + a dim reason naming the
+  // governing gate. The inputs are the ones the UI can see — the server
+  // act, the kill switch, the board posture, the proof mode, the repo
+  // binding; the row-level gates stay with the row's refusal mark, so
+  // the prediction says so instead of claiming to see them.
+  assert.match(admin, /"will merge\?"/, "the prediction's key/value row must be emitted");
+  // Every governing board-level gate names itself in the reason.
+  for (const reason of [
+    "the poller's opt-in is off",
+    "frozen (the kill switch)",
+    "the server act is off",
+    "the board posture is off",
+  ]) {
+    assert.ok(admin.includes(reason), `the ${reason} reason must be emitted`);
+  }
+  // The yes case names the ingredients and defers the row gates.
+  assert.ok(admin.includes("act on · posture"), "the yes reason must name the act + posture");
+  assert.ok(
+    admin.includes("the row gates (no-auto, bounds, verdict, bar check) decide per PR"),
+    "the yes reason must defer the row-level gates",
+  );
+  // The server's configured repo is not on the wire: an empty binding is
+  // named without asserting its value.
+  assert.ok(
+    admin.includes("the server's configured repo"),
+    "an empty binding must name the inheritance without asserting the server's value",
+  );
+});
