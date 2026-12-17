@@ -106,6 +106,7 @@ var boardPageRoutes = []string{
 	"/api/v1/info",
 	"/api/v1/boards/{key}/workflow",
 	"/api/v1/boards/{key}/automerge",
+	"/api/v1/boards/{key}/github-repo", // the board's repo binding: the admin tab's Auto-merge card writes it
 	"/api/v1/agents/tokens",
 	"/api/v1/agents/{agent}/token",
 	"/api/v1/agents/{agent}", // the roster editor (LIA-691): set capabilities + roles

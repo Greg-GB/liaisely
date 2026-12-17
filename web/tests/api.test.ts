@@ -394,6 +394,9 @@ test("the write surface is exactly create/comment/move/claim/approve/reject + th
     // The board-level auto-merge bounds (M13, LIA-577): the live
     // override write (operator class only).
     ["PUT /api/v1/boards/b/automerge", (c) => c.setAutoMergeBounds("b", 12, 500)],
+    // The board's GitHub repo binding: the operator-class setter (""
+    // clears back to the server's configured repo).
+    ["PUT /api/v1/boards/b/github-repo", (c) => c.setGitHubRepo("b", "acme/widgets")],
     ["GET /api/v1/agents/tokens?board=b", (c) => c.listAgentTokens("b")],
     ["POST /api/v1/agents/a/token?kind=agent&board=b", (c) => c.addAgentToken("a", "agent", "b")],
     ["DELETE /api/v1/agents/a/token?board=b", (c) => c.revokeAgentToken("a", "b")],
@@ -426,7 +429,7 @@ test("the write surface is exactly create/comment/move/claim/approve/reject + th
       (m) => m !== "constructor",
     );
     const accounted = new Set(
-      ["listBoards","getBoard","listTasks","searchTasks","documents","searchDocuments","getDocument","createDocument","updateDocument","deleteDocument","getTask","listComments","decisionTrace","events","who","me","stats","digest","report","prFacts","roster","attention","ask","createTask","addComment","moveTask","claimTask","releaseTask","unblockTask","setReviewer","patchTask","approveTask","rejectTask","info","setWorkflow","setAutoMergeBounds","listAgentTokens","addAgentToken","revokeAgentToken","setAgentConfig","listAccounts","createAccount","revokeAccountToken","deleteAccount","deleteBoard","deleteTask","createSession","revokeSession"],
+      ["listBoards","getBoard","listTasks","searchTasks","documents","searchDocuments","getDocument","createDocument","updateDocument","deleteDocument","getTask","listComments","decisionTrace","events","who","me","stats","digest","report","prFacts","roster","attention","ask","createTask","addComment","moveTask","claimTask","releaseTask","unblockTask","setReviewer","patchTask","approveTask","rejectTask","info","setWorkflow","setAutoMergeBounds","setGitHubRepo","listAgentTokens","addAgentToken","revokeAgentToken","setAgentConfig","listAccounts","createAccount","revokeAccountToken","deleteAccount","deleteBoard","deleteTask","createSession","revokeSession"],
     );
     for (const m of methods) assert.ok(accounted.has(m), "unaccounted client method: " + m);
   });

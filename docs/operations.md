@@ -384,7 +384,8 @@ operator opts in) is unchanged; activation is an operator action:
 
 **Several boards, different repos**: a board may bind its own repo —
 `liaisely board github-repo set --board <key> --repo <owner>/<repo>`
-(or `PUT /api/v1/boards/{key}/github-repo`), operator-class only,
+(or `PUT /api/v1/boards/{key}/github-repo`, or the admin tab's
+Auto-merge card), operator-class only,
 audit event `github-repo-set`, read LIVE (the next sweep reads the
 binding — no restart to repoint). Precedence: artifact URL > board
 binding > `LIAISELY_GITHUB_REPO` (the baseline + startup gate);

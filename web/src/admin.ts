@@ -346,7 +346,7 @@ export async function renderAdmin(d: AdminDeps) {
     // The auto-merge bounds: the effective read (the board override,
     // or the inheritance) + the control (two number inputs + save).
     const am = card("admin-sec-bounds", "Auto-merge",
-      "the per-board posture and the live, operator-only override of the diff-bound gate's bounds — board > startup env > constant; 0 clears a bound back to the inheritance", "bounds");
+      "the per-board posture, the board's GitHub repo binding, and the live, operator-only override of the diff-bound gate's bounds — board > startup env > constant; 0 clears a bound, empty clears the repo binding back to the server repo", "bounds");
     // The effective posture read (LIA-968): the board's workflow
     // auto_merge.enabled — off stands this board's merge act down
     // alone; the write path is the workflow editor above.
@@ -357,6 +357,19 @@ export async function renderAdmin(d: AdminDeps) {
         : posture === true
           ? "on (explicit — still subject to the server posture)"
           : "inherit (the server posture decides)");
+    // The board's GitHub repo binding: the repo the board's URL-less PR
+    // artifacts and discovery observe (and auto-merge) against —
+    // precedence artifact URL > this binding > the server's configured
+    // repo (LIAISELY_GITHUB_REPO). Operator-only write; the engine is
+    // the referee (the owner/repo shape, the caller class) — a refusal
+    // renders verbatim, and the write is live (the next poller sweep
+    // reads it, no restart).
+    const repoIn = d.el("input", "", "field") as HTMLInputElement;
+    repoIn.type = "text";
+    repoIn.value = bInfo.github_repo ?? "";
+    repoIn.placeholder = "owner/repo (empty = inherit the server repo)";
+    repoIn.title = "the board's GitHub repo binding (owner/repo; empty clears back to the server default)";
+    kv(am, "github repo", repoIn);
     kv(am, "effective",
       (bInfo.automerge_max_files ? bInfo.automerge_max_files + " files" : "inherit (startup env)") +
       " / " +
@@ -390,6 +403,25 @@ export async function renderAdmin(d: AdminDeps) {
       }
     };
     am.appendChild(amSave);
+    // The repo binding's own save (the engine's refusal renders
+    // verbatim, like every other admin control): "" clears the binding
+    // back to the server's configured repo.
+    const repoSave = d.el("button", "save repo", "btn") as HTMLButtonElement;
+    repoSave.onclick = async () => {
+      try {
+        const b = await d.state.client.setGitHubRepo(
+          d.state.board,
+          repoIn.value.trim(),
+        );
+        d.state.boardInfo = b;
+        d.renderConfig();
+        await d.refreshAdmin(); // the admin view re-reads the binding
+        d.flash("github repo binding updated (live)", false);
+      } catch (e) {
+        d.flash(describeError(e)); // the engine's refusal, verbatim
+      }
+    };
+    am.appendChild(repoSave);
   }
 
   // Agent tokens: mint and revoke, the principal kind visible. The

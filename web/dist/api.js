@@ -161,6 +161,9 @@ const ROUTES = {
     // applies the change-safety rules).
     workflow: "/api/v1/boards/{key}/workflow",
     automerge: "/api/v1/boards/{key}/automerge",
+    // The board's GitHub repo binding: the repo the board's URL-less PR
+    // artifacts and discovery observe (and auto-merge) against.
+    githubRepo: "/api/v1/boards/{key}/github-repo",
     // Agent token management (the admin surface; ?board= names the
     // per-board ownership ACL).
     agentTokens: "/api/v1/agents/tokens",
@@ -503,6 +506,15 @@ export class Client extends Core {
     // the engine's refusal, rendered verbatim.
     setAutoMergeBounds(key, maxFiles, maxLines) {
         return this.request("PUT", ROUTES.automerge.replace("{key}", esc(key)), { max_files: maxFiles, max_lines: maxLines });
+    }
+    // setGitHubRepo — the board's GitHub repo binding: the repo the board's
+    // URL-less PR artifacts and discovery observe (and auto-merge) against.
+    // "" clears the binding back to the deployment's configured repo. Operator class only — the engine is the referee (the
+    // owner/repo shape, the caller class): a refusal renders verbatim. The
+    // write is live: the next poller sweep observes against the new repo,
+    // no restart.
+    setGitHubRepo(key, repo) {
+        return this.request("PUT", ROUTES.githubRepo.replace("{key}", esc(key)), { repo });
     }
     // setAgentConfig — the roster editor (LIA-691): set an agent's
     // capability set (always sent — the D0 law: a missing field clears the

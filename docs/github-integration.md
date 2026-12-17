@@ -206,7 +206,8 @@ assignee stays in the durable event log and delivers on revival.
     repo: the per-artifact identity outranks everything.
   - A board may bind its own repo (`github_repo`, `owner/repo`,
     operator-class setter `PUT /api/v1/boards/{key}/github-repo` /
-    `liaisely board github-repo set`, audit event `github-repo-set`,
+    `liaisely board github-repo set` / the admin tab's Auto-merge
+    card, audit event `github-repo-set`,
     read LIVE per sweep — no restart to repoint): a URL-less artifact
     on that board is observed against the BOARD's repo. A board that
     binds nothing reads exactly the old shape (the configured repo
