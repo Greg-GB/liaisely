@@ -67,7 +67,7 @@ Work loop:
 
 | Tool | What it does |
 |---|---|
-| `liaisely_claim` | Claim the best ready task (idempotent: while you hold a task it returns that one and refreshes its TTL — your heartbeat). `task: null` = nothing ready |
+| `liaisely_claim` | Claim the best ready task — or, with `key`, that specific task (the engine's per-task claim; `label`/`caps` are pool filters and do not apply). Idempotent: while you hold a task it returns that one and refreshes its TTL — your heartbeat. `task: null` = nothing ready |
 | `liaisely_done` | Finish a held task with the evidence note (required) |
 | `liaisely_move` | Move a task through the workflow law (`version` required; e.g. into `review`) |
 | `liaisely_release` | Release a held row back to the ready pool (the mis-claim exit) |
