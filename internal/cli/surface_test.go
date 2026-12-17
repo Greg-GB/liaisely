@@ -76,7 +76,11 @@ var contractFace = map[string][]string{
 	"RegisterChannel":   {}, // allowlist: the long-poll's set seam
 	"UnregisterChannel": {}, // allowlist: the long-poll's clear seam
 	"EventsSnapshot":    {"cli:log"},
-	"Health":            {"cli:health"},
+	// The Health verb: the CLI's health command (local: the engine's
+	// liveness probe; remote: the public /healthz) and the MCP health
+	// tool — the /healthz payload on the wire, the agent's deployed-build
+	// probe (no shell needed; the version is the server's build identity).
+	"Health": {"cli:health", "mcp:health"},
 
 	// ---- boards
 	"CreateBoard":        {"cli:board"},

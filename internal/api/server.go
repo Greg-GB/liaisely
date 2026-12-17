@@ -437,7 +437,8 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 	// three front doors (plan §19). Their per-call identities come from
 	// their own protocols (tool params / the bearer-resolved A2A actor),
 	// so the host default agent only seeds their fallbacks.
-	s.mcp = mcp.New(s.svc, cfg.Agent, "", cfg.Version, log)
+	s.mcp = mcp.New(s.svc, cfg.Agent, "", cfg.Version, log).
+		WithIntegrity(s.integrityStatus)
 	s.a2a = a2aserver.New(core, db, a2aserver.Config{Version: cfg.Version, BaseURL: cfg.BaseURL, Agent: cfg.Agent, Log: log})
 	return s, nil
 }

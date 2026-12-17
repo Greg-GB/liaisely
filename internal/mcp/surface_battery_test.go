@@ -207,6 +207,7 @@ func TestSurfaceBattery(t *testing.T) {
 	s.okText("board_export", nil)
 	s.okText("who", nil)
 	s.okText("who", map[string]any{"board": "w1"})
+	s.okText("health", nil)
 	s.okText("attention", nil)
 	s.okText("attention", map[string]any{"board": "w1", "actor": "rev", "limit": 10})
 	s.okText("summary", nil)
@@ -441,4 +442,97 @@ func TestBoardStatsBoardScoping(t *testing.T) {
 	// Unknown board: an IsError refusal (NOT_FOUND), not a silent global
 	// payload — the §18.2 convention.
 	s.fails("board_stats", map[string]any{"board": "nope"})
+}
+
+// TestHealthToolPayload pins the health face end to end through the wire:
+// the tool is registered with no input parameters, answers with the
+// /healthz payload (ok, the engine's stamped version, the durable seq,
+// uptime), and the version equals the who face's server field — the one
+// build identity the /healthz and who faces report. The integrity reader
+// overlays the server's signal when wired (the api server's sticky
+// quick_check state); unwired (the local stdio host), the engine's own
+// value stands — the tool never fabricates an integrity reading.
+func TestHealthToolPayload(t *testing.T) {
+	db, err := store.Open(t.TempDir() + "/health.db")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	core := logic.New(db)
+	core.SetVersion("build-xyz") // the production wiring stamps both faces from one value
+	svc := service.NewCore(core)
+	ctx := context.Background()
+	if _, err := svc.CreateBoard(ctx, model.BoardSpec{
+		Name: "Health", Key: "w1", Prefix: "W1", Workflow: model.W1Default,
+	}, "op"); err != nil {
+		t.Fatalf("board: %v", err)
+	}
+
+	// The wired host: the fake reader stands in for the api server's
+	// sticky quick_check state (server.go wires the real one).
+	h := boardmcp.New(svc, "hp", "w1", "build-xyz", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h.WithIntegrity(func() string { return "degraded" })
+	ts := httptest.NewServer(h.HTTPHandler())
+	t.Cleanup(ts.Close)
+	s := &surface{t: t, ts: ts}
+
+	// The tool is registered on the surface.
+	list := s.rpc("tools/list", map[string]any{})
+	tools, _ := list["tools"].([]any)
+	var declared bool
+	for _, tl := range tools {
+		tool, _ := tl.(map[string]any)
+		if tool["name"] == "health" {
+			declared = true
+		}
+	}
+	if !declared {
+		t.Fatal("health missing from tools/list")
+	}
+
+	var hp model.Health
+	if err := json.Unmarshal([]byte(s.okText("health", nil)), &hp); err != nil {
+		t.Fatalf("health: bad payload: %v", err)
+	}
+	if !hp.OK {
+		t.Errorf("health: ok = false on a live engine")
+	}
+	if hp.Version != "build-xyz" {
+		t.Errorf("health: version %q, want the stamped build identity", hp.Version)
+	}
+	if hp.Seq <= 0 {
+		t.Errorf("health: seq = %d, want the durable position (> 0 after the board seed)", hp.Seq)
+	}
+	if hp.UptimeS < 0 {
+		t.Errorf("health: uptime_s = %d, want non-negative", hp.UptimeS)
+	}
+	if hp.Integrity != "degraded" {
+		t.Errorf("health: integrity %q, want the wired reader's value", hp.Integrity)
+	}
+
+	// The version equals the who face's server field: one build identity
+	// across the faces (the deployed-build probe).
+	var whoPage model.WhoPage
+	if err := json.Unmarshal([]byte(s.okText("who", nil)), &whoPage); err != nil {
+		t.Fatalf("who: bad payload: %v", err)
+	}
+	if whoPage.Server != hp.Version {
+		t.Errorf("who server %q != health version %q", whoPage.Server, hp.Version)
+	}
+
+	// The unwired host (the local stdio shape): the engine's own value
+	// stands — empty, never a fabricated reading.
+	h2 := boardmcp.New(svc, "hp2", "w1", "build-xyz", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ts2 := httptest.NewServer(h2.HTTPHandler())
+	t.Cleanup(ts2.Close)
+	s2 := &surface{t: t, ts: ts2}
+	var hp2 model.Health
+	if err := json.Unmarshal([]byte(s2.okText("health", nil)), &hp2); err != nil {
+		t.Fatalf("health (unwired): bad payload: %v", err)
+	}
+	if hp2.Integrity != "" {
+		t.Errorf("health (unwired): integrity %q, want the engine's empty value", hp2.Integrity)
+	}
+	if hp2.Version != "build-xyz" {
+		t.Errorf("health (unwired): version %q, want the stamped build identity", hp2.Version)
+	}
 }

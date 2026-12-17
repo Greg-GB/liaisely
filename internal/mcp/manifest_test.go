@@ -21,7 +21,7 @@ func TestToolNames(t *testing.T) {
 	want := []string{
 		"ask", "attention", "board_export", "board_list", "board_stats", "board_workflow",
 		"doc_create", "doc_delete", "doc_get", "doc_list", "doc_search", "doc_transfer", "doc_update",
-		"event_wait", "note_get", "note_list", "summary", "task_approve", "task_brief", "task_claim", "task_comment",
+		"event_wait", "health", "note_get", "note_list", "summary", "task_approve", "task_brief", "task_claim", "task_comment",
 		"task_comments", "task_create", "task_done", "task_get", "task_handover",
 		"task_list", "task_move", "task_patch", "task_pr_report", "task_reject", "task_release",
 		"task_search", "task_subtree_move", "task_unblock", "who",

@@ -39,7 +39,8 @@ import (
 // ServerName is the MCP server identity (the skill and clients key off it).
 const ServerName = "liaisely"
 
-// Host binds one service to MCP identity and defaults. It is immutable;
+// Host binds one service to MCP identity and defaults. It is immutable
+// after wiring (WithIntegrity is wiring-time only — see its contract);
 // the *mcp.Server it builds is shared (the SDK multiplexes sessions on it).
 type Host struct {
 	svc     service.Service
@@ -47,6 +48,12 @@ type Host struct {
 	board   string // host default board key (stdio: --board / LIAISELY_BOARD)
 	version string
 	log     *slog.Logger
+
+	// integrity is the server's integrity reader (the /healthz integrity
+	// signal: the api server's sticky quick_check state), nil on a host
+	// with no server sweep (the local stdio shape). The health tool
+	// overlays it on the engine's payload when set.
+	integrity func() string
 
 	toolNames []string // the registered tool names, in addTools order (the manifest, M13, LIA-346)
 
@@ -61,6 +68,17 @@ func New(svc service.Service, agent, board, version string, log *slog.Logger) *H
 		log = slog.Default()
 	}
 	return &Host{svc: svc, agent: agent, board: board, version: version, log: log}
+}
+
+// WithIntegrity wires the server's integrity reader into the host (the
+// /healthz integrity signal: the api server's sticky quick_check state).
+// Wiring-time only — the caller sets it immediately after New, before the
+// host serves a single request; the local stdio host leaves it nil (no
+// server sweep: the health tool then reports the engine's own value,
+// never a fabricated reading). Returns h for chaining.
+func (h *Host) WithIntegrity(f func() string) *Host {
+	h.integrity = f
+	return h
 }
 
 // ---- context agent (streamable-HTTP identity) ----------------------------

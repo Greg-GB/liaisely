@@ -167,7 +167,7 @@ face's own identity); it is stamped on every event in the audit trail.
 | MCP (OpenCode) | `opencode.json` → `mcp.liaisely` entry: `url` + env `LIAISELY_TOKEN`, `LIAISELY_AGENT` |
 | MCP (Hermes plugin) | `$HERMES_HOME/plugins/liaisely` + `plugins.liaisely: {url, token, agent, board}` in `config.yaml` (same env fallbacks) |
 
-## The 36 tools
+## The 37 tools
 
 Every tool returns **canonical JSON**: the success payload rides
 `content[0].text`, and failures ride the canonical error envelope with
@@ -205,6 +205,7 @@ Observation:
 | Tool | What it does |
 |---|---|
 | `event_wait` | Long-poll the activity log: all events with `seq > since`, or wait up to `timeout_s` (max 55; 0 = snapshot). **This is how you wait for work — never poll `task_list`** |
+| `health` | The `/healthz` payload on the wire — no parameters (the probe is server-level): `{ok, version, seq, uptime_s, integrity}`. `version` is the server's build identity (the same value `who`'s `server` field carries): compare it against your handshake's `serverInfo.version` — a mismatch means the server was upgraded mid-session and your cached tool catalog predates it. `integrity` is the DB integrity signal; the running server overlays its live reading, a local stdio host reports the engine's own. The deep five-check probe is the `board-health` CLI/REST face |
 | `who` | Roster: alive/last_seen/held per agent, plus the agent's roles (the `reviewer` role is what makes an agent eligible to review) |
 | `attention` | The pending-decision window: the board's rows whose pending decision needs the actor's click — review-gate (the actor reviews a row in the review role), mention (the actor was @mentioned with no later comment of its own), `[ops]`-block, merge-gate (kind-pr artifact, PR open). A row matching several classes appears once, carrying every reason; `actor` is optional. Pure read |
 | `summary` | The one-call board read: the deterministic composition of the actor's active rows (`me` — the work queue, start..active roles; a held row carries the awaiting-merge mark), the pending-decision window (attention, first page), the roster (who's alive), and the board's counts (per-status + waiting-on-merge). Pure composition of the existing reads — no state change, no events; `actor` is optional (absent = no `me` section). A quiet agent gets an explicit empty deck, never null |

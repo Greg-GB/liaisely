@@ -77,6 +77,7 @@ var surfaceKinds = map[string]string{
 	"doc_create": "read", "doc_delete": "read", "doc_get": "read",
 	"doc_list": "read", "doc_search": "read", "doc_transfer": "read",
 	"doc_update": "read", "event_wait": "read", "summary": "read",
+	"health":   "read",
 	"note_get": "read", "note_list": "read",
 	"task_brief": "read", "task_comments": "read", "task_list": "read",
 	"task_search": "read", "who": "read",

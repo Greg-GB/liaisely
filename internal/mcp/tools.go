@@ -712,6 +712,20 @@ func (h *Host) addTools(s *mcp.Server) {
 		return okResult(model.WhoPage{Server: h.version, Items: agents}), nil, nil
 	})
 
+	add[emptyIn, any](h, s, &mcp.Tool{
+		Name:        "health",
+		Description: `Server liveness and build identity — the /healthz payload on the MCP face (no parameters: the probe is server-level, not board-scoped). Response: {ok, version, seq, uptime_s, integrity}. version is the server's build identity (the same value /healthz reports and the who tool's server field carries) — compare it against the version from YOUR handshake (initialize response, serverInfo.version): a mismatch means the server was upgraded mid-session and your cached tool catalog predates it — re-verify the surface (re-handshake or restart the session) before acting on any tool schema. seq is the durable activity position; uptime_s the process uptime. integrity is the DB integrity signal ("ok" at boot, sticky "degraded" once a periodic quick_check fails): the running server overlays its live signal; a local stdio host has no server sweep and reports the engine's own value (empty unless stamped). The deep board probe (the five checks incl. version-lag) is the board-health face, not this tool.`,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyIn) (*mcp.CallToolResult, any, error) {
+		health, err := h.svc.Health(ctx)
+		if err != nil {
+			return errResult(err), nil, nil
+		}
+		if h.integrity != nil {
+			health.Integrity = h.integrity()
+		}
+		return okResult(health), nil, nil
+	})
+
 	// ---- the document face (docs/product-direction.md,
 	// LIA-679, phase 2) ------------------------------------------
 
