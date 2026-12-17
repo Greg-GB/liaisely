@@ -1175,15 +1175,26 @@ func (s *Server) who(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, model.WhoPage{Server: s.cfg.Version, Items: nonNil(agents)})
 }
 
-// stats — GET /api/v1/stats → stats object (all boards, §18.3).
-// ?all=1 (M13, LIA-347): the merged cross-board view — per-board
-// attention arrays + the combined waiting_on, over the boards the
-// caller can reach (the mode B ownership law), with the unreachable
-// boards named in the skipped field.
+// stats — GET /api/v1/stats → stats object. ?board= (the board-scoped
+// read): every field scoped to that board (the membership gate, the read
+// class) — the board parameter is honored, never silently dropped;
+// without it the global view across all boards (§18.3). ?all=1 (M13,
+// LIA-347): the merged cross-board view — per-board attention arrays + the
+// combined waiting_on, over the boards the caller can reach (the mode B
+// ownership law), with the unreachable boards named in the skipped field.
+// ?board= wins over ?all=1 (the specific read over the merged one).
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	var st *model.Stats
 	var err error
-	if r.URL.Query().Get("all") == "1" {
+	if board := r.URL.Query().Get("board"); board != "" {
+		// The board-scoped stats read: the membership gate, the read
+		// class. A board selector scopes every field — the silent
+		// global-payload drop is the defect this closes.
+		if !s.boardACL(w, r, board, aclRead) {
+			return
+		}
+		st, err = s.svc.StatsBoard(r.Context(), board)
+	} else if r.URL.Query().Get("all") == "1" {
 		st, err = s.svc.StatsAll(r.Context(), ctxAgent(r.Context()))
 	} else {
 		st, err = s.svc.Stats(r.Context())

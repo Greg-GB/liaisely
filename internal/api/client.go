@@ -332,6 +332,16 @@ func (c *Remote) Stats(ctx context.Context) (*model.Stats, error) {
 	return &out, nil
 }
 
+// StatsBoard — GET /api/v1/stats?board= (the board-scoped stats read):
+// every field scoped to that board.
+func (c *Remote) StatsBoard(ctx context.Context, board string) (*model.Stats, error) {
+	var out model.Stats
+	if err := c.do(ctx, http.MethodGet, "/api/v1/stats?board="+url.QueryEscape(board), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // StatsAll — GET /api/v1/stats?all=1 (M13, LIA-347): the merged
 // cross-board view (per-board attention arrays + the combined
 // waiting_on, over the boards the caller can reach).

@@ -211,7 +211,7 @@ Observation:
 | `ask` | Natural-language question, deterministic answer: the question matches a versioned intent rule (what's blocked / what's ready / who's alive / status of <key> / what's in review / what's in my queue / what needs my attention) and runs the underlying READ call — no LLM, no state, no events. A question that matches no rule is answered with the list of supported intents — never a guess |
 | `board_list` / `board_workflow` / `board_stats` / `board_export` | Board roster, workflow definition (statuses, claim, review gate), monitoring counts, full state snapshot |
 
-Board-scoped tools take a `board` key; on a single-board server it may be omitted.
+Board-scoped tools take a `board` key; on a single-board server it may be omitted. `board_stats` is the exception: its `board` is optional on any server — absent = the global monitoring view across all boards, present = every field scoped to that board (an unknown board is a NOT_FOUND refusal).
 
 ## The work loop
 

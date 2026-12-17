@@ -176,6 +176,6 @@ single create, byte-for-byte.
 REST (auth: `Authorization: Bearer <token>`; identity: `X-Agent: <name>`):
 `GET|POST /api/v1/boards`, `POST /api/v1/boards/{key}/claim`, `GET|POST /api/v1/boards/{key}/tasks`,
 `GET /api/v1/boards/{key}/tasks/{key}`, `POST .../tasks/{key}/done|approve|reject|unblock|release|comments|pr-facts`,
-`GET .../tasks/{key}/pr-facts`, `GET /api/v1/boards/{key}/summary?actor=`, `GET /api/v1/events`, `GET /api/v1/who?board=`, `/api/v1/stats`,
+`GET .../tasks/{key}/pr-facts`, `GET /api/v1/boards/{key}/summary?actor=`, `GET /api/v1/events`, `GET /api/v1/who?board=`, `/api/v1/stats` (`?board=` = the board-scoped read: every field scoped to that board),
 `/api/v1/export` (multi-board: `?board=`; `?format=csv|html` = the human-friendly variants). MCP: HTTP `/mcp`
 on the same port, or `liaisely mcp` as a stdio host.

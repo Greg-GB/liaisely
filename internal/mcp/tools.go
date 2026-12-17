@@ -645,11 +645,19 @@ func (h *Host) addTools(s *mcp.Server) {
 		return okResult(b.Workflow), nil, nil
 	})
 
-	add[emptyIn, any](h, s, &mcp.Tool{
+	add[statsIn, any](h, s, &mcp.Tool{
 		Name:        "board_stats",
-		Description: `Board monitoring: task counts by status, per-agent done/active flow, the oldest blocked task and its age, the last activity seq, and server uptime. The waiting_on block names the stalls the counts cannot see: the oldest row per non-terminal status (key + age), held rows with their claim age (closest to lapse first), and review rows whose reviewer is not alive on the board (the dead-reviewer stall).`,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyIn) (*mcp.CallToolResult, any, error) {
-		st, err := h.svc.Stats(ctx)
+		Description: `Board monitoring: task counts by status, per-agent done/active flow, the oldest blocked task and its age, the last activity seq, and server uptime. The waiting_on block names the stalls the counts cannot see: the oldest row per non-terminal status (key + age), held rows with their claim age (closest to lapse first), and review rows whose reviewer is not alive on the board (the dead-reviewer stall). Without board: the global view across all boards. With board: every field scoped to that board (the board-scoped stats read; an unknown board is a NOT_FOUND refusal).`,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in statsIn) (*mcp.CallToolResult, any, error) {
+		var (
+			st  *model.Stats
+			err error
+		)
+		if in.Board != nil && *in.Board != "" {
+			st, err = h.svc.StatsBoard(ctx, *in.Board)
+		} else {
+			st, err = h.svc.Stats(ctx)
+		}
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -945,6 +953,16 @@ type emptyIn struct{}
 // boardIn is the input for the board-scoped read tools.
 type boardIn struct {
 	Board *string `json:"board,omitempty" jsonschema:"board key (default: the host's board, else the server's sole board)"`
+}
+
+// statsIn is the input for board_stats: an optional board scoping every
+// stats field to that board. Absent = the global view across all boards
+// (the tool's historical behavior — board_stats is the "all boards"
+// monitoring read, unlike boardIn tools that default to the host's board);
+// present = the board-scoped stats read, an unknown board a NOT_FOUND
+// refusal.
+type statsIn struct {
+	Board *string `json:"board,omitempty" jsonschema:"board key (optional; scopes every stats field to that board — absent = the global view across all boards)"`
 }
 
 // whoIn is the input for the who tool: an optional board scoping the roster

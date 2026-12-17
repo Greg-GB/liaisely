@@ -51,6 +51,13 @@ type Service interface {
 	// or hash). The page's roster view reads it.
 	Roster(ctx context.Context, board string) ([]model.RosterItem, error)
 	Stats(ctx context.Context) (*model.Stats, error)
+	// StatsBoard is the board-scoped stats read: Stats over exactly one
+	// board — every field scoped to that board (the counts, the attention
+	// array, the oldest blocked, the waiting-on block). Unknown board =
+	// NOT_FOUND (the board-scoped read contract). The stats faces route
+	// here when a board selector is present, so the per-board scoping
+	// cannot be silently dropped.
+	StatsBoard(ctx context.Context, board string) (*model.Stats, error)
 	// StatsAll is the merged cross-board stats view (M13, LIA-347): Stats
 	// over the boards the caller can reach, with the per-board attention
 	// arrays (Boards) and the unreachable boards named (Skipped).
