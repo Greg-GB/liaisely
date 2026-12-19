@@ -232,16 +232,60 @@ func TestDeliverEnvelopeShape(t *testing.T) {
 // TestNonWakeEventsAreNotPushed — a mark CLEAR (attention_reason
 // null), a pr-fact open on a NON-active row, and a move to a
 // non-terminal status produce no delivery.
+//
+// The tick is called SYNCHRONOUSLY, not through the channel goroutine:
+// the original shape (start the channel, sleep 300ms, assert silence)
+// passed vacuously under load — when the goroutine did not get
+// scheduled inside the window the tick never ran, the non-wake
+// classification branches never executed, and the test passed without
+// testing anything (and, measured by TestCoverageFloors, the package's
+// coverage lost those statements — the class of the 2026-12-19 bar
+// transient, which did not reproduce under five full-capture runs). The
+// cursor-advance check pins that the tick actually processed the log:
+// a silence assertion is only meaningful if the tick saw the events.
 func TestNonWakeEventsAreNotPushed(t *testing.T) {
 	e := newEnv(t, http.StatusOK)
-	e.start(t)
 	key := e.createRow(t)
 	e.appendRaw(t, key, "task-patched", `{"fields":{"attention_reason":null}}`)
 	e.appendRaw(t, key, "pr-fact", `{"pr":"7","from":null,"to":"open"}`) // unclaimed row: not active
 	e.appendRaw(t, key, "task-moved", `{"from":"backlog","to":"ready"}`)
 
-	// Give the channel several ticks, then assert silence.
-	time.Sleep(300 * time.Millisecond)
+	// The precondition, pinned: the three non-wake events are on the
+	// log (a silence assertion is only meaningful if the events exist —
+	// without this pin, deleting the appends above would leave a test
+	// that passes without testing the law).
+	evs, err := store.ListEvents(e.ctx(), e.db, e.board, 0, 200)
+	if err != nil {
+		t.Fatalf("list events: %v", err)
+	}
+	var lastSeq int64
+	kinds := map[string]bool{}
+	for _, ev := range evs {
+		if ev.Seq > lastSeq {
+			lastSeq = ev.Seq
+		}
+		if ev.TaskKey != nil && *ev.TaskKey == key {
+			kinds[ev.Kind] = true
+		}
+	}
+	for _, want := range []string{string(model.EventTaskPatched), string(model.EventPRFact), string(model.EventTaskMoved)} {
+		if !kinds[want] {
+			t.Fatalf("precondition: event kind %q missing from the log", want)
+		}
+	}
+
+	// Run is the only PRODUCTION caller of the tick path; the test is
+	// in-package, so it drives the tick directly — one synchronous tick
+	// over the whole log, deterministic under any load.
+	p := New(Config{URL: e.srv.URL, Interval: 20 * time.Millisecond}, e.db, e.core, testLogger())
+	var cursor int64
+	p.tick(e.ctx(), &cursor)
+	// The consumption pin: the tick consumed the log to its last seq —
+	// the classification law ran over every appended event (a short-
+	// circuiting or dead tick fails here, not silently).
+	if cursor != lastSeq {
+		t.Fatalf("the tick consumed to seq %d, want %d: the classification law did not run over the log", cursor, lastSeq)
+	}
 	e.mu.Lock()
 	n := len(e.pushes)
 	e.mu.Unlock()

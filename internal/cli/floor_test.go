@@ -147,6 +147,18 @@ func repoRoot(t *testing.T) string {
 // root-caused (patience budgets sized for an unloaded machine, fixed
 // 2026-12-01), and a silent retry masks exactly the failures the bar
 // exists to catch (the flake law: a red is root-caused, not re-run).
+//
+// A floor drop WITHOUT a red suite has one mechanism: the vacuous
+// pass. A measured suite that passes under load while exercising
+// nothing (the classic shape — start the producer, sleep, assert no
+// side effect — when the producer never gets scheduled inside the
+// window) keeps the suite green and silently drops the coverage of
+// the paths that never ran. The 2026-12-19 bar transient (LIA-1219)
+// was that class: the audit of the floored packages found exactly one
+// such path — ownerpush's non-wake silence test, now a synchronous
+// tick with a cursor-advance pin — and everything else measured is
+// deterministic (pure logic) or fails loudly. A floor drop under load
+// is a hunt for vacuous passes first, red suites second.
 func measure(t *testing.T, pkg string) (float64, int) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "covfloor")
