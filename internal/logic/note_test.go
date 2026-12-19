@@ -329,6 +329,12 @@ func TestNoteVerdictTrail(t *testing.T) {
 	e.move(t, key, "ready", "", "setup")
 	e.claim(t, "dave")
 	e.move(t, key, "review", "ready for review", "dave")
+	// The premature-done law (LIA-1211): the merge is observed before the
+	// done. The verdict rides beside the state (orthogonal halves) and is
+	// reported last, so the judgment trail reads the verdict's reporter.
+	if _, err := e.core.ReportPRFact(e.ctx(), e.board, key, mergedFact("42", "c0ffee"), "dave"); err != nil {
+		t.Fatalf("report merge: %v", err)
+	}
 	e.core.ReportPRFact(e.ctx(), e.board, key, model.PRFactReport{
 		PR: "42", ReviewVerdict: "pass", ReviewNote: "findings: clean, bar green",
 	}, "carol")

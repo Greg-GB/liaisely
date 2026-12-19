@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// premature_done_test.go — the premature-done law (M13, LIA-582). A move
-// to the primary end (done) is refused while the row carries a kind="pr"
-// artifact whose observed PR fact is open or closed without a merge: the
-// engine-side twin of "the done note follows the merged wake, never the
-// PR opening" (the 2026-11-26 incident: LIA-572, LIA-576). The LIA-476
-// slow-wake arm: a ref with NO observed fact passes (the poller is a
-// convergence mechanism, not real-time — a merely unobserved PR must not
-// lock the row). The operator's forced move stands over the gate by law.
+// premature_done_test.go — the premature-done law (M13, LIA-582, tightened
+// by LIA-1211). A move to the primary end (done) is refused while the row
+// carries a kind="pr" artifact whose observed PR fact is open, closed
+// without a merge, or MISSING entirely: the engine-side twin of "the done
+// note follows the merged wake, never the PR opening" (the 2026-11-26
+// incident: LIA-572, LIA-576). The LIA-1211 tightening (2026-12-19): an
+// unobserved PR is not an observed merge, so a ref with NO fact is refused
+// too — the worker-side surface is task_pr_report (report the verified
+// merge, then done passes). The operator's forced move stands over the
+// gate by law.
 package logic
 
 import (
@@ -74,15 +76,25 @@ func TestPrematureDoneMergedFactPasses(t *testing.T) {
 	}
 }
 
-// TestPrematureDoneNoFactPasses — the unobserved arm (LIA-476): the
-// artifact exists but no fact has been observed. A merely unobserved PR
-// must not lock the row: the assignee who verified the merge directly on
-// GitHub is not held past it.
-func TestPrematureDoneNoFactPasses(t *testing.T) {
+// TestPrematureDoneNoFactRefuses — the LIA-1211 tightening: the artifact
+// exists but no fact has been observed, and an unobserved PR is not an
+// observed merge, so the done is refused with the named key (the row
+// unmoved). The worker-side recovery (LIA-476's liveness, now explicit):
+// the assignee who verified the merge on GitHub reports it with
+// task_pr_report and the done then passes.
+func TestPrematureDoneNoFactRefuses(t *testing.T) {
 	e := newEnv(t, model.W1Default)
 	key := prRow(t, e, "pd: unobserved", "9", "")
+	if code := e.mustMove(t, key, "done", "evidence", "a"); code != model.CodePRNotMerged {
+		t.Fatalf("done with no observed PR fact: got %s", code)
+	}
+	if got := e.task(t, key); got.Status != "in_progress" {
+		t.Fatalf("refused done must not move the row: got %s", got.Status)
+	}
+	now := e.clock.Now()
+	e.report(t, key, model.PRFactReport{PR: "9", State: model.PRStateMerged, MergedAt: &now, MergeCommit: "c1"}, "a")
 	if out := e.done(t, key, "evidence", "a"); out.Status != "done" {
-		t.Fatalf("done with no observed PR fact: got %s", out.Status)
+		t.Fatalf("done after reporting the verified merge: got %s", out.Status)
 	}
 }
 

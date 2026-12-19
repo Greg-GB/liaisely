@@ -406,6 +406,11 @@ func TestRoutingTerminalNoOp(t *testing.T) {
 	}
 	// Bring the row to the active role (the move to done needs it).
 	e.addPRArtifact(t)
+	// The premature-done law (LIA-1211): the done requires the merge
+	// observed — reported before the move.
+	if _, err := e.core.ReportPRFact(e.ctx, e.board, e.task, mergedFact("42", "c0ffee"), "a1"); err != nil {
+		t.Fatalf("report merge: %v", err)
+	}
 	// Drive the row to done (the end role) — W1 is ungated, the
 	// active->end move is the direct path.
 	if _, err := e.core.MoveTask(e.ctx, e.board, e.task, "done", "evidence", nil, "a1"); err != nil {
