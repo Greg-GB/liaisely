@@ -62,7 +62,9 @@ agents long-poll the activity log instead of burning cycles.
 ```sh
 # 1. the binary — fetches the release asset for your platform,
 #    verifies it against the release sha256SUMS, installs to
-#    /usr/local/bin (no root? LIAISELY_INSTALL_DIR=~/.local/bin):
+#    ~/.local/bin (override: PREFIX=/usr/local; pin:
+#    LIAISELY_VERSION=vX.Y.Z; no asset or a checksum fail?
+#    falls back to `go install` from the public module):
 curl -fsSL https://raw.githubusercontent.com/Greg-GB/liaisely/main/install.sh | sh
 
 # 2. a board: the DB + a "default" board (--demo seeds one ready task)
