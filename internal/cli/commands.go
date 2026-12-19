@@ -103,7 +103,7 @@ func (a *App) cmdTaskAdd(args []string) int {
 	recurUntil := fs.String("recur-until", "", "recurrence end instant (RFC3339; exactly one of --recur-count / --recur-until is required with --recur)")
 	tmplName := fs.String("template", "", "task template name (LIA-250): fills the fields the flags leave empty — title, description, labels; flag values win; unknown or ill-shaped = a validation error")
 	riskS := fs.String("risk", "", "risk level (M13, LIA-575): low|medium|high; empty = absent (the low behavior); the engine validates it")
-	fileS := fs.String("file", "", "full task-spec JSON (LIA-450): {title, description, priority, reviewer, labels, paths, artifacts, parent, blocked_by, status, ordered, due, template, risk, children[]} — the atomic multi-row create; when present it is the single source of truth (the other spec flags are ignored)")
+	fileS := fs.String("file", "", "full task-spec JSON (LIA-450): {title, description, priority, reviewer, labels, paths, artifacts, parent, blocked_by, status, ordered, due, template, risk, steps, children[]} — the atomic multi-row create; when present it is the single source of truth (the other spec flags are ignored)")
 	if err := parseInterleaved(fs, args); err != nil {
 		return parseExit(err)
 	}
@@ -232,7 +232,13 @@ type cliCreateFile struct {
 	Recurrence *model.Recurrence `json:"recurrence,omitempty"`
 	// Risk — the risk level (M13, LIA-575): "", low, medium, or high;
 	// absent = the low behavior.
-	Risk     string          `json:"risk,omitempty"`
+	Risk string `json:"risk,omitempty"`
+	// Steps — the checklist (the steps feature, PR 1): the REST create
+	// body's field name, the same recursive law through children. A
+	// dropped field here silently drops the checklist (json.Unmarshal
+	// ignores unknown fields) — the LIA-221 law, the createTaskBody
+	// mirror's precedent.
+	Steps    []model.Step    `json:"steps,omitempty"`
 	Children []cliCreateFile `json:"children,omitempty"`
 }
 
@@ -257,6 +263,7 @@ func specFromCreateFile(f cliCreateFile) (model.TaskSpec, error) {
 		Status:      f.Status,
 		Template:    f.Template,
 		Risk:        f.Risk,
+		Steps:       f.Steps,
 	}
 	if f.Ordered != nil {
 		spec.Ordered = *f.Ordered
@@ -615,6 +622,8 @@ func (a *App) cmdTaskPatch(args []string) int {
 	agent := fs.String("agent", "", "identity")
 	artifacts := fs.String("artifacts", "",
 		`artifact list JSON: [{"kind":"pr","ref":"29","url":"..."}] — "[]" clears`)
+	steps := fs.String("steps", "",
+		`step list JSON: [{"text":"...","state":"pending"}] — "[]" clears; assignee only; the engine validates the shape (a malformed step is a named refusal)`)
 	priority := fs.Int("priority", -1, "priority 0..5")
 	reviewer := fs.String("reviewer", "", "reviewer agent name (must differ from you and the assignee)")
 	var labels, paths stringSlice
@@ -629,9 +638,9 @@ func (a *App) cmdTaskPatch(args []string) int {
 		return parseExit(err)
 	}
 	if fs.NArg() != 1 || *version < 0 ||
-		(*artifacts == "" && *priority < 0 && *reviewer == "" && len(labels) == 0 && len(paths) == 0 && *dueS == "" && *title == "" && *desc == "" && *riskS == "") {
+		(*artifacts == "" && *steps == "" && *priority < 0 && *reviewer == "" && len(labels) == 0 && len(paths) == 0 && *dueS == "" && *title == "" && *desc == "" && *riskS == "") {
 		a.failf(model.CodeBadRequest,
-			"task patch: <key> --version <n> plus at least one of --artifacts <json> / --priority N / --reviewer A / --label L / --path G / --due T / --title S / --desc S / --risk L")
+			"task patch: <key> --version <n> plus at least one of --artifacts <json> / --steps <json> / --priority N / --reviewer A / --label L / --path G / --due T / --title S / --desc S / --risk L")
 		return 1
 	}
 	p := logic.TaskPatch{}
@@ -642,6 +651,14 @@ func (a *App) cmdTaskPatch(args []string) int {
 			return 1
 		}
 		p.Artifacts = &arts
+	}
+	if *steps != "" {
+		var st []model.Step
+		if err := json.Unmarshal([]byte(*steps), &st); err != nil {
+			a.failf(model.CodeBadRequest, "steps: invalid JSON: %v", err)
+			return 1
+		}
+		p.Steps = &st
 	}
 	if *priority >= 0 {
 		pr := *priority
