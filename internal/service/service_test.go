@@ -103,6 +103,26 @@ func TestServiceContract(t *testing.T) {
 	if len(whoB) < 1 {
 		t.Fatalf("who board w1 = %d agents, want >= 1 (op wrote there)", len(whoB))
 	}
+	// WhoPage — the roster WITH the server's identity (LIA-1065). The
+	// embedded face leaves Server empty (the caller fills the local build
+	// stamp); the roster matches Who/WhoBoard.
+	whoPage, err := svc.WhoPage(ctx, "")
+	if err != nil {
+		t.Fatalf("who page: %v", err)
+	}
+	if whoPage.Server != "" {
+		t.Fatalf("embedded WhoPage.Server = %q, want empty (the caller fills the local identity)", whoPage.Server)
+	}
+	if len(whoPage.Items) != len(who) {
+		t.Fatalf("WhoPage items = %d, want %d (same roster as Who)", len(whoPage.Items), len(who))
+	}
+	whoPageB, err := svc.WhoPage(ctx, "w1")
+	if err != nil {
+		t.Fatalf("who page board: %v", err)
+	}
+	if len(whoPageB.Items) != len(whoB) {
+		t.Fatalf("WhoPage board items = %d, want %d (same roster as WhoBoard)", len(whoPageB.Items), len(whoB))
+	}
 	if _, err := svc.BoardHealth(ctx, "w1"); err != nil {
 		t.Fatalf("board health: %v", err)
 	}
