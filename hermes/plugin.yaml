@@ -1,3 +1,3 @@
 name: liaisely
-version: 0.4.0
+version: 0.4.1
 description: "Liaisely board — agent-first Kanban: 24 tools for the claim/work/done loop, events, review gates, the read side. Thin REST client; the board's engine is the law."
