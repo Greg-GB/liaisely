@@ -41,6 +41,15 @@ type Service interface {
 	// dispatcher's cross-board refusal reads it (R4 wakes one board's live
 	// agents only).
 	WhoBoard(ctx context.Context, board string) ([]model.Agent, error)
+	// WhoPage is the roster WITH the server's build identity (the who
+	// face's Server field). On a remote bridge the Server field is the
+	// SERVER's identity (its /who response answers it), never the bridge's
+	// own — the tool description promises the server's identity, and a
+	// bridge reporting its own build would mislead every LIA-181 comparison
+	// (LIA-1065). board "" is the global roster. An embedded
+	// implementation leaves Server empty: the local build stamp is the
+	// caller's to fill (the mcp handler falls back to its own version).
+	WhoPage(ctx context.Context, board string) (model.WhoPage, error)
 	// BoardHealth is the board health probe (LIA-465,
 	// docs/engine-features.md): one read with a verdict (healthy |
 	// degraded) and the five per-check details. Read-only.
@@ -333,6 +342,27 @@ func (s *Core) Who(ctx context.Context) ([]model.Agent, error) {
 
 func (s *Core) WhoBoard(ctx context.Context, board string) ([]model.Agent, error) {
 	return s.c.WhoBoard(ctx, board)
+}
+
+// WhoPage — the roster + the server's identity. The embedded face leaves
+// Server empty: the engine does not own a build stamp, and the local
+// identity (the binary's own) is the caller's to fill — the mcp handler
+// falls back to its version. A remote answers the server's real identity
+// in its /who response (Remote.WhoPage keeps it; Who/WhoBoard drop it).
+func (s *Core) WhoPage(ctx context.Context, board string) (model.WhoPage, error) {
+	var (
+		agents []model.Agent
+		err    error
+	)
+	if board != "" {
+		agents, err = s.c.WhoBoard(ctx, board)
+	} else {
+		agents, err = s.c.Who(ctx)
+	}
+	if err != nil {
+		return model.WhoPage{}, err
+	}
+	return model.WhoPage{Items: agents}, nil
 }
 
 func (s *Core) BoardHealth(ctx context.Context, board string) (*model.HealthReport, error) {

@@ -695,21 +695,24 @@ func (h *Host) addTools(s *mcp.Server) {
 
 	add[whoIn, any](h, s, &mcp.Tool{
 		Name:        "who",
-		Description: `Agent roster with liveness (alive = touched within 5 minutes), first/last seen, and the task each agent currently holds (if any). Without board: the global roster (every registered agent; alive = touched the server). With board: only that board's agents, and alive = touched THAT board within the window (the board-scoped roster — the dispatcher wakes a board's own live agents only, M11 LIA-129). The response also carries ` + "`server`" + `, the server's build identity (the same value /healthz reports as version) — compare it against the version from YOUR handshake (initialize response, serverInfo.version): a mismatch means the server was upgraded mid-session and your cached tool catalog predates it — re-verify the surface (re-handshake or restart the session) before acting on any tool schema (LIA-181). Response: {"server", "items"} — the server build identity and the roster.`,
+		Description: `Agent roster with liveness (alive = touched within 5 minutes), first/last seen, and the task each agent currently holds (if any). Without board: the global roster (every registered agent; alive = touched the server). With board: only that board's agents, and alive = touched THAT board within the window (the board-scoped roster — the dispatcher wakes a board's own live agents only, M11 LIA-129). The response also carries ` + "`server`" + `, the server's build identity (the same value /healthz reports as version) — compare it against the version from YOUR handshake (initialize response, serverInfo.version): a mismatch means the server was upgraded mid-session and your cached tool catalog predates it — re-verify the surface (re-handshake or restart the session) before acting on any tool schema (LIA-181). On a remote stdio bridge, ` + "`server`" + ` is answered from the server's own /who (never the bridge's build); the ` + "`health`" + ` tool is the direct server-side probe — use it to confirm the deployed build. Response: {"server", "items"} — the server build identity and the roster.`,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in whoIn) (*mcp.CallToolResult, any, error) {
-		var (
-			agents []model.Agent
-			err    error
-		)
-		if in.Board != nil && *in.Board != "" {
-			agents, err = h.svc.WhoBoard(ctx, *in.Board)
-		} else {
-			agents, err = h.svc.Who(ctx)
+		board := ""
+		if in.Board != nil {
+			board = *in.Board
 		}
+		page, err := h.svc.WhoPage(ctx, board)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
-		return okResult(model.WhoPage{Server: h.version, Items: agents}), nil, nil
+		// The Server field is the server's build identity: a remote bridge
+		// answers it from the server's /who response — never the bridge's
+		// own version (LIA-1065). An embedded face leaves it empty, and the
+		// local build stamp (h.version) is the server's identity there.
+		if page.Server == "" {
+			page.Server = h.version
+		}
+		return okResult(page), nil, nil
 	})
 
 	add[emptyIn, any](h, s, &mcp.Tool{

@@ -301,6 +301,25 @@ func (c *Remote) WhoBoard(ctx context.Context, board string) ([]model.Agent, err
 	return out.Items, nil
 }
 
+// WhoPage — GET /api/v1/who[?board=]: the roster AND the server's build
+// identity (WhoPage.Server). Unlike Who/WhoBoard — which drop the Server
+// field because the roster is their payload — this keeps it: on a bridge
+// the who face must report the SERVER's identity, not the bridge's own
+// (LIA-1065). The server's /who answers Server with its build stamp
+// (rest.go: s.cfg.Version); a bridge that discarded it would report its
+// own version and mislead every LIA-181 comparison.
+func (c *Remote) WhoPage(ctx context.Context, board string) (model.WhoPage, error) {
+	path := "/api/v1/who"
+	if board != "" {
+		path += "?board=" + url.QueryEscape(board)
+	}
+	var out model.WhoPage
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return model.WhoPage{}, err
+	}
+	return out, nil
+}
+
 // Roster — GET /api/v1/boards/{key}/roster (M13, LIA-324): the board's
 // read-only token roster (per-board liveness + the token inventory's
 // metadata; no token value or hash).
