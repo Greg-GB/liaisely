@@ -672,6 +672,25 @@ const (
 	// the event fires on mark CHANGE — an identical-reason sweep writes
 	// neither mark nor event.
 	EventGateRefusal EventKind = "gate-refusal"
+	// EventBuildBroken — the board's post-merge build check found the
+	// merge result RED (LIA-1213): the auto-merge policy merged the PR
+	// and the check of the merge result on main failed to build. The
+	// detection-not-gating twin of the done-guard: the merge already
+	// happened (this is an observation of what landed, never a veto on
+	// it). data: pr, merge_commit, detail (the capped build output).
+	// Written by the board (PollerActor) through the engine's
+	// RecordBuildBroken path — a board-side act, not a face surface.
+	// The companion mark write (the build-broken attention mark on the
+	// merged row) is what wakes the owner; this event is the audit
+	// trail and the state the sweep's mark class derives from.
+	EventBuildBroken EventKind = "build-broken"
+	// EventBuildClean — the board's post-merge build check found the
+	// merge result GREEN (LIA-1213): the observation that clears a
+	// standing build-broken mark (the sweep's mark class derives the
+	// row's mark from the LATEST build event of either kind — a clean
+	// check after a broken one ends the episode). Same actor and path
+	// law as EventBuildBroken. data: pr, merge_commit.
+	EventBuildClean EventKind = "build-clean"
 	// EventReviewDecision — the review-decision record changed (the
 	// review-rules rollout, R1; docs/review-rules.md): the
 	// durable trail of who must pass a row's gate and why. data:
@@ -2283,6 +2302,25 @@ type AutoMergeRecord struct {
 type AutoMergeFailedRecord struct {
 	PR    string `json:"pr"`
 	Class string `json:"class"`
+}
+
+// BuildBrokenRecord is the post-merge build check's failure payload
+// (LIA-1213): the PR ref, the merge commit the check built, and the
+// capped build output's tail (the detail the mark snippet rides). The
+// caller is the board's build checker (a board-side act, not a face
+// surface); the detail arrives already redacted (the no-secrets-in-logs
+// law — the checker applies the merger's redaction before recording).
+type BuildBrokenRecord struct {
+	PR          string `json:"pr"`
+	MergeCommit string `json:"merge_commit"`
+	Detail      string `json:"detail"`
+}
+
+// BuildCleanRecord is the post-merge build check's success payload
+// (LIA-1213): the PR ref and the merge commit the check built green.
+type BuildCleanRecord struct {
+	PR          string `json:"pr"`
+	MergeCommit string `json:"merge_commit"`
 }
 
 // OwnerPushRecord is the owner push channel's delivery record (LIA-440,

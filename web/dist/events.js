@@ -36,6 +36,10 @@ export function evExtra(e) {
             return "@" + String(d.at || "");
         case "auto-merge-failed":
             return "pr " + String(d.pr || "?") + " " + String(d.class || "?");
+        case "build-broken": // the post-merge build check found RED (LIA-1213)
+            return "pr " + String(d.pr || "?") + " red at " + String(d.merge_commit || "?").slice(0, 7);
+        case "build-clean":
+            return "pr " + String(d.pr || "?") + " green at " + String(d.merge_commit || "?").slice(0, 7);
         case "task-handover": {
             const n = String(d.note || "").split("\n")[0].slice(0, 60);
             return (String(d.from || "?") + " -> " + String(d.to || "?") + (n ? '  "' + n + '"' : ""));

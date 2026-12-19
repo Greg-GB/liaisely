@@ -4284,6 +4284,8 @@
               "doc-deleted",
               "auto-merge",
               "auto-merge-failed",
+              "build-broken",
+              "build-clean",
               "auto-merge-bounds-set",
               "owner-push",
               "owner-push-failed",

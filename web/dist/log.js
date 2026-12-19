@@ -37,6 +37,8 @@ export const LOG_KINDS = [
     "task-deleted",
     "auto-merge",
     "auto-merge-failed",
+    "build-broken",
+    "build-clean",
     "retention-compact",
     "mutation-rejected",
 ];

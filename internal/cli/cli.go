@@ -364,6 +364,18 @@ ENV
                           _BAR_CHECK ("standing-bar"),
                           _FROZEN ("true"/"1" = the kill switch: the
                           policy refuses every row; unset = off)
+  LIAISELY_BUILD_CHECK_DIR serve: the post-merge build check's (LIA-1213)
+                          local checkout dir — set together with
+                          LIAISELY_BUILD_CHECK_CMD; the dir must be a git
+                          repo whose origin names LIAISELY_GITHUB_REPO (a
+                          mismatch is a named refusal at startup, the
+                          check stays off)
+  LIAISELY_BUILD_CHECK_CMD serve: the build command the check runs in the
+                          checkout (shell form; the operator's own
+                          config). Both dir and cmd set = the check on,
+                          either absent = off
+  LIAISELY_BUILD_CHECK_TIMEOUT one check's bound (a Go duration, e.g.
+                          "10m"); default 10m
   LIAISELY_OTEL           serve: "true" or "1" pushes logs + metrics to
                           the OTel/LGTM stack (default off — the plan §20
                           opt-in; docs/observability.md)
@@ -704,6 +716,25 @@ func (a *App) cmdServe(args []string) int {
 				a.failf(model.CodeBadRequest, "LIAISELY_AUTO_MERGE: %q is not on or off", v)
 				return 1
 			}
+		}
+		// The post-merge build check (LIA-1213): the checkout dir and
+		// the build command — BOTH set wires the checker (either absent
+		// = OFF); the timeout bounds one check (zero = the default).
+		// The checker validates the checkout at startup (the fail-closed
+		// origin law) — a validation failure is a named refusal and the
+		// check stays off, never a startup crash (the poller runs; the
+		// tree just goes unchecked). A malformed timeout is a startup
+		// failure (the numeric-bound precedent: a silently-defaulted
+		// bound is a bound nobody chose).
+		ghCfg.BuildDir = strings.TrimSpace(os.Getenv("LIAISELY_BUILD_CHECK_DIR"))
+		ghCfg.BuildCmd = strings.TrimSpace(os.Getenv("LIAISELY_BUILD_CHECK_CMD"))
+		if v := strings.TrimSpace(os.Getenv("LIAISELY_BUILD_CHECK_TIMEOUT")); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil || d <= 0 {
+				a.failf(model.CodeBadRequest, "LIAISELY_BUILD_CHECK_TIMEOUT: %q is not a positive duration", v)
+				return 1
+			}
+			ghCfg.BuildTimeout = d
 		}
 	}
 	// Owner push channel (LIA-440, docs/llm-surfaces.md §4b): the

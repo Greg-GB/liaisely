@@ -136,6 +136,8 @@ func TestOpenAPIConstants(t *testing.T) {
 		string(model.EventRollupReady),
 		string(model.EventGateRun),
 		string(model.EventGateRefusal),
+		string(model.EventBuildBroken),
+		string(model.EventBuildClean),
 		string(model.EventReviewDecision),
 		string(model.EventTaskPatched),
 		string(model.EventTaskAmended),
