@@ -215,6 +215,24 @@ func TestPRTerminalReviewMatch(t *testing.T) {
 	e := newEnv(t, longTTLWorkflow())
 	author := authorTask(t, e, "7")
 
+	// A terminal review row (done) carrying the PR: nothing left to
+	// attend to. Its done rides the premature-done law (LIA-1211): the
+	// merge must be observed BEFORE the row ends. The fact is reported
+	// while no review row references PR 7 yet (this row is set up first,
+	// and the review label lands only AFTER the report — the surfacing
+	// law's match), so the row's own merge observation surfaces nothing;
+	// every count below measures the author's merge alone.
+	doneRow := e.add(t, "Cross-review PR #7 (already done)", nil).Key
+	e.move(t, doneRow, "ready", "", "setup")
+	recordPR(t, e, doneRow, "7", "b4")
+	e.report(t, doneRow, mergedFact("7", "b4c0ffee"), "b4")
+	rl := []string{"review"}
+	v := e.task(t, doneRow).Version
+	if _, err := e.core.PatchTask(e.ctx(), e.board, doneRow, TaskPatch{Labels: &rl}, &v, "b4"); err != nil {
+		t.Fatalf("label doneRow: %v", err)
+	}
+	e.done(t, doneRow, "reviewed and closed", "b4")
+
 	// The match: label + artifact, non-terminal.
 	match := reviewTaskReady(t, e, "Cross-review PR #7 (the match)")
 	recordPR(t, e, match, "7", "b1")
@@ -235,12 +253,6 @@ func TestPRTerminalReviewMatch(t *testing.T) {
 	e.move(t, work, "ready", "", "setup")
 	recordPR(t, e, work, "7", "b3")
 	releaseReview(t, e, work, "b3")
-
-	// A terminal review row (done) carrying the PR: nothing left to
-	// attend to.
-	doneRow := reviewTaskReady(t, e, "Cross-review PR #7 (already done)")
-	recordPR(t, e, doneRow, "7", "b4")
-	e.done(t, doneRow, "reviewed and closed", "b4")
 
 	since := e.lastSeq(t)
 	e.report(t, author, mergedFact("7", "deadbeef"), "a1")

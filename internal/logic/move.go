@@ -139,29 +139,38 @@ func (c *Core) containerGate(ctx context.Context, tx *sql.Tx, t *store.TaskRow, 
 	return nil
 }
 
-// prematureDoneGate — the premature-done law (M13, LIA-582): the
-// engine-side twin of the convention "the done note follows the merged
-// wake, never the PR opening." A move to the primary end (done) is
-// refused while the row carries a kind="pr" artifact whose observed PR
-// fact is open or closed without a merge — the refusal names the PR
-// ref. This is the machine-visible half of the 2026-11-26 incident
-// (the LIA-576 shape: artifact recorded, PR still open); the
-// no-artifact half (LIA-572) stays convention-only — a mark cannot be
-// computed from data the board does not have.
+// prematureDoneGate — the premature-done law (M13, LIA-582, tightened by
+// LIA-1211): the engine-side twin of the convention "the done note
+// follows the merged wake, never the PR opening." A move to the primary
+// end (done) is refused while the row carries a kind="pr" artifact whose
+// observed PR fact is open, closed without a merge, or MISSING entirely —
+// the refusal names the PR ref. This is the machine-visible half of the
+// 2026-11-26 incident (the LIA-576 shape: artifact recorded, PR still
+// open); the no-artifact half (LIA-572) stays convention-only — a mark
+// cannot be computed from data the board does not have.
 //
-// Two arms keep the gate honest about what the board actually knows:
+// The arms, as LIA-1211 set them (2026-12-19):
 //
 //   - a ref with a MERGED fact passes — the merge is observed;
-//   - a ref with NO observed fact passes — the poller fact is a
-//     convergence mechanism, not real-time (LIA-476: the merged wake
-//     arrived 68 minutes after the merge in the 2026-11-23 incident).
-//     A merely unobserved PR must not lock the row: the assignee who
-//     verified the merge directly on GitHub is not held past it.
+//   - a ref observed open or closed without a merge is refused — the
+//     merge is not observed (the 2026-11-26 shape);
+//   - a ref with NO observed fact is refused too — an unobserved PR is
+//     not an observed merge. The earlier unobserved arm (LIA-476: the
+//     merged wake arrived 68 minutes after the merge in the 2026-11-23
+//     incident) let every merely-unpolled PR through, and the 2026-12-19
+//     instance set (LIA-1182/1185/1192/1203/1204 — each done'd while its
+//     PR was still open, the poller's open fact arriving AFTER the done)
+//     went through exactly that arm. The liveness LIA-476 protects has a
+//     named worker-side surface: task_pr_report. The assignee who
+//     verified the merge directly on GitHub reports it (the same report
+//     the merged-wake loop files) and the ref passes — observation is
+//     the agent's own act, not a wait on the poller.
 //
 // The choke point is the NON-forced end entry: the done verb, the
 // reviewer's approve, and a blocked row's terminal exit. The operator's
 // forced move stands over the gate by law — it is the escape, and the
-// isOperator branch of planMove never calls this gate.
+// isOperator branch of planMove never calls this gate. Cancel (the other
+// end role) is not the primary end and never rides this gate.
 func (c *Core) prematureDoneGate(ctx context.Context, tx *sql.Tx, t *store.TaskRow, wf *model.Workflow, toSt model.Status) *model.Error {
 	primary, err := wf.PrimaryEnd()
 	if err != nil {
@@ -203,7 +212,13 @@ func (c *Core) prematureDoneGate(ctx context.Context, tx *sql.Tx, t *store.TaskR
 			return model.Keyf(model.CodePRNotMerged,
 				"the task's PR "+ref+" is observed "+blockedState+" (not merged): it cannot reach "+primary.Key+" until the merge is observed (wait for the merged wake; the operator's forced move stands over the gate)", t.Key)
 		}
-		// No observed fact for this ref: the unobserved arm passes.
+		// No observed fact for this ref (LIA-1211): an unobserved PR is not
+		// an observed merge. The worker-side surface is task_pr_report — the
+		// assignee who verified the merge on GitHub reports it (the same
+		// report the merged-wake loop files) and the ref passes; the
+		// operator's forced move stands over the gate.
+		return model.Keyf(model.CodePRNotMerged,
+			"the task's PR "+ref+" has no observed merge fact: it cannot reach "+primary.Key+" until the merge is observed (verify on GitHub and report it with task_pr_report, or wait for the merged wake; the operator's forced move stands over the gate)", t.Key)
 	}
 	return nil
 }

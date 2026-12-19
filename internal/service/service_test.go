@@ -424,6 +424,12 @@ func TestServiceRelatedWork(t *testing.T) {
 	if _, err := svc.ClaimTask(ctx, "w1", t1.Key, "op"); err != nil {
 		t.Fatalf("claim t1: %v", err)
 	}
+	// The premature-done law (LIA-1211): t1's done rides its PR's
+	// observed merge — reported before the row ends.
+	mergedAt := time.Now().UTC()
+	if _, err := svc.ReportPRFact(ctx, "w1", t1.Key, model.PRFactReport{PR: "42", State: "merged", MergedAt: &mergedAt, MergeCommit: "abc123"}, "op"); err != nil {
+		t.Fatalf("report merge for t1: %v", err)
+	}
 	if _, err := svc.Done(ctx, "w1", t1.Key, "the evidence", nil, "op"); err != nil {
 		t.Fatalf("done t1: %v", err)
 	}

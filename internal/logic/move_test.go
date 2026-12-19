@@ -473,7 +473,12 @@ func artifactGateWorkflow() model.Workflow {
 	return wf
 }
 
-var artifactGatePR = []model.Artifact{{Kind: "pr", Ref: "7"}}
+// A non-PR artifact: the gate under test is the ARTIFACT gate (a row
+// carrying ANY artifact satisfies it); a PR artifact would drag the
+// premature-done law (LIA-1211) into these tests as well. The issue
+// kind needs no external state — unlike doc (a board document key,
+// validated at write) it's settable on any board.
+var artifactGateIssue = []model.Artifact{{Kind: "issue", Ref: "31"}}
 
 // TestArtifactRequiredDoneVerb — a requires_artifact board: done with a
 // note and no artifact is refused with the named key; done with a note +
@@ -490,7 +495,7 @@ func TestArtifactRequiredDoneVerb(t *testing.T) {
 	if got := e.task(t, key); got.Status != "in_progress" {
 		t.Fatalf("refused done must not move the row: got %s", got.Status)
 	}
-	if _, err := e.patchArtifacts(t, key, artifactGatePR, "a"); err != nil {
+	if _, err := e.patchArtifacts(t, key, artifactGateIssue, "a"); err != nil {
 		t.Fatalf("patch artifact: %v", err)
 	}
 	if out := e.done(t, key, "evidence", "a"); out.Status != "done" {
@@ -514,7 +519,7 @@ func TestArtifactRequiredApprove(t *testing.T) {
 	if got := e.task(t, key); got.Status != "review" {
 		t.Fatalf("refused approve must not move the row: got %s", got.Status)
 	}
-	if _, err := e.patchArtifacts(t, key, artifactGatePR, "dave"); err != nil {
+	if _, err := e.patchArtifacts(t, key, artifactGateIssue, "dave"); err != nil {
 		t.Fatalf("patch artifact: %v", err)
 	}
 	if out, err := e.core.Approve(e.ctx(), e.board, key, "lgtm", nil, "carol"); err != nil {
@@ -536,7 +541,7 @@ func TestArtifactRequiredBlockedExit(t *testing.T) {
 	if code := e.mustMove(t, key, "done", "evidence", "a"); code != model.CodeArtifactRequired {
 		t.Fatalf("blocked→done without artifact: got %s", code)
 	}
-	if _, err := e.patchArtifacts(t, key, artifactGatePR, "a"); err != nil {
+	if _, err := e.patchArtifacts(t, key, artifactGateIssue, "a"); err != nil {
 		t.Fatalf("patch artifact: %v", err)
 	}
 	if out := e.move(t, key, "done", "evidence", "a"); out.Status != "done" {
@@ -557,7 +562,7 @@ func TestArtifactRequiredOperator(t *testing.T) {
 	if code := e.mustMove(t, key, "done", "evidence", "boss"); code != model.CodeArtifactRequired {
 		t.Fatalf("operator forced done without artifact: got %s", code)
 	}
-	if _, err := e.patchArtifacts(t, key, artifactGatePR, "a"); err != nil {
+	if _, err := e.patchArtifacts(t, key, artifactGateIssue, "a"); err != nil {
 		t.Fatalf("patch artifact: %v", err)
 	}
 	if out := e.move(t, key, "done", "evidence", "boss"); out.Status != "done" {
@@ -583,7 +588,7 @@ func TestArtifactRequiredAbsentByteForByte(t *testing.T) {
 	key2 := e2.add(t, "gate: the note half stands", nil).Key
 	e2.move(t, key2, "ready", "", "a")
 	e2.move(t, key2, "in_progress", "", "a")
-	if _, err := e2.patchArtifacts(t, key2, artifactGatePR, "a"); err != nil {
+	if _, err := e2.patchArtifacts(t, key2, artifactGateIssue, "a"); err != nil {
 		t.Fatalf("patch artifact: %v", err)
 	}
 	_, err2 := e2.core.Done(e2.ctx(), e2.board, key2, "", nil, "a")
