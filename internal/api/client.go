@@ -625,9 +625,15 @@ func (c *Remote) CreateTask(ctx context.Context, board string, spec model.TaskSp
 		// create with a declared artifact silently drops it (the
 		// review-row immunity never reaches the row).
 		Artifacts []model.Artifact `json:"artifacts,omitempty"`
-		Parent    string           `json:"parent,omitempty"`
-		BlockedBy []string         `json:"blocked_by,omitempty"`
-		Status    string           `json:"status,omitempty"`
+		// Steps — the checklist (the steps feature, PR 1): the same
+		// LIA-221 law — a dropped field here means a remote create
+		// with a declared checklist silently drops it (the row is
+		// created without the checklist; the agent's declaration
+		// never reaches the row).
+		Steps     []model.Step `json:"steps,omitempty"`
+		Parent    string       `json:"parent,omitempty"`
+		BlockedBy []string     `json:"blocked_by,omitempty"`
+		Status    string       `json:"status,omitempty"`
 		// Due — the schedule (LIA-248), the wire string of spec.Due.
 		Due *string `json:"due,omitempty"`
 		// Template — the template name (M13, LIA-457): the server resolves
@@ -644,6 +650,7 @@ func (c *Remote) CreateTask(ctx context.Context, board string, spec model.TaskSp
 		Title: spec.Title, Description: spec.Description,
 		Reviewer: spec.Reviewer, Labels: spec.Labels,
 		Paths: spec.Paths, Artifacts: spec.Artifacts,
+		Steps:  spec.Steps,
 		Parent: spec.Parent, BlockedBy: spec.BlockedBy, Status: spec.Status,
 		Due: dueIn(spec.Due), Template: spec.Template, Risk: spec.Risk,
 	}
@@ -998,6 +1005,12 @@ func (c *Remote) patch(ctx context.Context, board, key string, p logic.TaskPatch
 		// the server as an empty patch — LIA-221.
 		Paths     *[]string         `json:"paths,omitempty"`
 		Artifacts *[]model.Artifact `json:"artifacts,omitempty"`
+		// Steps — the checklist (the steps feature, PR 1): the same
+		// LIA-221 law as the paths field above — a dropped field here
+		// means a remote `task patch` carrying a checklist reaches the
+		// server as an empty patch ("empty patch: nothing to change"),
+		// and a steps+other-fields patch silently loses the checklist.
+		Steps *[]model.Step `json:"steps,omitempty"`
 		// Due — the schedule (LIA-248): pointer, nil = untouched.
 		Due *string `json:"due,omitempty"`
 		// Title / Description — the text amend (M13, LIA-345): pointer,
@@ -1013,7 +1026,8 @@ func (c *Remote) patch(ctx context.Context, board, key string, p logic.TaskPatch
 	}{
 		Status: p.Status, Note: p.Note,
 		Priority: p.Priority, Reviewer: p.Reviewer, Labels: p.Labels,
-		Paths: p.Paths, Artifacts: p.Artifacts, Due: p.Due,
+		Paths: p.Paths, Artifacts: p.Artifacts,
+		Steps: p.Steps, Due: p.Due,
 		Title: p.Title, Description: p.Description,
 		Risk: p.Risk, Version: ifVersion,
 	}
