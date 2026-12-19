@@ -609,60 +609,52 @@ func dueIn(t *time.Time) *string {
 func (c *Remote) CreateTask(ctx context.Context, board string, spec model.TaskSpec, actor string) (*model.Task, error) {
 	c.agent = c.withActor(c.agent, actor)
 	defer func(old string) { c.agent = old }(c.agent)
-	body := struct {
-		Title       string   `json:"title"`
-		Description string   `json:"description,omitempty"`
-		Priority    *int     `json:"priority,omitempty"`
-		Reviewer    string   `json:"reviewer,omitempty"`
-		Labels      []string `json:"labels,omitempty"`
-		// Paths — the declared scope (M11, LIA-127): the REST face
-		// accepts it at creation, so the remote client must carry it
-		// (a dropped field here meant remote `task add --path` silently
-		// created unscoped rows — LIA-221).
-		Paths []string `json:"paths,omitempty"`
-		// Artifacts — the deliverables declared at creation (LIA-504):
-		// the same LIA-221 law — a dropped field here means a remote
-		// create with a declared artifact silently drops it (the
-		// review-row immunity never reaches the row).
-		Artifacts []model.Artifact `json:"artifacts,omitempty"`
-		// Steps — the checklist (the steps feature, PR 1): the same
-		// LIA-221 law — a dropped field here means a remote create
-		// with a declared checklist silently drops it (the row is
-		// created without the checklist; the agent's declaration
-		// never reaches the row).
-		Steps     []model.Step `json:"steps,omitempty"`
-		Parent    string       `json:"parent,omitempty"`
-		BlockedBy []string     `json:"blocked_by,omitempty"`
-		Status    string       `json:"status,omitempty"`
-		// Due — the schedule (LIA-248), the wire string of spec.Due.
-		Due *string `json:"due,omitempty"`
-		// Template — the template name (M13, LIA-457): the server resolves
-		// it, so the client carries the name (a dropped field here would
-		// mean a remote create with a template silently drops it — the
-		// LIA-221 law, same class as the paths field above).
-		Template string `json:"template,omitempty"`
-		// Risk — the risk level (M13, LIA-575): the LIA-221 law again —
-		// a dropped field here would mean a remote create with a
-		// declared risk silently drops it (the level never reaches the
-		// gate).
-		Risk string `json:"risk,omitempty"`
-	}{
-		Title: spec.Title, Description: spec.Description,
-		Reviewer: spec.Reviewer, Labels: spec.Labels,
-		Paths: spec.Paths, Artifacts: spec.Artifacts,
-		Steps:  spec.Steps,
-		Parent: spec.Parent, BlockedBy: spec.BlockedBy, Status: spec.Status,
-		Due: dueIn(spec.Due), Template: spec.Template, Risk: spec.Risk,
-	}
-	if spec.Priority != 0 {
-		p := spec.Priority
-		body.Priority = &p
-	}
+	body := specToCreateBody(spec)
 	var out model.Task
 	if err := c.do(ctx, http.MethodPost, "/api/v1/boards/"+url.PathEscape(board)+"/tasks", body, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// specToCreateBody — the Remote client's create wire body.
+//
+// The create-body-drop class — a hand-written mirror of the create body
+// silently dropping a field the REST face accepts — ends here: the client
+// builds the REST face's own createTaskBody (internal/api/rest.go, same
+// package), so there is no second definition to drift. A new create field
+// needs only a createTaskBody field + a line in this mapper; the client
+// carries it by construction. (The class bit three times before — paths,
+// artifacts, steps — before the mirror was retired this way.)
+//
+// Recurrence rides directly; the children tree recurses — each child is
+// itself a createTaskBody, the atomic multi-row create. Due converts via
+// dueIn; Priority is a pointer (0 = unset).
+func specToCreateBody(spec model.TaskSpec) createTaskBody {
+	b := createTaskBody{
+		Title:       spec.Title,
+		Description: spec.Description,
+		Reviewer:    spec.Reviewer,
+		Labels:      spec.Labels,
+		Paths:       spec.Paths,
+		Artifacts:   spec.Artifacts,
+		Parent:      spec.Parent,
+		BlockedBy:   spec.BlockedBy,
+		Status:      spec.Status,
+		Due:         dueIn(spec.Due),
+		Template:    spec.Template,
+		Recurrence:  spec.Recurrence,
+		Risk:        spec.Risk,
+		Steps:       spec.Steps,
+	}
+	if spec.Priority != 0 {
+		p := spec.Priority
+		b.Priority = &p
+	}
+	for _, ch := range spec.Children {
+		b.Children = append(b.Children, specToCreateBody(ch))
+	}
+	return b
 }
 
 // GetTask — the context pack over the REST face (M10, LIA-64): the service
