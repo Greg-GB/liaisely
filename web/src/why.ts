@@ -70,6 +70,10 @@ export function toneFor(kind: string): string {
       return "emerald";
     case "auto-merge-failed":
       return "red";
+    case "build-broken":
+      return "red";
+    case "build-clean":
+      return "emerald";
     case "approved":
       return "emerald";
     case "rejected":

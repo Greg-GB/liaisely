@@ -20,6 +20,13 @@
 //
 // Mark classes (highest priority first; a row carries at most one mark):
 //
+//	build-broken non-terminal row that is the task of the board's latest
+//	               FAILED build check (LIA-1213): the merge it carried
+//	               left main unbuildable — the mark names the merge commit
+//	               and the build output's tail. The tree's red state
+//	               outranks every row-state class; the mark stands while
+//	               the latest check of either kind is broken and clears
+//	               the tick a clean check lands (or the row ends).
 //	merged-pr      non-terminal row, every kind="pr" artifact has a merged
 //	               fact (the merged-PR-not-closed drift, the LIA-14/LIA-108/
 //	               LIA-118 class)
@@ -157,6 +164,7 @@ const (
 const PRStalledWindow = 15 * time.Minute
 
 const (
+	MarkBuildBroken     = "build-broken"
 	MarkMergedPR        = "merged-pr"
 	MarkTerminalPRs     = "terminal-prs"
 	MarkPRStalled       = "pr-stalled"
@@ -264,6 +272,14 @@ func (c *Core) attentionBoard(ctx context.Context, boardKey string) (int, error)
 				costTotal += *r.Cost
 			}
 		}
+		// The board's latest build check (LIA-1213): the build-broken
+		// mark class derives from it — read ONCE per board per tick (the
+		// costTotal shape), nil while the board has no build check (the
+		// class is OFF until the checker runs).
+		build, err := c.LastBuildCheck(ctx, tx, b.Key)
+		if err != nil {
+			return err
+		}
 		for _, t := range tasks {
 			have := ""
 			if t.AttentionReason != nil {
@@ -280,7 +296,7 @@ func (c *Core) attentionBoard(ctx context.Context, boardKey string) (int, error)
 			} else {
 				seqs = append(seqs, rseqs...)
 			}
-			want := c.desiredMark(ctx, tx, b, wf, t, now, costTotal)
+			want := c.desiredMark(ctx, tx, b, wf, t, now, costTotal, build)
 			if want == have {
 				continue // marked exactly once: no rewrite while the mark stands
 			}
@@ -358,9 +374,10 @@ func (c *Core) attentionBoard(ctx context.Context, boardKey string) (int, error)
 // desiredMark computes the row's mark for this tick ("" = no mark). The
 // classes are checked highest-priority first; the first hit wins.
 // costTotal is the board's cost total (LIA-445) — 0 while the board has
-// no reports.
+// no reports. build is the board's latest build check (LIA-1213) — nil
+// while the board has none (the build-broken class is OFF).
 func (c *Core) desiredMark(ctx context.Context, tx *sql.Tx, b *store.BoardRow,
-	wf *model.Workflow, t *store.TaskRow, now time.Time, costTotal float64) string {
+	wf *model.Workflow, t *store.TaskRow, now time.Time, costTotal float64, build *BuildState) string {
 	st, ok := wf.Status(t.Status)
 	if !ok {
 		return ""
@@ -371,6 +388,18 @@ func (c *Core) desiredMark(ctx context.Context, tx *sql.Tx, b *store.BoardRow,
 	// once here (only rows carrying kind="pr" artifacts pay the query).
 	facts, hasPrArtifacts := c.prFactSuffix(ctx, tx, b.Key, t)
 
+	// (0) build-broken: the row is the task of the board's latest FAILED
+	// build check and is not terminal (LIA-1213) — the merge it carried
+	// left main unbuildable. The tree's red state outranks every
+	// row-state class (the owner cannot close out a row whose merge
+	// broke the tree — the tree comes first). The mark text is the
+	// shared builder's (byte-identical to the direct write at record
+	// time — marked exactly once); it stands while the latest check of
+	// either kind is broken and clears the tick a clean check lands (the
+	// class falls through) or the row ends (the terminal law).
+	if build != nil && build.Broken && build.Task == t.Key && st.Role != model.RoleEnd {
+		return buildBrokenMark(build.Commit, build.Detail)
+	}
 	// (d) merged-pr: non-terminal row, every referenced PR merged.
 	if st.Role != model.RoleEnd && hasPrArtifacts {
 		if m := c.mergedPRMark(ctx, tx, b.Key, t, st.Key); m != "" {

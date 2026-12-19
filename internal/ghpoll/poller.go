@@ -133,6 +133,24 @@ type Config struct {
 	// credential opt-in: no credential, no surfacing, whatever this
 	// flag says.
 	Comments bool
+
+	// BuildDir and BuildCmd, when BOTH set, wire the post-merge build
+	// check (LIA-1213, docs/github-integration.md §9.1): after each
+	// auto-merge the policy enqueues the merge result and the checker
+	// builds it on the local checkout at BuildDir — a RED result marks
+	// the merged row build-broken (the owner-visible signal), a GREEN
+	// result ends the episode. Detection, never gating. Startup
+	// validation is fail-closed: the checkout must be a git repo whose
+	// origin names Repo, else the check stays off with a named refusal.
+	// Layered on the merge act: no auto-merge posture, nothing to check.
+	BuildDir string
+	// BuildCmd is the operator's build command, run in the checkout via
+	// the system shell (the command is the operator's own trusted
+	// config — the shell form lets it carry pipes and flags).
+	BuildCmd string
+	// BuildTimeout bounds one check (fetch + checkout + build); zero =
+	// DefaultBuildCheckTimeout.
+	BuildTimeout time.Duration
 }
 
 // Enabled reports whether the opt-in is set (a read credential of
@@ -143,10 +161,15 @@ func (c Config) Enabled() bool { return c.Token != "" || c.App != nil }
 // its only caller of the check path, and the interval is its backoff
 // state (read by Interval for tests and logs).
 type Poller struct {
-	db       store.Queryer
-	core     *logic.Core
-	client   *Client
-	policy   *Policy // nil when the config carries no credential (the policy off)
+	db     store.Queryer
+	core   *logic.Core
+	client *Client
+	policy *Policy // nil when the config carries no credential (the policy off)
+	// build is the post-merge build check's worker (LIA-1213): nil when
+	// the operator has not opted in or the checkout failed validation
+	// (the named refusal at startup). Run starts its goroutine; the
+	// policy enqueues merge results for it.
+	build    *BuildChecker
 	repo     string
 	log      *slog.Logger
 	base     time.Duration
@@ -209,11 +232,21 @@ func New(cfg Config, db store.Queryer, core *logic.Core, log *slog.Logger) *Poll
 		client.TokenFunc = cfg.App.Token
 	}
 	var policy *Policy
+	var build *BuildChecker
 	if cfg.Enabled() {
 		policy = NewPolicy(cfg, db, core, log)
 		log.Info("auto-merge policy enabled", "repo", repo)
 		if cfg.App != nil {
 			log.Info("github poller: app credential mode (self-refreshing installation token serves read + merge)", "repo", repo)
+		}
+		// The post-merge build check (LIA-1213): wired off the same
+		// config — the checker validates the checkout at startup (a
+		// mismatch is a named refusal and the check stays off), and
+		// the policy enqueues each merge result for it. Layered on the
+		// credential opt-in: no policy, nothing to check.
+		if checker := NewBuildChecker(cfg, core, log); checker != nil {
+			policy.build = checker
+			build = checker
 		}
 	}
 	bars := parseBarChecks(cfg.BarCheckName)
@@ -226,6 +259,7 @@ func New(cfg Config, db store.Queryer, core *logic.Core, log *slog.Logger) *Poll
 		base: base, fast: fast, interval: base,
 		issues: cfg.Issues, issuesBoard: cfg.IssuesBoard, comments: cfg.Comments,
 		barCheckName: bars[0], noAutoLabel: noAuto,
+		build: build,
 	}
 }
 
@@ -279,6 +313,12 @@ func (p *Poller) PollAge(now time.Time) time.Duration {
 func (p *Poller) Run(ctx context.Context) {
 	p.startedNano.Store(time.Now().UTC().UnixNano())
 	p.log.Info("github poller running", "repo", p.repo, "sweep", p.base.String(), "event-cadence", p.fast.String())
+	if p.build != nil {
+		// The post-merge build check's worker (LIA-1213): one
+		// goroutine, serial by construction (a checkout has ONE
+		// working tree). Lives and dies with the poller.
+		go p.build.Run(ctx)
+	}
 	p.slowTick(ctx)
 	cursor, err := store.LastSeq(ctx, p.db)
 	if err != nil {

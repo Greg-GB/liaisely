@@ -102,9 +102,11 @@ func TestComposeFullStory(t *testing.T) {
 		ev(4, model.EventGateRefusal, "board-merge", map[string]any{"pr": "42", "reason": "sensitive-paths"}),
 		ev(5, model.EventAutoMerge, "board-merge", map[string]any{"pr": "42"}),
 		ev(6, model.EventAutoMergeFailed, "board-merge", map[string]any{"pr": "42", "class": "conflict"}),
-		ev(7, model.EventTaskHandover, "pi", map[string]any{"from": "pi", "to": "a2"}),
-		ev(8, model.EventApproved, "a2", map[string]any{"to": "done"}),
-		ev(9, model.EventTaskMoved, "a2", map[string]any{"from": "review", "to": "done"}),
+		ev(7, model.EventBuildBroken, "board-poller", map[string]any{"pr": "42", "merge_commit": "abc1234"}),
+		ev(8, model.EventBuildClean, "board-poller", map[string]any{"pr": "42", "merge_commit": "abc1234"}),
+		ev(9, model.EventTaskHandover, "pi", map[string]any{"from": "pi", "to": "a2"}),
+		ev(10, model.EventApproved, "a2", map[string]any{"to": "done"}),
+		ev(11, model.EventTaskMoved, "a2", map[string]any{"from": "review", "to": "done"}),
 	}
 	tr := Compose("T-4", nil, events)
 	want := []string{
@@ -114,6 +116,8 @@ func TestComposeFullStory(t *testing.T) {
 		"auto-merge refused: sensitive-paths (PR 42)",
 		"auto-merged (PR 42)",
 		"auto-merge failed (conflict)",
+		"post-merge build check: RED (42)",
+		"post-merge build check: green (42)",
 		"handover pi → a2",
 		"approved by a2",
 		"moved review → done",

@@ -96,6 +96,10 @@ func stepSummary(e model.Event) string {
 		return "auto-merged (PR " + str("pr") + ")"
 	case model.EventAutoMergeFailed:
 		return "auto-merge failed (" + str("class") + ")"
+	case model.EventBuildBroken:
+		return "post-merge build check: RED (" + str("pr") + ")"
+	case model.EventBuildClean:
+		return "post-merge build check: green (" + str("pr") + ")"
 	case model.EventApproved:
 		return "approved by " + actor(e.Actor)
 	case model.EventRejected:

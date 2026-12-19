@@ -310,6 +310,10 @@ function eventPhrase(e: Event, terminal: Set<string>): string | null {
       return "auto-merged";
     case "auto-merge-failed":
       return "auto-merge failed";
+    case "build-broken":
+      return "build check RED"; // the merge result does not build (LIA-1213)
+    case "build-clean":
+      return "build check green";
     case "task-handover": {
       const from = typeof d.from === "string" ? d.from : "?";
       const to = typeof d.to === "string" ? d.to : "?";

@@ -873,6 +873,11 @@ type Policy struct {
 	on    bool   // the posture (cfg.AutoMergeOn): the poller's paid-read law keys on it
 	free  []Gate // the free gates, in order — the first refusal stops the chain
 	paid  []Gate // the paid chain (the two extra GitHub reads, in order)
+	// build is the post-merge build check's worker (LIA-1213): the
+	// policy enqueues each merge result after the audit; nil = the
+	// check is off (the operator has not opted in, or the checkout
+	// failed validation — the named refusal at startup).
+	build *BuildChecker
 }
 
 // On reports the policy's posture (the merge act on or off). The
@@ -1150,6 +1155,13 @@ func (p *Policy) mergeAndAudit(ctx context.Context, r store.PRArtifactRef, repo 
 		return
 	}
 	p.auditAndReport(ctx, r, pr, sha, proof, role)
+	// The post-merge build check (LIA-1213): the merge has landed and
+	// its trail is written — the check of the merge RESULT is next, and
+	// detection only (acceptance 3): the check never gates, delays, or
+	// refuses the merge above. Nil worker = the check is off.
+	if p.build != nil {
+		p.build.Enqueue(buildCheckJob{Board: r.Board, Task: r.Task, PR: r.PR, SHA: sha})
+	}
 	p.log.Info("auto-merge policy: merged", "board", r.Board, "task", r.Task, "pr", r.PR,
 		"merge_commit", sha, "proof", proof, "role", role, "files", pr.ChangedFiles, "lines", pr.Additions+pr.Deletions)
 }

@@ -361,6 +361,71 @@ or configure. It does not display CI or make check runs board facts.
 It does not merge a PR more than once. Its only effect on GitHub is the
 one merge of a PR an agent already pushed.
 
+### 9.1 The post-merge build check (LIA-1213)
+
+The instance (2026-12-19, LIA-1212): two individually-green,
+git-mergeable PRs merged in sequence and **main stopped compiling** —
+found only by luck (an agent happened to run the check while prepping
+an unrelated rebase). The gate chain checks mergeability, the file
+bound, the authorship, and the head's check runs — it never checks that
+the merge RESULT builds. This section is the detection half.
+
+**The law.** After each auto-merge, the board build-checks the merge
+result on a local checkout:
+
+- a **RED** result writes the `build-broken` event (the audit trail)
+  and the `build-broken` attention mark on the merged row — the mark
+  is the owner-visible signal (the owner push channel delivers it as
+  an attention-mark wake), the event is the durable state the sweep's
+  mark class derives from;
+- a **GREEN** result writes the `build-clean` event and clears a
+  standing `build-broken` mark — the episode ends the instant the tree
+  is green again;
+- the check is **detection, never gating**: the worker runs after the
+  merge act and its audit — no merge is ever blocked, delayed, or
+  refused by it (the merge has landed before the check starts).
+
+**Opt-in, zero law.** The checker exists only when the operator names
+BOTH `LIAISELY_BUILD_CHECK_DIR` (a local checkout) and
+`LIAISELY_BUILD_CHECK_CMD` (the build command, shell form). Startup
+validation is fail-closed: the directory must be a git checkout whose
+`origin` names the poller's repo — a mismatch disables the check with a
+NAMED refusal (a log line), never a check against the wrong tree.
+`LIAISELY_BUILD_CHECK_TIMEOUT` bounds one check (default 10m). The
+check rides the merge act: no auto-merge posture, nothing to check.
+
+**The worker.** One goroutine, serial by construction (a checkout has
+ONE working tree), the queue the only state — the owner push channel's
+shape. Per job: `git fetch origin main`, detach-checkout the merge sha,
+run the command in the checkout, capture the output (capped). A failure
+records the output's TAIL (the diagnostic end), redacted per line by
+the merger's token-shape law before it is written (the per-line form
+keeps the tail's position — the whole-string cap would eat the
+diagnostic end). A full queue drops the OLDEST pending job (the newest
+merge result subsumes its ancestors — the tree's state after the latest
+merge covers every earlier one); the drop is a named WARN, visible not
+noisy. The fetch branch is `main` (the repo's merge queue targets main;
+a repo whose default branch differs needs a config knob — out of scope
+for the first law). The checkout must be CLEAN: a dirty tree fails the
+detach-checkout, and the check records that failure as RED with the git
+output as the detail — visible, and the operator's fix is to clean the
+checkout.
+
+**The mark.** `build-broken` is the sweep's TOP-priority class
+(`docs/llm-surfaces.md` §5): it applies only to the row that is the
+task of the board's latest FAILED build check, while the latest check
+of either kind is broken and the row is non-terminal — the tree's red
+state outranks every row-state class. The mark text is deterministic
+(sha + output tail), so a standing episode is marked exactly once; the
+state is event-derived (`LastBuildCheck` reads the latest event of
+either kind from the durable log — no new table, restart-safe).
+
+**What the check is not.** It does not build on GitHub (no CI
+trigger, no check run — the board's own checkout, the operator's own
+command). It does not gate, move, or close anything. It does not retry
+a failed build (the next merge's check covers the newest tree; a
+persistently-red tree stays marked until a green check lands).
+
 ## 10. The issue bridge: GitHub issues as task seeds
 
 The other half of the pull-only topology: an issue in the watched repo

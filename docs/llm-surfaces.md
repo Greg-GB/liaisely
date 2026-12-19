@@ -225,7 +225,9 @@ feeding a needs-attention mark + stats.
 
 - The sweep is `logic.AttentionAll` — a reaper-sibling tick in serve on
   the reaper's own 60 s cadence — over its mark classes, highest
-  priority first, one mark per row. The classes: `merged-pr`,
+  priority first, one mark per row. The classes: `build-broken` (the
+  board's latest post-merge build check is RED — LIA-1213; the tree's
+  red state outranks every row-state class), `merged-pr`,
   `pr-stalled`, `reviewer-dead`, `reviewer-stale` (opt-in),
   `due-overdue` (opt-in), `review-stale`, `container-ready`,
   `blocked-stale` / `active-stale`, `review-unclaimed`, `cost-bound`
