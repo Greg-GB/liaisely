@@ -54,6 +54,11 @@ var contractFace = map[string][]string{
 	// ---- identity / observation
 	"Who":      {"mcp:who"},
 	"WhoBoard": {"mcp:who"}, // the who tool's board parameter
+	// WhoPage — the roster WITH the server's build identity (LIA-1065):
+	// the who tool's backing read (the handler calls WhoPage; the bridge
+	// reports the SERVER's identity from it, never its own). Same face as
+	// Who/WhoBoard — the who tool's board parameter selects the scope.
+	"WhoPage": {"mcp:who"},
 	// BoardHealth — the board health probe (LIA-465): the top-level CLI
 	// probe (no MCP tool; the page renders the verdict in a later web
 	// row). The REST route is the agent's remote face.
