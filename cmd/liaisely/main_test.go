@@ -9,10 +9,12 @@ import (
 )
 
 // LIA-15 (updated by the usability audit, item 8; LIA-296 adds the release
-// prefix): the build identity resolves in one order — an explicit -ldflags
-// stamp > the VCS revision from the Go buildinfo > "dev" — and a release
-// tag (an explicit -X main.tag=… stamp, else the buildinfo's vcs.tag)
-// prefixes the winning commit: v0.1.0+0123456789ab. The law is pinned
+// prefix; LIA-1149 adds the module-version step): the build identity
+// resolves in one order — an explicit -ldflags stamp > the VCS revision from
+// the Go buildinfo > the module version from the Go buildinfo (the
+// go-install path) > "dev" — and a release tag (an explicit -X main.tag=…
+// stamp, else the buildinfo's vcs.tag) prefixes the winning commit:
+// v0.1.0+0123456789ab. The law is pinned
 // against a stubbed buildinfo (deterministic under any `go test`
 // invocation — the test binary's own VCS information depends on -buildvcs
 // and on whether the checkout is tagged), plus a wiring check that the
@@ -28,6 +30,25 @@ func stubBuildInfo(t *testing.T, settings []debug.BuildSetting, ok bool) func() 
 			return nil, false
 		}
 		return &debug.BuildInfo{Settings: settings}, true
+	}
+	return func() { readBuildInfo = old }
+}
+
+// stubBuildInfoMod is stubBuildInfo with a main-module version: the shape a
+// module-zip build (`go install pkg@vX.Y.Z`) carries — no VCS settings, but
+// the proxy-stamped module version (LIA-1149).
+func stubBuildInfoMod(t *testing.T, settings []debug.BuildSetting,
+	moduleVersion string, ok bool) func() {
+	t.Helper()
+	old := readBuildInfo
+	readBuildInfo = func() (*debug.BuildInfo, bool) {
+		if !ok {
+			return nil, false
+		}
+		return &debug.BuildInfo{
+			Main:     debug.Module{Path: "github.com/Greg-GB/liaisely", Version: moduleVersion},
+			Settings: settings,
+		}, true
 	}
 	return func() { readBuildInfo = old }
 }
@@ -125,5 +146,70 @@ func TestIdentityResolution(t *testing.T) {
 	if commit != identityFor("") {
 		t.Fatalf("commit: %q, want identityFor(\"\") = %q",
 			commit, identityFor(""))
+	}
+}
+
+// LIA-1149: a module-zip build (`go install pkg@vX.Y.Z`) carries no VCS
+// info — a zip has no .git — but the proxy stamps the module version into
+// the buildinfo. That version is the identity of such a build: the binary
+// reports it instead of "dev". A local "(devel)" build keeps the "dev"
+// marker; a VCS revision still wins over the module version.
+func TestIdentityModuleVersionFallback(t *testing.T) {
+	stampTag := tag
+	tag = ""
+	defer func() { tag = stampTag }()
+
+	// 1. No VCS info, module version present (the go-install path): the
+	//    module version IS the identity.
+	restored := stubBuildInfoMod(t, nil, "v0.4.0", true)
+	defer restored()
+	if got := identityFor(""); got != "v0.4.0" {
+		t.Fatalf("module-version fallback: %q, want %q", got, "v0.4.0")
+	}
+
+	// A pseudo-version (an untagged commit through the proxy) is equally
+	// valid an identity — verifiable, if verbose.
+	restored()
+	restored = stubBuildInfoMod(t, nil, "v0.4.1-0.20260101120000-abcdef123456", true)
+	defer restored()
+	if got := identityFor(""); got != "v0.4.1-0.20260101120000-abcdef123456" {
+		t.Fatalf("pseudo-version fallback: %q", got)
+	}
+
+	// 2. "(devel)" — a local directory build with no VCS: "dev" stands.
+	restored()
+	restored = stubBuildInfoMod(t, nil, "(devel)", true)
+	defer restored()
+	if got := identityFor(""); got != "dev" {
+		t.Fatalf("(devel) must stay dev: %q", got)
+	}
+
+	// 3. A VCS revision wins over the module version (a repo build knows
+	//    its commit; the module version is the weaker identity).
+	const rev = "0123456789abcdef0123456789abcdef01234567"
+	restored()
+	restored = stubBuildInfoMod(t, []debug.BuildSetting{
+		{Key: "vcs.revision", Value: rev},
+		{Key: "vcs.modified", Value: "false"},
+	}, "v0.4.0", true)
+	defer restored()
+	if got := identityFor(""); got != "0123456789ab" {
+		t.Fatalf("revision must win over module version: %q", got)
+	}
+
+	// 4. An explicit stamp still wins over everything.
+	restored()
+	restored = stubBuildInfoMod(t, nil, "v0.4.0", true)
+	defer restored()
+	if got := identityFor("9f7ab09932a5"); got != "9f7ab09932a5" {
+		t.Fatalf("stamp must win: %q", got)
+	}
+
+	// 5. No buildinfo at all: "dev" (unchanged law).
+	restored()
+	restored = stubBuildInfoMod(t, nil, "", false)
+	defer restored()
+	if got := identityFor(""); got != "dev" {
+		t.Fatalf("no buildinfo: %q, want %q", got, "dev")
 	}
 }
