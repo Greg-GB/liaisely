@@ -37,8 +37,12 @@ import (
 //     build's identity;
 //  2. else the VCS revision from the Go buildinfo — a plain `go build`
 //     inside the repo reports its own HEAD, not "dev";
-//  3. else "dev" — the marker of a binary you cannot verify (a build with
-//     no VCS information at all).
+//  3. else the module version from the Go buildinfo — a module-zip build
+//     (`go install pkg@vX.Y.Z`) carries no VCS info, but the proxy stamps
+//     the module version into the buildinfo, and that version is the
+//     identity of such a build (LIA-1149);
+//  4. else "dev" — the marker of a binary you cannot verify (a build with
+//     no VCS information and no module version at all).
 var commit string
 
 // tag is the semver release this build came from: the -X main.tag=… stamp
@@ -114,15 +118,37 @@ func buildinfoTag() string {
 	return ""
 }
 
+// buildinfoModuleVersion is the version the buildinfo records for the main
+// module. A module-zip build (`go install pkg@vX.Y.Z`) carries no VCS info —
+// a zip has no .git — but the proxy stamps the module version into the
+// buildinfo, and that version IS the identity of such a build: verifiable
+// (the proxy serves the same bytes for the same version), never "dev".
+// "(devel)" (a local directory build) and an absent buildinfo give "".
+func buildinfoModuleVersion() string {
+	bi, ok := readBuildInfo()
+	if !ok || bi == nil {
+		return ""
+	}
+	v := bi.Main.Version
+	if v == "" || v == "(devel)" {
+		return ""
+	}
+	return v
+}
+
 // identityFor is the precedence law: an explicit stamp wins over the
 // buildinfo, which wins over "dev"; a release tag (stamped or from the
-// buildinfo) prefixes whichever commit wins.
+// buildinfo) prefixes whichever commit wins. Within the buildinfo, the VCS
+// revision wins over the module version (a repo build knows its commit;
+// a module-zip build knows only its proxy version).
 func identityFor(stamped string) string {
 	commitID := ""
 	if stamped != "" {
 		commitID = stamped
 	} else if rev := buildinfoRevision(); rev != "" {
 		commitID = rev
+	} else if mv := buildinfoModuleVersion(); mv != "" {
+		commitID = mv
 	}
 	if commitID == "" {
 		return "dev"
