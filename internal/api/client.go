@@ -605,61 +605,101 @@ func dueIn(t *time.Time) *string {
 	return &s
 }
 
-// CreateTask — POST /api/v1/boards/{key}/tasks.
-func (c *Remote) CreateTask(ctx context.Context, board string, spec model.TaskSpec, actor string) (*model.Task, error) {
-	c.agent = c.withActor(c.agent, actor)
-	defer func(old string) { c.agent = old }(c.agent)
-	body := struct {
-		Title       string   `json:"title"`
-		Description string   `json:"description,omitempty"`
-		Priority    *int     `json:"priority,omitempty"`
-		Reviewer    string   `json:"reviewer,omitempty"`
-		Labels      []string `json:"labels,omitempty"`
-		// Paths — the declared scope (M11, LIA-127): the REST face
-		// accepts it at creation, so the remote client must carry it
-		// (a dropped field here meant remote `task add --path` silently
-		// created unscoped rows — LIA-221).
-		Paths []string `json:"paths,omitempty"`
-		// Artifacts — the deliverables declared at creation (LIA-504):
-		// the same LIA-221 law — a dropped field here means a remote
-		// create with a declared artifact silently drops it (the
-		// review-row immunity never reaches the row).
-		Artifacts []model.Artifact `json:"artifacts,omitempty"`
-		// Steps — the checklist (the steps feature, PR 1): the same
-		// LIA-221 law — a dropped field here means a remote create
-		// with a declared checklist silently drops it (the row is
-		// created without the checklist; the agent's declaration
-		// never reaches the row).
-		Steps     []model.Step `json:"steps,omitempty"`
-		Parent    string       `json:"parent,omitempty"`
-		BlockedBy []string     `json:"blocked_by,omitempty"`
-		Status    string       `json:"status,omitempty"`
-		// Due — the schedule (LIA-248), the wire string of spec.Due.
-		Due *string `json:"due,omitempty"`
-		// Template — the template name (M13, LIA-457): the server resolves
-		// it, so the client carries the name (a dropped field here would
-		// mean a remote create with a template silently drops it — the
-		// LIA-221 law, same class as the paths field above).
-		Template string `json:"template,omitempty"`
-		// Risk — the risk level (M13, LIA-575): the LIA-221 law again —
-		// a dropped field here would mean a remote create with a
-		// declared risk silently drops it (the level never reaches the
-		// gate).
-		Risk string `json:"risk,omitempty"`
-	}{
+// remoteCreateBody — the wire body of POST /api/v1/boards/{key}/tasks:
+// the Remote client's mirror of the server's createTaskBody
+// (internal/api/rest.go). Named (not anonymous) because Children
+// recurses (LIA-450): a tree of child bodies created in the SAME
+// transaction as the root, keys assigned depth-first.
+//
+// LIA-221 law: every field the server accepts at create must be carried
+// here — a dropped field means a remote create silently loses the
+// declaration (paths LIA-127, artifacts LIA-504, steps PR 1, recurrence
+// LIA-452, children LIA-450 — the recurring class; the last two are
+// LIA-1217).
+type remoteCreateBody struct {
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	Priority    *int     `json:"priority,omitempty"`
+	Reviewer    string   `json:"reviewer,omitempty"`
+	Labels      []string `json:"labels,omitempty"`
+	// Paths — the declared scope (M11, LIA-127): the REST face
+	// accepts it at creation, so the remote client must carry it
+	// (a dropped field here meant remote `task add --path` silently
+	// created unscoped rows — LIA-221).
+	Paths []string `json:"paths,omitempty"`
+	// Artifacts — the deliverables declared at creation (LIA-504):
+	// the same LIA-221 law — a dropped field here means a remote
+	// create with a declared artifact silently drops it (the
+	// review-row immunity never reaches the row).
+	Artifacts []model.Artifact `json:"artifacts,omitempty"`
+	// Steps — the checklist (the steps feature, PR 1): the same
+	// LIA-221 law — a dropped field here means a remote create
+	// with a declared checklist silently drops it (the row is
+	// created without the checklist; the agent's declaration
+	// never reaches the row).
+	Steps     []model.Step `json:"steps,omitempty"`
+	Parent    string       `json:"parent,omitempty"`
+	BlockedBy []string     `json:"blocked_by,omitempty"`
+	Status    string       `json:"status,omitempty"`
+	// Due — the schedule (LIA-248), the wire string of spec.Due.
+	Due *string `json:"due,omitempty"`
+	// Template — the template name (M13, LIA-457): the server resolves
+	// it, so the client carries the name (a dropped field here would
+	// mean a remote create with a template silently drops it — the
+	// LIA-221 law, same class as the paths field above).
+	Template string `json:"template,omitempty"`
+	// Risk — the risk level (M13, LIA-575): the LIA-221 law again —
+	// a dropped field here would mean a remote create with a
+	// declared risk silently drops it (the level never reaches the
+	// gate).
+	Risk string `json:"risk,omitempty"`
+	// Recurrence — the engine-native recurrence declaration (LIA-452):
+	// the LIA-221 law — a dropped field here means a remote create
+	// with a declared recurrence silently drops it (the row is created
+	// without the declaration and the spawner never arms; the
+	// validation never sees it either — a silent drop, never a
+	// refusal). The object {period, until|count}; nil = no declaration
+	// (byte-for-byte today's wire). Validated on write; creation-time
+	// only.
+	Recurrence *model.Recurrence `json:"recurrence,omitempty"`
+	// Children (LIA-450): the atomic multi-row create — a tree of
+	// child bodies created in the SAME transaction as the root
+	// (all-or-nothing), keys assigned depth-first. The LIA-221 law:
+	// a dropped field here means a remote create with a declared tree
+	// silently creates the root alone (the children never exist).
+	Children []remoteCreateBody `json:"children,omitempty"`
+}
+
+// specToCreateBody — the recursive spec-to-body mapper (LIA-1217): the
+// children tree recurses (a child's parent is its containing node; the
+// server assigns the keys depth-first). dueIn maps spec.Due; Priority
+// keeps the != 0 wire law (0 = absent, the face default applies).
+func specToCreateBody(spec model.TaskSpec) remoteCreateBody {
+	b := remoteCreateBody{
 		Title: spec.Title, Description: spec.Description,
 		Reviewer: spec.Reviewer, Labels: spec.Labels,
 		Paths: spec.Paths, Artifacts: spec.Artifacts,
 		Steps:  spec.Steps,
 		Parent: spec.Parent, BlockedBy: spec.BlockedBy, Status: spec.Status,
 		Due: dueIn(spec.Due), Template: spec.Template, Risk: spec.Risk,
+		Recurrence: spec.Recurrence,
 	}
 	if spec.Priority != 0 {
 		p := spec.Priority
-		body.Priority = &p
+		b.Priority = &p
 	}
+	for _, ch := range spec.Children {
+		b.Children = append(b.Children, specToCreateBody(ch))
+	}
+	return b
+}
+
+// CreateTask — POST /api/v1/boards/{key}/tasks.
+func (c *Remote) CreateTask(ctx context.Context, board string, spec model.TaskSpec, actor string) (*model.Task, error) {
+	c.agent = c.withActor(c.agent, actor)
+	defer func(old string) { c.agent = old }(c.agent)
 	var out model.Task
-	if err := c.do(ctx, http.MethodPost, "/api/v1/boards/"+url.PathEscape(board)+"/tasks", body, &out); err != nil {
+	if err := c.do(ctx, http.MethodPost, "/api/v1/boards/"+url.PathEscape(board)+"/tasks", specToCreateBody(spec), &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
