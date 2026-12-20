@@ -207,6 +207,11 @@ type createTaskBody struct {
 	// the engine validates the shape (a malformed step = the create is
 	// refused), empty = no checklist (byte-for-byte today's row).
 	Steps []model.Step `json:"steps,omitempty"`
+	// Ordered — the ordered-container flag: when true, a child created
+	// under this row is auto-blocked on the newest existing sibling, so
+	// the children run one at a time in creation order. absent/false =
+	// unordered (byte-for-byte today). Creation-time only.
+	Ordered bool `json:"ordered,omitempty"`
 	// Children (LIA-450): the atomic multi-row create — a tree of child
 	// rows created in the SAME transaction as the root (all-or-nothing).
 	// A child's parent is its CONTAINING NODE (the tree position is the
@@ -684,6 +689,7 @@ func specFromCreateBody(b createTaskBody) (model.TaskSpec, error) {
 		Recurrence:  b.Recurrence,
 		Risk:        b.Risk,
 		Steps:       b.Steps,
+		Ordered:     b.Ordered,
 	}
 	if b.Due != nil {
 		d, err := logic.ParseDue(*b.Due)

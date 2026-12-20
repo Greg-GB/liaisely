@@ -417,11 +417,15 @@ policy).
 | `reviewer` | none | enables the review gate on the row |
 | `labels` | none | the capability-routing + attention labels |
 | `paths` | none (the default scope: the whole repo minus the protected trio) | the declared scope for scope drift |
+| `artifacts` | none | the deliverables declared at creation — a kind="pr" artifact makes the row immune to the auto-link's create-only upsert (the review row declares the PR it reviews) |
 | `parent` | none | the parent task key (the container) |
 | `blocked_by` | none | the initial blockers (a row with open blockers is not claimable) |
 | `ordered` | false | the ordered-container flag: creating a child auto-blocks it on the newest existing sibling |
 | `due` | unscheduled | the task's own schedule (RFC3339 instant); past due + active role = the attention sweep's due mark |
+| `template` | none | the task template name — the engine resolves it and the skeleton fills the fields the body leaves empty; an explicit field wins over the template |
 | `recurrence` | none | the engine-native recurrence declaration: `{period, until\|count}` — a positive duration plus EXACTLY ONE of an RFC3339 instant or a positive run count; creation-time only; on an opted-in board the engine spawns the due runs as children of the row (the `task-recurred` reflex event); absent = today's row, byte-for-byte |
+| `risk` | low | the risk level — `low`, `medium`, or `high`; absent = the low behavior; the engine validates it (anything else refuses the create) |
+| `steps` | none | the checklist declared at creation — an ordered list of {text, state} steps (state: pending, done, or cancelled); the engine validates the shape (a malformed step refuses the create) |
 | `a2a_id` | none | the A2A task UUID join (the A2A face only) |
 
 ### Row fields and their write class
