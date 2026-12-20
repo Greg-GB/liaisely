@@ -228,6 +228,29 @@ def test_resolve_build_id_from_repo():
     assert not bid.endswith("+dev") or os.environ.get("LIAISELY_NO_VCS")
 
 
+def test_resolve_build_id_linked_worktree(tmp_path):
+    # LIA-1087: a linked worktree on a BRANCH checkout must stamp the HEAD
+    # sha — the worktree's gitdir carries its HEAD, but the loose ref lives
+    # in the common dir, so _vcs_stamp must resolve refs through commondir.
+    import subprocess
+    repo = HERE.parent
+    wt = tmp_path / "wt"
+    branch = f"lia-1087-fixture-{os.getpid()}"
+    subprocess.run(["git", "worktree", "add", "-b", branch, str(wt), "HEAD"],
+                   cwd=repo, check=True, capture_output=True)
+    try:
+        head = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"],
+                              check=True, capture_output=True,
+                              text=True).stdout.strip()
+        bid = receipts.resolve_build_id("hermes-watcher", wt / "hermes")
+        assert bid.endswith("+" + head[:12])
+    finally:
+        subprocess.run(["git", "worktree", "remove", "--force", str(wt)],
+                       cwd=repo, capture_output=True)
+        subprocess.run(["git", "branch", "-D", branch],
+                       cwd=repo, capture_output=True)
+
+
 def test_resolve_build_id_degrades_to_dev():
     d = Path(os.environ.get("TMPDIR", "/tmp")) / "no-vcs-build-id-test"
     d.mkdir(exist_ok=True)

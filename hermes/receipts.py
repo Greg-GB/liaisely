@@ -209,8 +209,9 @@ def render_digest(agent: str, day: str, receipts: list, surfacing: dict,
 def _vcs_stamp(root: Path) -> str:
     """The HEAD sha (12 chars) of the repo at ``root``, or "" when
     unreadable. A worktree (or submodule) pointer (``gitdir: <path>``) is
-    honored; a detached HEAD carries the sha itself; loose refs first,
-    then packed-refs."""
+    honored — a linked worktree's own gitdir carries its HEAD, while the
+    refs (loose and packed) resolve through its ``commondir``; a detached
+    HEAD carries the sha itself; loose refs first, then packed-refs."""
     git_path = root / ".git"
     try:
         if git_path.is_file():
@@ -228,12 +229,23 @@ def _vcs_stamp(root: Path) -> str:
     if not ref:
         return head[:12] if head else ""  # detached: HEAD carries the sha
     ref_name = ref.group(1).strip()
+    # A linked worktree's gitdir holds the per-worktree HEAD, but the refs
+    # live in the common dir (LIA-1087): commondir is one line, relative to
+    # gitdir. No commondir (full checkout, submodule) — refs are in gitdir.
+    refdir = gitdir
     try:
-        return (gitdir / ref_name).read_text().strip()[:12]
+        cd = (gitdir / "commondir").read_text().strip()
+        if cd:
+            cp = Path(cd)
+            refdir = cp if cp.is_absolute() else (gitdir / cp).resolve()
+    except OSError:
+        pass
+    try:
+        return (refdir / ref_name).read_text().strip()[:12]
     except OSError:
         pass  # loose ref gone (packed or pruned) — packed-refs
     try:
-        for line in (gitdir / "packed-refs").read_text().split("\n"):
+        for line in (refdir / "packed-refs").read_text().split("\n"):
             parts = line.strip().split()
             if len(parts) == 2 and parts[1] == ref_name:
                 return parts[0][:12]
