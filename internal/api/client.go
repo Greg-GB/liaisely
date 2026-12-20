@@ -646,6 +646,7 @@ func specToCreateBody(spec model.TaskSpec) createTaskBody {
 		Recurrence:  spec.Recurrence,
 		Risk:        spec.Risk,
 		Steps:       spec.Steps,
+		Ordered:     spec.Ordered,
 	}
 	if spec.Priority != 0 {
 		p := spec.Priority
