@@ -466,6 +466,14 @@ func ListSnapshot(ctx context.Context, db Queryer, board string, f TaskFilter) (
 		q += ` AND status = ?`
 		args = append(args, f.Status)
 	}
+	if len(f.StatusNotIn) > 0 {
+		// The terminal-row exclusion (LIA-1270): pushed into the query
+		// (not a post-filter) so the cursor pagination stays correct.
+		q += ` AND status NOT IN (` + strings.Repeat("?,", len(f.StatusNotIn)-1) + `?)`
+		for _, s := range f.StatusNotIn {
+			args = append(args, s)
+		}
+	}
 	if f.Assignee != "" {
 		q += ` AND assignee = ?`
 		args = append(args, f.Assignee)

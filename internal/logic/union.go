@@ -84,7 +84,17 @@ func (c *Core) ListTasksUnion(ctx context.Context, caller string, f model.TaskFi
 	// law as the per-board list face, one query per board).
 	var all []*store.TaskRow
 	for _, br := range reachable {
-		rows, err := store.ListSnapshot(ctx, c.db, br.Key, f)
+		fb := f
+		if f.OpenOnly {
+			// The open-only default (LIA-1270), per board: each board's
+			// end-role set comes from its OWN workflow.
+			terminal, err := c.terminalStatuses(ctx, br.Key)
+			if err != nil {
+				return nil, model.Internalf("list %s: %v", br.Key, err)
+			}
+			fb.StatusNotIn = appendStatusNotIn(f.StatusNotIn, terminal)
+		}
+		rows, err := store.ListSnapshot(ctx, c.db, br.Key, fb)
 		if err != nil {
 			return nil, model.Internalf("list %s: %v", br.Key, err)
 		}
