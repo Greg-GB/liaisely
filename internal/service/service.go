@@ -233,6 +233,12 @@ type Service interface {
 	// PatchTask applies field updates (priority/reviewer/labels) and/or a
 	// status change, with mandatory optimistic concurrency.
 	PatchTask(ctx context.Context, board, key string, p logic.TaskPatch, ifVersion *int, actor string) (*model.Task, error)
+	// Batch applies an ordered list of calls (create/patch/move/done/
+	// comment) in ONE write transaction, all-or-nothing: the first failing
+	// call rolls the whole batch back (nothing committed, published, or
+	// re-routed). Every call runs the single paths' own transaction law;
+	// the error names the failing call and keeps its code.
+	Batch(ctx context.Context, board string, calls []logic.BatchCall, actor string) ([]logic.BatchResult, error)
 	// Unblock returns a blocked task to the status it was blocked from. The
 	// optional note rides the unblock transition event (why the row
 	// re-armed); "" leaves the event as before.
@@ -646,6 +652,10 @@ func (s *Core) SubtreeMove(ctx context.Context, board, rootKey, to, note, actor 
 
 func (s *Core) PatchTask(ctx context.Context, board, key string, p logic.TaskPatch, ifVersion *int, actor string) (*model.Task, error) {
 	return s.c.PatchTask(ctx, board, key, p, ifVersion, actor)
+}
+
+func (s *Core) Batch(ctx context.Context, board string, calls []logic.BatchCall, actor string) ([]logic.BatchResult, error) {
+	return s.c.Batch(ctx, board, calls, actor)
 }
 
 func (s *Core) Unblock(ctx context.Context, board, key, note string, ifVersion *int, actor string) (*model.Task, error) {

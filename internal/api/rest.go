@@ -88,6 +88,9 @@ func registerREST(mux *http.ServeMux, s *Server) {
 	boardMux.HandleFunc("POST /api/v1/boards/{key}/documents", s.createDocument)
 	boardMux.HandleFunc("GET /api/v1/boards/{key}/documents", s.listDocuments)
 	boardMux.HandleFunc("GET /api/v1/boards/{key}/documents/search", s.searchDocuments) // LIA-679 (phase 2)
+	// The batch write face: an ordered call list in ONE write transaction
+	// (all-or-nothing) — the multi-step submission surface.
+	boardMux.HandleFunc("POST /api/v1/boards/{key}/batch", s.batch)
 	boardMux.HandleFunc("GET /api/v1/boards/{key}/documents/{dockey}", s.getDocument)
 	boardMux.HandleFunc("PATCH /api/v1/boards/{key}/documents/{dockey}", s.updateDocument)
 	boardMux.HandleFunc("POST /api/v1/boards/{key}/documents/{dockey}/transfer", s.transferDocument)
@@ -796,6 +799,35 @@ func (s *Server) patchTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, t)
+}
+
+// batchBody — the batch write request: the ordered call list (ops:
+// create, patch, move, done, comment), applied all-or-nothing in one
+// write transaction. A call's key may reference an earlier call's answer
+// ("$N.key"), and its if_version accepts an int or a "$N.version"
+// reference (the custom unmarshal on logic.BatchCall).
+type batchBody struct {
+	Calls []logic.BatchCall `json:"calls"`
+}
+
+// batch — POST /api/v1/boards/{key}/batch → {results}. The ordered calls
+// run in ONE write transaction: the first failing call rolls the whole
+// batch back (nothing committed, published, or re-routed), and the error
+// names the failing call and keeps its code. Same auth and workflow law
+// as the single paths — the batch face orchestrates them, it does not
+// bypass them.
+func (s *Server) batch(w http.ResponseWriter, r *http.Request) {
+	var body batchBody
+	if err := decodeJSON(r, &body); err != nil {
+		s.writeError(w, model.BadRequest("invalid JSON body: "+err.Error()))
+		return
+	}
+	results, err := s.svc.Batch(r.Context(), r.PathValue("key"), body.Calls, ctxAgent(r.Context()))
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
 }
 
 // nextTask — GET /api/v1/boards/{key}/tasks/next (superset) → task.

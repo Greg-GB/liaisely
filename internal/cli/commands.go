@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -30,11 +31,11 @@ func (a *App) routerHelp() int {
 
 // taskSubs — cmdTask's subcommands (keep in sync with its switch; the
 // suggestion pool for an unknown task subcommand, LIA-704).
-var taskSubs = []string{"add", "list", "search", "get", "delete", "claim", "move", "patch", "comment", "comments", "block", "unblock", "release", "approve", "reject", "pr", "why"}
+var taskSubs = []string{"add", "list", "search", "get", "delete", "claim", "move", "batch", "patch", "comment", "comments", "block", "unblock", "release", "approve", "reject", "pr", "why"}
 
 func (a *App) cmdTask(args []string) int {
 	if len(args) == 0 {
-		return a.usageFail("task: need a subcommand (add|list|search|get|delete|claim|move|patch|comment|comments|block|unblock|release|approve|reject|pr|why)")
+		return a.usageFail("task: need a subcommand (add|list|search|get|delete|claim|move|batch|patch|comment|comments|block|unblock|release|approve|reject|pr|why)")
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -54,6 +55,8 @@ func (a *App) cmdTask(args []string) int {
 		return a.cmdTaskClaim(rest)
 	case "move":
 		return a.cmdTaskMove(rest)
+	case "batch":
+		return a.cmdTaskBatch(rest)
 	case "patch":
 		return a.cmdTaskPatch(rest)
 	case "comment":
@@ -709,6 +712,53 @@ func (a *App) cmdTaskPatch(args []string) int {
 		return a.fail(err)
 	}
 	return a.emit(t)
+}
+
+// cmdTaskBatch — the batch write face: an ordered call list in ONE write
+// transaction, all-or-nothing. The calls ride the engine's tagged
+// BatchCall wire form; "$N.key"/"$N.version" reference an earlier call's
+// answer. --calls - reads the list from stdin.
+func (a *App) cmdTaskBatch(args []string) int {
+	fs := flag.NewFlagSet("task batch", flag.ContinueOnError)
+	db := fs.String("db", defaultDB, "local DB file")
+	board := fs.String("board", "", "board key")
+	agent := fs.String("agent", "", "identity")
+	callsJSON := fs.String("calls", "",
+		`the ordered call list JSON: [{"op":"create","spec":{"title":"..."}},...] — ops: create, patch, move, done, comment; "$N.key"/"$N.version" reference an earlier call's answer; "-" reads stdin`)
+	if err := parseInterleaved(fs, args); err != nil {
+		return parseExit(err)
+	}
+	if fs.NArg() != 0 || *callsJSON == "" {
+		a.failf(model.CodeBadRequest,
+			`task batch: --calls <json> (the ordered call list; "-" for stdin) — ops: create, patch, move, done, comment`)
+		return 1
+	}
+	raw := []byte(*callsJSON)
+	if *callsJSON == "-" {
+		b, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			a.failf(model.CodeBadRequest, "calls: reading stdin: %v", err)
+			return 1
+		}
+		raw = b
+	}
+	var calls []logic.BatchCall
+	if err := json.Unmarshal(raw, &calls); err != nil {
+		a.failf(model.CodeBadRequest, "calls: invalid JSON: %v", err)
+		return 1
+	}
+	if err := a.open(*db); err != nil {
+		return a.fail(err)
+	}
+	key, err := a.resolveBoard(*board)
+	if err != nil {
+		return a.fail(err)
+	}
+	results, err := a.Svc.Batch(ctx(), key, calls, resolveAgent(*agent))
+	if err != nil {
+		return a.fail(err)
+	}
+	return a.emit(results)
 }
 
 func (a *App) cmdTaskComment(args []string) int {

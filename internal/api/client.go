@@ -1031,6 +1031,25 @@ func (c *Remote) patch(ctx context.Context, board, key string, p logic.TaskPatch
 	return &out, nil
 }
 
+// Batch — POST /api/v1/boards/{key}/batch (all-or-nothing). The calls
+// ride the engine's tagged BatchCall wire form (the same type the server
+// decodes); "$N.key"/"$N.version" references resolve server-side, in
+// order, inside the one transaction.
+func (c *Remote) Batch(ctx context.Context, board string, calls []logic.BatchCall, actor string) ([]logic.BatchResult, error) {
+	c.agent = c.withActor(c.agent, actor)
+	defer func(old string) { c.agent = old }(c.agent)
+	body := struct {
+		Calls []logic.BatchCall `json:"calls"`
+	}{Calls: calls}
+	var out struct {
+		Results []logic.BatchResult `json:"results"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/api/v1/boards/"+url.PathEscape(board)+"/batch", body, &out); err != nil {
+		return nil, err
+	}
+	return out.Results, nil
+}
+
 // verifyWriteReadBack re-reads the row after a 200 write and refuses the
 // write when the durable store does not back it (M14, LIA-615, the
 // ghost-write class). The 2026-11-27 lost done write returned a success
