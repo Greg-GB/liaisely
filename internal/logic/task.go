@@ -588,98 +588,108 @@ func (c *Core) AddComment(ctx context.Context, board, key, body, at, actor strin
 			return err
 		}
 		now := c.clock.Now()
-		if err := c.touchAgentTx(ctx, tx, board, actor, now); err != nil {
-			return err
-		}
-		if _, err := c.reapClaimsTx(ctx, tx, b, wf, now, &seqs); err != nil {
-			return err
-		}
-		t, err := store.GetTaskByBoardKey(ctx, tx, board, key)
-		if err != nil {
-			return model.Internalf("load task: %v", err)
-		}
-		if t == nil {
-			return taskNotFound(board, key)
-		}
-		// Claim heartbeat (LIA-9): the claim TTL exists to detect a worker
-		// who stopped. A comment by the task's current assignee, while the
-		// task is in the active role, is evidence of work — refresh the
-		// TTL so an actively worked task is never released under its
-		// worker. Non-assignee comments never touch the claim, and tasks
-		// outside the active role have no claim TTL to refresh (reap
-		// targets Claim.To only). Re-claiming (the move path) remains the
-		// other explicit heartbeat.
-		if t.Assignee != "" && t.Assignee == actor && t.Status == wf.Claim.To {
-			if err := store.TouchClaimExpiry(ctx, tx, t.ID, claimTTL(wf, now)); err != nil {
-				return model.Internalf("refresh claim: %v", err)
-			}
-		}
-		id, err := store.AddComment(ctx, tx, t.ID, actor, body, at, now)
-		if err != nil {
-			return model.Internalf("add comment: %v", err)
-		}
-		seq, err := c.appendEventTx(ctx, tx, b, t.ID, string(model.EventCommented), actor,
-			map[string]any{"comment_id": id}, now)
-		if err != nil {
-			return err
-		}
-		seqs = append(seqs, seq)
-		if at != "" {
-			seq, err = c.appendEventTx(ctx, tx, b, t.ID, string(model.EventMentioned), actor,
-				map[string]any{"at": at, "comment_id": id}, now)
-			if err != nil {
-				return err
-			}
-			seqs = append(seqs, seq)
-			if c.obs != nil {
-				c.obs.OnMention(at)
-			}
-		}
-		// The failing-wake audit trail (M13, LIA-348, the mark retired
-		// by LIA-713): a mention that resolves to no agent (and no
-		// account) in the board's scope goes nowhere — the wake is
-		// silent. The comment is NOT refused (a typo in a mention must
-		// not break the comment); the unresolved names leave ONE
-		// durable mention-unresolved event, the audit trail of the
-		// failed wake (autonomy design §4b). The event carries no
-		// attention mark: an unresolved name is unresolvable history,
-		// not a pending decision (the mark's law — a halt signal an
-		// actor can resolve — does not reach a name no live actor can
-		// resolve). Resolved mentions stay byte-for-byte on today's
-		// wake path (no event, no mark).
-		if names := mentionNames(at, body); len(names) > 0 {
-			isResolved, err := boardMentionResolver(ctx, tx, board)
-			if err != nil {
-				return model.Internalf("list roster: %v", err)
-			}
-			var unresolved []string
-			for _, n := range names {
-				if !isResolved(n) {
-					unresolved = append(unresolved, n)
-				}
-			}
-			if len(unresolved) > 0 {
-				seq, err = c.appendEventTx(ctx, tx, b, t.ID,
-					string(model.EventMentionUnresolved), actor,
-					map[string]any{"names": unresolved, "comment_id": id}, now)
-				if err != nil {
-					return err
-				}
-				seqs = append(seqs, seq)
-			}
-		}
-		var atPtr *string
-		if at != "" {
-			atPtr = &at
-		}
-		out = &model.Comment{ID: id, CommentSeq: id, Task: key, Author: actor, Body: body, At: atPtr, CreatedAt: now}
-		return nil
+		var callErr error
+		out, callErr = c.addCommentTx(ctx, tx, b, wf, board, key, body, at, actor, now, &seqs)
+		return callErr
 	})
 	if err != nil {
 		return nil, err
 	}
 	c.publishAfterCommit(ctx, seqs)
 	return out, nil
+}
+
+// addCommentTx applies the comment inside the caller's transaction: the
+// AddComment body, extracted so the batch face can run comments in ONE
+// transaction (all-or-nothing). The entry keeps the body-bound checks and
+// the post-commit publish; the laws the body enforces are unchanged — the
+// batch and the single path run the same code.
+func (c *Core) addCommentTx(ctx context.Context, tx *sql.Tx, b *store.BoardRow, wf *model.Workflow, board, key, body, at, actor string, now time.Time, seqs *[]int64) (*model.Comment, error) {
+	if err := c.touchAgentTx(ctx, tx, board, actor, now); err != nil {
+		return nil, err
+	}
+	if _, err := c.reapClaimsTx(ctx, tx, b, wf, now, seqs); err != nil {
+		return nil, err
+	}
+	t, err := store.GetTaskByBoardKey(ctx, tx, board, key)
+	if err != nil {
+		return nil, model.Internalf("load task: %v", err)
+	}
+	if t == nil {
+		return nil, taskNotFound(board, key)
+	}
+	// Claim heartbeat (LIA-9): the claim TTL exists to detect a worker
+	// who stopped. A comment by the task's current assignee, while the
+	// task is in the active role, is evidence of work — refresh the
+	// TTL so an actively worked task is never released under its
+	// worker. Non-assignee comments never touch the claim, and tasks
+	// outside the active role have no claim TTL to refresh (reap
+	// targets Claim.To only). Re-claiming (the move path) remains the
+	// other explicit heartbeat.
+	if t.Assignee != "" && t.Assignee == actor && t.Status == wf.Claim.To {
+		if err := store.TouchClaimExpiry(ctx, tx, t.ID, claimTTL(wf, now)); err != nil {
+			return nil, model.Internalf("refresh claim: %v", err)
+		}
+	}
+	id, err := store.AddComment(ctx, tx, t.ID, actor, body, at, now)
+	if err != nil {
+		return nil, model.Internalf("add comment: %v", err)
+	}
+	seq, err := c.appendEventTx(ctx, tx, b, t.ID, string(model.EventCommented), actor,
+		map[string]any{"comment_id": id}, now)
+	if err != nil {
+		return nil, err
+	}
+	*seqs = append(*seqs, seq)
+	if at != "" {
+		seq, err = c.appendEventTx(ctx, tx, b, t.ID, string(model.EventMentioned), actor,
+			map[string]any{"at": at, "comment_id": id}, now)
+		if err != nil {
+			return nil, err
+		}
+		*seqs = append(*seqs, seq)
+		if c.obs != nil {
+			c.obs.OnMention(at)
+		}
+	}
+	// The failing-wake audit trail (M13, LIA-348, the mark retired
+	// by LIA-713): a mention that resolves to no agent (and no
+	// account) in the board's scope goes nowhere — the wake is
+	// silent. The comment is NOT refused (a typo in a mention must
+	// not break the comment); the unresolved names leave ONE
+	// durable mention-unresolved event, the audit trail of the
+	// failed wake (autonomy design §4b). The event carries no
+	// attention mark: an unresolved name is unresolvable history,
+	// not a pending decision (the mark's law — a halt signal an
+	// actor can resolve — does not reach a name no live actor can
+	// resolve). Resolved mentions stay byte-for-byte on today's
+	// wake path (no event, no mark).
+	if names := mentionNames(at, body); len(names) > 0 {
+		isResolved, err := boardMentionResolver(ctx, tx, board)
+		if err != nil {
+			return nil, model.Internalf("list roster: %v", err)
+		}
+		var unresolved []string
+		for _, n := range names {
+			if !isResolved(n) {
+				unresolved = append(unresolved, n)
+			}
+		}
+		if len(unresolved) > 0 {
+			seq, err = c.appendEventTx(ctx, tx, b, t.ID,
+				string(model.EventMentionUnresolved), actor,
+				map[string]any{"names": unresolved, "comment_id": id}, now)
+			if err != nil {
+				return nil, err
+			}
+			*seqs = append(*seqs, seq)
+		}
+	}
+	var atPtr *string
+	if at != "" {
+		atPtr = &at
+	}
+	return &model.Comment{ID: id, CommentSeq: id, Task: key, Author: actor, Body: body, At: atPtr, CreatedAt: now}, nil
 }
 
 // GetTask returns the task context pack: task + last 20 comments + last 20

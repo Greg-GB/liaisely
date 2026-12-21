@@ -2362,58 +2362,59 @@ type Recurrence struct {
 // the defaults (title required; priority default 2; status default the
 // board's start role) — the engine validates what it is given.
 type TaskSpec struct {
-	Title       string
-	Description string
-	Priority    int
-	Reviewer    string
-	Labels      []string
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	Priority    int      `json:"priority,omitempty"`
+	Reviewer    string   `json:"reviewer,omitempty"`
+	Labels      []string `json:"labels,omitempty"`
 	// Risk — the risk level declared at creation (LIA-575): "",
 	// "low", "medium", or "high"; the engine validates it (anything
 	// else = a named refusal — the row is not created).
-	Risk string
+	Risk string `json:"risk,omitempty"`
 	// Steps — the checklist declared at creation (the steps feature,
 	// PR 1): an ordered list of {text, state}; the engine validates
 	// the shape on write (a malformed step is a named refusal — the
 	// row is not created), empty = no checklist (byte-for-byte
 	// today's row).
-	Steps []Step
+	Steps []Step `json:"steps,omitempty"`
 	// Paths — the scope drift's declared scope (M11, LIA-127,
 	// docs/llm-surfaces.md §2 fear 3): the repo-relative path globs
 	// the task's work may touch. Validated on write (internal/scope);
 	// empty = the default scope (the whole repo minus the protected trio).
-	Paths []string
+	Paths []string `json:"paths,omitempty"`
 	// Artifacts — the deliverables declared at creation (the auto-link
 	// clobber, LIA-504): validated through the patch-surface law
 	// (ValidateArtifacts) and stored with the row. A row created with a
 	// kind="pr" artifact is immune to the auto-link's create-only
 	// upsert — the citation-driven writer leaves it exactly as is.
 	// The cross-review row declares the PR it reviews at creation.
-	Artifacts []Artifact
-	Parent    string // parent task key
-	BlockedBy []string
-	Status    string
+	Artifacts    []Artifact `json:"artifacts,omitempty"`
+	Parent       string     `json:"parent,omitempty"` // parent task key
+	BlockedBy    []string   `json:"blocked_by,omitempty"`
+	Status       string     `json:"status,omitempty"`
 	// Ordered — the ordered-container flag (M13, LIA-342): when true,
 	// creating a child of this task auto-blocks it on the newest existing
 	// sibling. Default false (no auto-blockers, byte-for-byte today).
-	Ordered bool
+	Ordered bool `json:"ordered,omitempty"`
 	// Template — the task template name (M13, LIA-457): the engine's
 	// CreateTask resolves it (the CLI's lookup order: the operator
 	// directory, the per-board directory, the built-ins) and the skeleton
 	// fills the fields the spec leaves empty — an explicit spec field wins
 	// over the template. Unknown or ill-shaped = a named refusal. The CLI
 	// face resolves at the face instead (the flag) and never sets this.
-	Template string
+	Template string `json:"template,omitempty"`
 	// A2AID, when set, stamps the task row with the A2A task UUID (§18.5):
 	// the A2A face passes its id space at creation so both id spaces
 	// resolve from the board row (board read finds the A2A side, the A2A
-	// store finds the board side).
-	A2AID string
+	// store finds the board side). Not wire-settable on the batch create
+	// (the A2A face's private id space): json:"-".
+	A2AID string `json:"-"`
 	// Due — the task's own schedule (LIA-248): nil = unscheduled.
-	Due *time.Time
+	Due *time.Time `json:"due,omitempty"`
 	// Recurrence — the engine-native recurrence declaration (LIA-452):
 	// nil = no declaration = today's row, byte-for-byte. Validated on
 	// write; creation-time only (the patch surface never carries it).
-	Recurrence *Recurrence
+	Recurrence *Recurrence `json:"recurrence,omitempty"`
 	// Children — the atomic multi-row create (LIA-450): a tree of child
 	// specs created in the SAME transaction as the root (all-or-nothing).
 	// A child's parent is its containing node (the tree position is the
@@ -2424,7 +2425,7 @@ type TaskSpec struct {
 	// so an in-tree blocker is legal (the tree can express its own run
 	// order); a missing out-of-tree key is the usual refusal. A spec
 	// without children is a single create, byte-for-byte.
-	Children []TaskSpec
+	Children []TaskSpec `json:"children,omitempty"`
 }
 
 // ErrorBody is the canonical error envelope payload (§18.2).

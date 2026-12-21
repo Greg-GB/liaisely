@@ -40,52 +40,52 @@ import (
 // TaskPatch is the mutable subset of a task (see the file comment). Nil
 // pointers mean "not provided".
 type TaskPatch struct {
-	Status string
+	Status string `json:"status,omitempty"`
 	// Note carries the evidence/reason text for a status change: the done
 	// evidence (end role with requires_note) or the block reason (blocked
 	// role). Empty for field-only patches.
-	Note     string
-	Priority *int
-	Reviewer *string
-	Labels   *[]string
+	Note     string    `json:"note,omitempty"`
+	Priority *int      `json:"priority,omitempty"`
+	Reviewer *string   `json:"reviewer,omitempty"`
+	Labels   *[]string `json:"labels,omitempty"`
 	// Paths — the declared scope (M11, LIA-127, autonomy §2 fear 3): the
 	// repo-relative path globs the task's work may touch. Replaced whole;
 	// an empty list clears the declaration (back to the default scope).
 	// Validated on write (ValidatePaths); settable by the assignee only
 	// (non-assignee → NOT_ASSIGNEE), like artifacts.
-	Paths *[]string
+	Paths *[]string `json:"paths,omitempty"`
 	// Artifacts — the deliverable references (M8 D5, LIA-10). Replaced
 	// whole; an empty list clears them. Settable by the assignee only
 	// (non-assignee → NOT_ASSIGNEE).
-	Artifacts *[]model.Artifact
+	Artifacts *[]model.Artifact `json:"artifacts,omitempty"`
 	// Due — the task's own schedule (LIA-248): the wire form is an
 	// ISO-8601 (RFC3339) string. nil = unchanged; empty string = clear
 	// (back to unscheduled); any other value must parse or the patch is
 	// BAD_REQUEST. Settable like priority and reviewer (not
 	// assignee-only): scheduling is board data, not a claim on one's own
 	// work.
-	Due *string
+	Due *string `json:"due,omitempty"`
 	// Title / Description — the text amend (M13, LIA-345): nil =
 	// unchanged. Editable ONLY while the row is unclaimed (no assignee)
 	// and carries no artifacts — the moment a claim or an artifact
 	// lands, the text locks (the audit law: text an agent can read while
 	// working must not move under it). A provided empty title is
 	// BAD_REQUEST; an empty description clears it.
-	Title       *string
-	Description *string
+	Title       *string `json:"title,omitempty"`
+	Description *string `json:"description,omitempty"`
 	// Risk — the risk level (LIA-575): nil = unchanged, a non-nil
 	// pointer to "" clears it back to absent (the low behavior).
 	// Settable by the assignee only (the assignee declares the row's
 	// risk — a claim on its own work), like artifacts and paths;
 	// the engine validates the value on write (BAD_REQUEST otherwise).
-	Risk *string
+	Risk *string `json:"risk,omitempty"`
 	// Steps — the checklist (the steps feature, PR 1): nil = unchanged,
 	// a non-nil pointer to an empty list clears it (back to no
 	// checklist). Settable by the assignee only (the assignee declares
 	// the row's work shape), like artifacts, paths, and risk; the
 	// engine validates the shape on write (a malformed step is a named
 	// refusal, never silently dropped).
-	Steps *[]model.Step
+	Steps *[]model.Step `json:"steps,omitempty"`
 }
 
 // ParseDue parses the schedule's wire form (LIA-248): an ISO-8601
@@ -151,6 +151,49 @@ func (c *Core) PatchTask(ctx context.Context, board, key string, p TaskPatch, if
 	if ifVersion == nil {
 		return nil, model.BadRequest("version required (optimistic concurrency)")
 	}
+	due, err := c.validatePatch(ctx, board, p)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		out  *model.Task
+		seqs []int64
+	)
+	err = store.WriteTx(ctx, c.db, func(tx *sql.Tx) error {
+		b, wf, err := c.boardAndWorkflow(ctx, tx, board)
+		if err != nil {
+			return err
+		}
+		now := c.clock.Now()
+		var callErr error
+		out, callErr = c.patchTaskTx(ctx, tx, b, wf, board, key, p, ifVersion, actor, due, now, &seqs)
+		return callErr
+	})
+	if err != nil {
+		c.rejectEvent(ctx, board, key, actor, patchSummary(p), err)
+		return nil, err
+	}
+	c.publishAfterCommit(ctx, seqs)
+	// The routing's patch evaluation (R2): a patch that touches a fact
+	// the table reads (a label, a PR artifact, the reviewer — the
+	// owner's naming) re-evaluates the row; the no-churn law keeps an
+	// unchanged answer silent. A board with no routing is a no-op.
+	// A failure never fails the patch — the next evaluation retries.
+	if out != nil && (p.Labels != nil || p.Artifacts != nil || p.Reviewer != nil) {
+		if err := c.reevaluateRouting(ctx, board, key, "patch"); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+// validatePatch is the PatchTask entry's field validation, extracted so
+// the batch face runs the SAME checks before its transaction (the batch
+// validates every call up front — a bad call refuses the batch before any
+// gate runs). The if_version presence check stays at the entries (the
+// batch's if_version may be a "$N.version" reference, resolved inside the
+// transaction). Returns the parsed due instant (nil = unchanged/clear).
+func (c *Core) validatePatch(ctx context.Context, board string, p TaskPatch) (*time.Time, error) {
 	if p.Priority != nil && (*p.Priority < MinPriority || *p.Priority > MaxPriority) {
 		return nil, model.BadRequest("priority must be 0..5")
 	}
@@ -216,36 +259,7 @@ func (c *Core) PatchTask(ctx context.Context, board, key string, p TaskPatch, if
 			}
 		}
 	}
-	var (
-		out  *model.Task
-		seqs []int64
-	)
-	err := store.WriteTx(ctx, c.db, func(tx *sql.Tx) error {
-		b, wf, err := c.boardAndWorkflow(ctx, tx, board)
-		if err != nil {
-			return err
-		}
-		now := c.clock.Now()
-		var callErr error
-		out, callErr = c.patchTaskTx(ctx, tx, b, wf, board, key, p, ifVersion, actor, due, now, &seqs)
-		return callErr
-	})
-	if err != nil {
-		c.rejectEvent(ctx, board, key, actor, patchSummary(p), err)
-		return nil, err
-	}
-	c.publishAfterCommit(ctx, seqs)
-	// The routing's patch evaluation (R2): a patch that touches a fact
-	// the table reads (a label, a PR artifact, the reviewer — the
-	// owner's naming) re-evaluates the row; the no-churn law keeps an
-	// unchanged answer silent. A board with no routing is a no-op.
-	// A failure never fails the patch — the next evaluation retries.
-	if out != nil && (p.Labels != nil || p.Artifacts != nil || p.Reviewer != nil) {
-		if err := c.reevaluateRouting(ctx, board, key, "patch"); err != nil {
-			return out, err
-		}
-	}
-	return out, nil
+	return due, nil
 }
 
 // patchTaskTx applies the patch inside the caller's transaction: the
