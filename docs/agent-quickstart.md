@@ -13,7 +13,8 @@ exit 1).
 ## Setup (remote mode)
 
 Env: `LIAISELY_URL` (unset = local mode against `--db`, default `./liaisely.db`),
-`LIAISELY_TOKEN` (bearer), `LIAISELY_AGENT` (your name), `LIAISELY_BOARD` (key).
+`LIAISELY_TOKEN` (bearer), `LIAISELY_AGENT` (your name), `LIAISELY_BOARD` (key),
+`LIAISELY_BOARDS` (the watcher's watch list — comma-separated keys, e.g. `liaisely,cursus`).
 
 ## The work loop
 

@@ -118,7 +118,7 @@
  * board with no network and no real session host.
  */
 
-import { mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import os from "node:os";
@@ -222,6 +222,8 @@ export type Receipt = {
   at: string;
   /** the episode key (target|row). */
   episode: string;
+  /** the board the decision was made on (LIA-1243, multi-board watchers). */
+  board?: string;
   /** the event seq the decision was made on. */
   seq: number;
   verdict: ReceiptVerdict;
@@ -249,6 +251,8 @@ export type StartReceipt = {
   instance: string;
   pid: number;
   wakeFilter: "off" | "mention";
+  /** the boards this watcher holds (LIA-1243); absent = the legacy single/no-board shape. */
+  boards?: string[];
   build: string;
 };
 
@@ -268,6 +272,16 @@ export type WatcherOptions = {
   url: string;
   token: string;
   agent: string;
+  /**
+   * The boards to watch (LIA-1243): one feed per board — its own cursor,
+   * baseline flag, and backoff, polled by its own long-poll loop under the
+   * ONE leader lock, each registering its own (board, agent) channel.
+   * "boards" wins when non-empty; else the legacy single "board"; else the
+   * legacy no-board shape (one global feed, no channel registration — the
+   * pre-LIA-1243 behavior, preserved for back-compat).
+   */
+  boards?: string[];
+  /** @deprecated legacy single board — prefer "boards". */
   board?: string;
   /** injectable transport (tests stub the board). Defaults to global fetch. */
   fetch?: typeof fetch;
@@ -378,8 +392,11 @@ export type WatcherOptions = {
 export type Watcher = {
   start(): void;
   stop(): Promise<void>;
-  /** the current cursor (for tests / inspection). */
+  /** the current cursor (for tests / inspection): the max across feeds. */
   cursor(): number;
+  /** the per-board cursors (LIA-1243): board key -> cursor (the no-board
+   *  legacy feed is keyed "-"). */
+  cursors(): Record<string, number>;
   /** the number of sessions started so far (for tests / inspection). */
   sessionsStarted(): number;
   /** whether this instance holds the poller lock (the fan-out law). */
@@ -428,6 +445,23 @@ export function stateDirFor(stateDir: string | undefined, url: string): string {
   );
 }
 
+// The boards normalization (LIA-1243): "boards" wins when it carries at
+// least one usable entry; else the legacy single "board"; else the empty
+// list (the legacy no-board shape — one global feed). Trimmed, deduped,
+// non-strings dropped. The config layer is the strict gate (fail-closed);
+// this is the watcher's own defensive normalization for direct API users.
+export function normalizeBoards(boards?: string[], board?: string): string[] {
+  const out: string[] = [];
+  for (const b of boards ?? []) {
+    if (typeof b !== "string") continue;
+    const t = b.trim();
+    if (t && !out.includes(t)) out.push(t);
+  }
+  if (out.length) return out;
+  const one = (board ?? "").trim();
+  return one ? [one] : [];
+}
+
 export function loadCursor(dir: string, file: string): number | null {
   try {
     const n = JSON.parse(readFileSync(join(dir, file), "utf8"));
@@ -456,16 +490,20 @@ export function persistCursor(dir: string, file: string, cursor: number): void {
 // a torn write): the hook degrades to "no elected poller", never throws.
 export function readLockOwner(
   stateDir: string,
-): { pid?: number; instance?: string; at?: number } | null {
+): { pid?: number; instance?: string; boards?: string[]; at?: number } | null {
   try {
     const owner = JSON.parse(readFileSync(join(stateDir, "watcher.lock", "owner.json"), "utf8")) as {
       pid?: unknown;
       instance?: unknown;
+      boards?: unknown;
       at?: unknown;
     };
     return {
       pid: typeof owner.pid === "number" ? owner.pid : undefined,
       instance: typeof owner.instance === "string" ? owner.instance : undefined,
+      boards: Array.isArray(owner.boards)
+        ? (owner.boards as unknown[]).filter((b): b is string => typeof b === "string")
+        : undefined,
       at: typeof owner.at === "number" ? owner.at : undefined,
     };
   } catch {
@@ -699,13 +737,14 @@ export function createWatcher(opts: WatcherOptions): Watcher {
   const build = opts.build ?? "unknown";
   const emitReceipt = (
     r: Pick<Receipt, "episode" | "seq" | "verdict"> &
-      Partial<Pick<Receipt, "reason" | "ageMs" | "completed">>,
+      Partial<Pick<Receipt, "board" | "reason" | "ageMs" | "completed">>,
   ): void => {
     if (!opts.receiptSink) return;
     try {
       opts.receiptSink({
         at: new Date(now()).toISOString(),
         episode: r.episode,
+        ...(r.board !== undefined ? { board: r.board } : {}),
         seq: r.seq,
         verdict: r.verdict,
         ...(r.reason !== undefined ? { reason: r.reason } : {}),
@@ -723,12 +762,64 @@ export function createWatcher(opts: WatcherOptions): Watcher {
   // The restart law: a returning watcher resumes from its persisted
   // cursor; a fresh install (no file) baselines on its first successful
   // poll (see onePoll) so the board's history is never a wake source.
+  //
+  // Multi-board (LIA-1243): one FEED per watched board — its own cursor,
+  // baseline flag, and backoff, polled by its own loop under the ONE
+  // leader lock, registering its own (board, agent) channel. The cursor
+  // is a global seq position (the feed's last_seq is the global head), so
+  // the legacy single-cursor file is a valid starting position for EVERY
+  // board: the migration seeds each feed that lacks a per-board file from
+  // it, then renames the legacy file aside — one-shot, so a board added
+  // later baselines fresh instead of replaying from a stale legacy
+  // position. The cursor FILES are per board
+  // (watcher-cursor.<board>.json): torn-write isolation, and the same
+  // loadCursor/persistCursor helpers, unchanged. The no-board legacy
+  // shape keeps the legacy file name (its own cursor, back-compat).
   const stateDir = stateDirFor(opts.stateDir, opts.url);
-  const cursorFile = "watcher-cursor.json";
-  const stored = loadCursor(stateDir, cursorFile);
-  let cursor = stored ?? 0;
-  let baselined = stored !== null;
-  let backoff = backoffBaseMs;
+  const LEGACY_CURSOR_FILE = "watcher-cursor.json";
+  const boards = normalizeBoards(opts.boards, opts.board);
+  type Feed = {
+    board?: string;
+    cursorFile: string;
+    cursor: number;
+    baselined: boolean;
+    backoff: number;
+  };
+  const feeds: Feed[] = boards.length
+    ? boards.map((b) => ({
+        board: b,
+        cursorFile: `watcher-cursor.${encodeURIComponent(b)}.json`,
+        cursor: 0,
+        baselined: false,
+        backoff: backoffBaseMs,
+      }))
+    : [{ board: undefined, cursorFile: LEGACY_CURSOR_FILE, cursor: 0, baselined: false, backoff: backoffBaseMs }];
+  if (boards.length) {
+    const legacy = loadCursor(stateDir, LEGACY_CURSOR_FILE);
+    for (const f of feeds) {
+      if (loadCursor(stateDir, f.cursorFile) !== null) continue; // the per-board file wins
+      if (legacy !== null) {
+        f.cursor = legacy;
+        f.baselined = true;
+      }
+    }
+    if (legacy !== null) {
+      // One-shot: the legacy file is consumed by the migration. Best-effort
+      // — a failed rename retries on the next start; per-board files win
+      // meanwhile, so a retry can never re-seed over real state.
+      try {
+        renameSync(join(stateDir, LEGACY_CURSOR_FILE), join(stateDir, LEGACY_CURSOR_FILE + ".legacy"));
+      } catch {
+        /* best-effort */
+      }
+    }
+  } else {
+    const stored = loadCursor(stateDir, LEGACY_CURSOR_FILE);
+    if (stored !== null) {
+      feeds[0].cursor = stored;
+      feeds[0].baselined = true;
+    }
+  }
   let running = false;
   let stopped = false;
   let sessions = 0;
@@ -830,7 +921,10 @@ export function createWatcher(opts: WatcherOptions): Watcher {
     // Best-effort by design: the dir's MTIME is the liveness signal (the
     // heartbeat), the owner file is diagnosis (who holds it).
     try {
-      writeFileSync(join(lockPath, "owner.json"), JSON.stringify({ pid: process.pid, instance, at: now() }));
+      writeFileSync(
+        join(lockPath, "owner.json"),
+        JSON.stringify({ pid: process.pid, instance, boards, at: now() }),
+      );
       // The heartbeat must advance the DIRECTORY's mtime — the clock the
       // staleness check reads. Rewriting owner.json updates the FILE's
       // mtime only; a dir's mtime moves when its ENTRIES change. Without
@@ -905,17 +999,19 @@ export function createWatcher(opts: WatcherOptions): Watcher {
     }
     leader = true;
     writeOwner();
-    // The new leader resumes from the SHARED cursor: the file may have
+    // The new leader resumes from the SHARED cursors: the files may have
     // advanced while this instance idled as a follower (the leader owns
-    // it). Max, never backwards. The episode stamps are time-based, not
+    // them). Max, never backwards. The episode stamps are time-based, not
     // position-based, so they survive the handover: the stamped events
     // sit at or below the cursor the new leader resumes from, and a NEW
     // event for a stamped row is the window's to judge (still stamped →
     // no session; expired → a fresh episode).
-    const stored = loadCursor(stateDir, cursorFile);
-    if (stored !== null) {
-      cursor = Math.max(cursor, stored);
-      baselined = true;
+    for (const f of feeds) {
+      const stored = loadCursor(stateDir, f.cursorFile);
+      if (stored !== null) {
+        f.cursor = Math.max(f.cursor, stored);
+        f.baselined = true;
+      }
     }
     dbg({ lock: "acquired", instance }); // a steal logs "stolen" first, then this — both are true
     return true;
@@ -932,14 +1028,14 @@ export function createWatcher(opts: WatcherOptions): Watcher {
     }
   }
 
-  async function onePoll(): Promise<boolean> {
+  async function onePoll(f: Feed): Promise<boolean> {
     // Returns true on a successful fetch (even an empty batch — the
     // long-poll's normal heartbeat), false on any failure (the caller
     // backs off and retries).
     const longPollSec = Math.min(55, Math.floor(longPollMs / 1000));
     const qs =
-      (opts.board ? `board=${encodeURIComponent(opts.board)}&` : "") +
-      `since=${cursor}&timeout=${longPollSec}`;
+      (f.board ? `board=${encodeURIComponent(f.board)}&` : "") +
+      `since=${f.cursor}&timeout=${longPollSec}`;
     const headers: Record<string, string> = { Authorization: "Bearer " + opts.token };
     if (opts.agent) headers["X-Agent"] = opts.agent;
     let res: Response;
@@ -953,18 +1049,18 @@ export function createWatcher(opts: WatcherOptions): Watcher {
     if (!text) return true; // an empty 200 is a valid (idle) long-poll
     const batch: WakeBatch = JSON.parse(text);
     // A successful fetch resets the backoff (the board is reachable).
-    backoff = backoffBaseMs;
+    f.backoff = backoffBaseMs;
 
     const events = batch.items ?? [];
-    if (!baselined) {
+    if (!f.baselined) {
       // A fresh install's first successful poll: baseline to the feed
       // head and deliver nothing from this batch — it is history, not a
       // wake (the cold-replay spawn storm). The next poll is
       // since=head: only genuinely new events.
-      baselined = true;
-      cursor = nextCursor(cursor, batch.last_seq, events);
-      persistCursor(stateDir, cursorFile, cursor);
-      dbg({ baseline: true, cursor, events: events.length });
+      f.baselined = true;
+      f.cursor = nextCursor(f.cursor, batch.last_seq, events);
+      persistCursor(stateDir, f.cursorFile, f.cursor);
+      dbg({ board: f.board, baseline: true, cursor: f.cursor, events: events.length });
       return true;
     }
     // The wake filter (LIA-978), filter-FIRST: split the batch BEFORE
@@ -982,8 +1078,8 @@ export function createWatcher(opts: WatcherOptions): Watcher {
       suppressedCount += removed.length;
       for (const r of removed) {
         if (!suppressedKeys.includes(r.key)) suppressedKeys.push(r.key);
-        dbg({ skip: "filter", episode: r.key, seq: r.seq, filter: wakeFilter });
-        emitReceipt({ episode: r.key, seq: r.seq, verdict: "suppressed-filter", reason: `wake_filter=${wakeFilter}` });
+        dbg({ board: f.board, skip: "filter", episode: r.key, seq: r.seq, filter: wakeFilter });
+        emitReceipt({ board: f.board, episode: r.key, seq: r.seq, verdict: "suppressed-filter", reason: `wake_filter=${wakeFilter}` });
       }
     }
     const episodes = groupEpisodes(kept, batch.wakes, opts.agent);
@@ -1023,8 +1119,8 @@ export function createWatcher(opts: WatcherOptions): Watcher {
           // over two batches is one episode, and a routing echo is not a
           // wake. A skip is a PROCESSED event — the cursor may (and must)
           // advance past it.
-          dbg({ skip: "stamped", episode: key, seq, ageMs: now() - stamp, completed: done !== undefined });
-          emitReceipt({ episode: key, seq, verdict: "skipped-stamped", ageMs: now() - stamp, completed: done !== undefined });
+          dbg({ board: f.board, skip: "stamped", episode: key, seq, ageMs: now() - stamp, completed: done !== undefined });
+          emitReceipt({ board: f.board, episode: key, seq, verdict: "skipped-stamped", ageMs: now() - stamp, completed: done !== undefined });
           continue;
         }
         // Grace elapsed (or a failure's window elapsed): the episode is
@@ -1041,8 +1137,8 @@ export function createWatcher(opts: WatcherOptions): Watcher {
         // deliverer resolved). A failure path never reaches this line —
         // its stamp keeps the full window (retry throttle).
         completedAt.set(key, now());
-        dbg({ deliver: true, episode: key, seq });
-        emitReceipt({ episode: key, seq, verdict: "delivered" });
+        dbg({ board: f.board, deliver: true, episode: key, seq });
+        emitReceipt({ board: f.board, episode: key, seq, verdict: "delivered" });
       } catch (err) {
         // One attempt: the stamp keeps the re-fetch from double-starting
         // (a session may exist even though the deliverer failed), and the
@@ -1051,26 +1147,35 @@ export function createWatcher(opts: WatcherOptions): Watcher {
         // retry path; the context hook is the pull-side backstop until
         // then.
         allOk = false;
-        dbg({ deliver: false, episode: key, seq, error: String(err) });
-        emitReceipt({ episode: key, seq, verdict: "failed", reason: String(err) });
+        dbg({ board: f.board, deliver: false, episode: key, seq, error: String(err) });
+        emitReceipt({ board: f.board, episode: key, seq, verdict: "failed", reason: String(err) });
       }
     }
-    const newCursor = nextCursor(cursor, batch.last_seq, events);
-    if (allOk && newCursor > cursor) {
-      cursor = newCursor;
-      persistCursor(stateDir, cursorFile, cursor);
+    const newCursor = nextCursor(f.cursor, batch.last_seq, events);
+    if (allOk && newCursor > f.cursor) {
+      f.cursor = newCursor;
+      persistCursor(stateDir, f.cursorFile, f.cursor);
       // The stamps are NOT cleared: they are time-based (the episode
       // window), not position-based — a cursor advance does not end an
       // episode.
-      dbg({ cursor, events: events.length, episodes: episodes.size, sessions });
+      dbg({ board: f.board, cursor: f.cursor, events: events.length, episodes: episodes.size, sessions });
     } else if (!allOk) {
       // The cursor holds; the stamps are kept for the re-fetch.
-      dbg({ cursor, events: events.length, episodes: episodes.size, held: true });
+      dbg({ board: f.board, cursor: f.cursor, events: events.length, episodes: episodes.size, held: true });
     }
     return true;
   }
 
-  async function loop(): Promise<void> {
+  // One loop per feed (LIA-1243). The loops run CONCURRENTLY (each feed's
+  // long-poll blocks ~longPollMs; a sequential round-robin would starve
+  // the other boards). The lock, the beat, the episode stamps, and the
+  // deliverer are shared; each feed's cursor and backoff are its own.
+  // The fail-safe law is unchanged and now global: a loop-level failure
+  // kills the WHOLE watcher (running=false stops every feed's loop, the
+  // beat stops, the lock is released) — a silently half-dead watcher
+  // serving some boards is worse than a loud stop (the context hook is
+  // the pull-side backstop either way).
+  async function loop(f: Feed): Promise<void> {
     while (running && !stopped) {
       try {
         if (!leader) {
@@ -1083,13 +1188,14 @@ export function createWatcher(opts: WatcherOptions): Watcher {
           }
         }
         try {
-          await onePoll();
+          await onePoll(f);
         } catch (err) {
           // Outage discipline: log, back off, reconnect. The cursor is
           // untouched, so nothing is lost and nothing is re-fetched.
-          dbg({ reconnect: true, backoffMs: backoff, error: String(err) });
-          await sleep(backoff);
-          backoff = Math.min(backoff * 2, backoffMaxMs);
+          // Per-feed backoff: one board's outage never slows another.
+          dbg({ board: f.board, reconnect: true, backoffMs: f.backoff, error: String(err) });
+          await sleep(f.backoff);
+          f.backoff = Math.min(f.backoff * 2, backoffMaxMs);
         }
         // The in-loop beat: an immediate stamp after each iteration. The
         // beat interval (startBeat) covers what the loop cannot — the
@@ -1107,7 +1213,7 @@ export function createWatcher(opts: WatcherOptions): Watcher {
         running = false;
         stopBeat();
         releaseLock();
-        dbg({ loop: "dead", error: String(err) });
+        dbg({ board: f.board, loop: "dead", error: String(err) });
         return;
       }
     }
@@ -1122,7 +1228,7 @@ export function createWatcher(opts: WatcherOptions): Watcher {
       // instance holds the feed after a pi reload — a fresh `start` entry
       // with a new instance is the replacement watcher taking over; the
       // old instance's last entries are the record of what it did.
-      dbg({ start: { instance, pid: process.pid, wakeFilter } });
+      dbg({ start: { instance, pid: process.pid, wakeFilter, boards } });
       if (opts.startSink) {
         try {
           opts.startSink({
@@ -1131,6 +1237,7 @@ export function createWatcher(opts: WatcherOptions): Watcher {
             instance,
             pid: process.pid,
             wakeFilter,
+            boards: boards.length ? boards : undefined,
             build,
           });
         } catch {
@@ -1138,7 +1245,7 @@ export function createWatcher(opts: WatcherOptions): Watcher {
         }
       }
       startBeat(); // the decoupled heartbeat (the steal-race fix)
-      void loop();
+      for (const f of feeds) void loop(f); // one concurrent loop per feed (LIA-1243)
     },
     async stop() {
       stopped = true;
@@ -1146,7 +1253,8 @@ export function createWatcher(opts: WatcherOptions): Watcher {
       stopBeat();
       releaseLock(); // an immediate handover; the heartbeat freeze is the fallback
     },
-    cursor: () => cursor,
+    cursor: () => Math.max(...feeds.map((f) => f.cursor)),
+    cursors: () => Object.fromEntries(feeds.map((f) => [f.board ?? "-", f.cursor])),
     sessionsStarted: () => sessions,
     isLeader: () => leader,
     drainSuppressed: () => {

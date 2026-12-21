@@ -3,7 +3,14 @@ import { readFileSync } from "node:fs";
 export interface LiaiselyConfig {
   /** Board server base URL, trailing slashes stripped. */
   url: string;
-  /** Board key. Optional: auto-resolved when the server holds exactly one board. */
+  /**
+   * The boards the watcher holds (LIA-1243): one feed per board, each with
+   * its own cursor and channel, under one leader lock. Resolved from
+   * LIAISELY_BOARDS (comma-separated) > the file's `boards` array > the
+   * legacy single `board` > empty (the legacy no-board shape).
+   */
+  boards: string[];
+  /** Default board for the tool face. Optional: auto-resolved when the server holds exactly one board. */
   board?: string;
   /** Agent identity. Optional: scopes the actor on attention/summary reads. */
   agent?: string;
@@ -41,6 +48,9 @@ export type WakeFilterMode = "off" | "mention";
 /** Shape of the optional JSON config file (LIAISELY_CONFIG). */
 export interface ConfigSource {
   url?: string;
+  /** The watcher's watch list (LIA-1243): an array of board keys. Validated strictly — a non-array or a non-string entry is a fail-closed config error. */
+  boards?: unknown;
+  /** Legacy single board (the tool-face default, and the watcher's board when `boards` is absent). */
   board?: string;
   agent?: string;
   /** Token value inline. */
@@ -104,7 +114,10 @@ export function parseWakeFilter(v: string | undefined): WakeFilterMode | undefin
  *   LIAISELY_URL         board server base URL (required)
  *   LIAISELY_TOKEN       token value
  *   LIAISELY_TOKEN_FILE  path to a file containing the token
- *   LIAISELY_BOARD       board key (optional; single-board servers auto-resolve)
+ *   LIAISELY_BOARDS      the watcher's watch list (LIA-1243): comma-separated
+ *                        board keys (e.g. "liaisely,cursus"). Fail-closed on
+ *                        an empty entry.
+ *   LIAISELY_BOARD       default board key (optional; single-board servers auto-resolve)
  *   LIAISELY_AGENT       agent identity (optional)
  *   LIAISELY_WATCH       opt-in the resident watcher: "1"/"true"/"on"/"yes"
  *                        (default OFF — the watcher holds a long-poll and
@@ -115,7 +128,7 @@ export function parseWakeFilter(v: string | undefined): WakeFilterMode | undefin
  *                        assignment — are suppressed); unset/"off" injects
  *                        every delivered wake. An unrecognized value warns
  *                        and degrades to "off" (never silently suppresses).
- *   LIAISELY_CONFIG      path to a JSON file: {url, board, agent, token, tokenFile, watch, wake_filter}
+ *   LIAISELY_CONFIG      path to a JSON file: {url, boards, board, agent, token, tokenFile, watch, wake_filter}
  *
  * `readText` is injectable so the resolver is unit-testable without a disk.
  */
@@ -196,9 +209,60 @@ export function resolveConfig(
     }
   }
 
+  // boards (LIA-1243): the watcher's watch list. Precedence: LIAISELY_BOARDS
+  // (comma-separated) > the file's `boards` array > the legacy single board
+  // (LIAISELY_BOARD > file.board) > empty (the legacy no-board shape). The
+  // tool face keeps using `board` as its default (unchanged). Fail-closed on
+  // garbage: an empty entry, a non-string entry, or a non-array `boards` is
+  // a config error naming the key — an ambiguous watch list must never
+  // silently under-watch.
+  const parseBoardsCsv = (raw: string): string[] => {
+    const out: string[] = [];
+    for (const part of raw.split(",")) {
+      const t = part.trim();
+      if (!t) {
+        throw new Error(
+          "LIAISELY_BOARDS has an empty board entry — fix the list (no empty commas, no trailing comma).",
+        );
+      }
+      if (!out.includes(t)) out.push(t);
+    }
+    return out;
+  };
+  let boards: string[] | undefined;
+  const boardsEnv = (env.LIAISELY_BOARDS || "").trim();
+  if (boardsEnv) {
+    boards = parseBoardsCsv(boardsEnv);
+  } else if (file.boards !== undefined) {
+    if (!Array.isArray(file.boards)) {
+      throw new Error(
+        "`boards` in the LIAISELY_CONFIG file must be an array of board keys — use `board` for a single board.",
+      );
+    }
+    const out: string[] = [];
+    for (const b of file.boards as unknown[]) {
+      if (typeof b !== "string" || !b.trim()) {
+        throw new Error(
+          "`boards` in the LIAISELY_CONFIG file must be an array of non-empty board key strings.",
+        );
+      }
+      const t = (b as string).trim();
+      if (!out.includes(t)) out.push(t);
+    }
+    if (!out.length) {
+      throw new Error(
+        "`boards` in the LIAISELY_CONFIG file is empty — use `board` for a single board, or drop the key.",
+      );
+    }
+    boards = out;
+  }
+  const board = pick(env.LIAISELY_BOARD, file.board);
+  if (!boards) boards = board ? [board] : [];
+
   return {
     url: url.replace(/\/+$/, ""),
-    board: pick(env.LIAISELY_BOARD, file.board),
+    boards,
+    board,
     agent: pick(env.LIAISELY_AGENT, file.agent),
     token,
     watch,

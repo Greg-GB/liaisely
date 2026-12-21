@@ -104,6 +104,73 @@ const { resolveConfig, parseWatchFlag, parseWakeFilter } = jiti(path.resolve(her
   rmSync(tmp, { recursive: true, force: true });
 }
 
+// boards (LIA-1243): the watcher's watch list — array, legacy fallback,
+// env precedence, and fail-closed garbage.
+{
+  const tmp = mkdtempSync(path.join(tmpdir(), "liaisely-cfg-boards-"));
+  const tokenFile = path.join(tmp, "token");
+  writeFileSync(tokenFile, "file-token\n");
+  const cfgFile = path.join(tmp, "cfg.json");
+  const base = { url: "http://127.0.0.1:8790", tokenFile };
+
+  writeFileSync(cfgFile, JSON.stringify({ ...base, boards: ["liaisely", "cursus"] }));
+  const c = resolveConfig({ LIAISELY_CONFIG: cfgFile });
+  check("config: boards array from file", JSON.stringify(c.boards) === '["liaisely","cursus"]', JSON.stringify(c.boards));
+
+  writeFileSync(cfgFile, JSON.stringify({ ...base, board: "liaisely" }));
+  const c1 = resolveConfig({ LIAISELY_CONFIG: cfgFile });
+  check("config: legacy board maps to a one-element boards list", JSON.stringify(c1.boards) === '["liaisely"]', JSON.stringify(c1.boards));
+
+  writeFileSync(cfgFile, JSON.stringify(base));
+  const c0 = resolveConfig({ LIAISELY_CONFIG: cfgFile });
+  check("config: no boards -> empty list (legacy no-board shape)", Array.isArray(c0.boards) && c0.boards.length === 0, JSON.stringify(c0.boards));
+
+  const c2 = resolveConfig({ LIAISELY_CONFIG: cfgFile, LIAISELY_BOARDS: "alpha, beta ,alpha" });
+  check("config: LIAISELY_BOARDS wins over the file (trimmed, deduped)", JSON.stringify(c2.boards) === '["alpha","beta"]', JSON.stringify(c2.boards));
+
+  writeFileSync(cfgFile, JSON.stringify({ ...base, board: "solo", boards: ["multi-a", "multi-b"] }));
+  const c3 = resolveConfig({ LIAISELY_CONFIG: cfgFile });
+  check("config: boards wins over the legacy board key", JSON.stringify(c3.boards) === '["multi-a","multi-b"]', JSON.stringify(c3.boards));
+  check("config: the legacy board key still resolves for the tool face", c3.board === "solo", c3.board);
+
+  writeFileSync(cfgFile, JSON.stringify({ ...base, boards: "liaisely" }));
+  let msg = "";
+  try {
+    resolveConfig({ LIAISELY_CONFIG: cfgFile });
+  } catch (e) {
+    msg = e.message;
+  }
+  check("config: boards as a string -> named refusal", msg.includes("must be an array"), msg);
+
+  writeFileSync(cfgFile, JSON.stringify({ ...base, boards: ["ok", "  "] }));
+  msg = "";
+  try {
+    resolveConfig({ LIAISELY_CONFIG: cfgFile });
+  } catch (e) {
+    msg = e.message;
+  }
+  check("config: blank boards entry -> named refusal", msg.includes("non-empty"), msg);
+
+  writeFileSync(cfgFile, JSON.stringify({ ...base, boards: [] }));
+  msg = "";
+  try {
+    resolveConfig({ LIAISELY_CONFIG: cfgFile });
+  } catch (e) {
+    msg = e.message;
+  }
+  check("config: empty boards array -> named refusal", msg.includes("empty"), msg);
+
+  msg = "";
+  try {
+    resolveConfig({ LIAISELY_CONFIG: cfgFile, LIAISELY_BOARDS: "alpha,,beta" });
+  } catch (e) {
+    msg = e.message;
+  }
+  check("config: empty env entry -> named refusal", msg.includes("empty board entry"), msg);
+
+  rmSync(tmp, { recursive: true, force: true });
+}
+
 // --- receipts_row (LIA-990): the digest's carrier, configurable ----------------
 // The receipts row key is config-driven (env wins over file); unset stays
 // undefined — the buffer still fills, nothing posts (fail-safe: an unknown

@@ -24,7 +24,7 @@
 // suite drives the real watcher with no network and no session host.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -39,8 +39,10 @@ const {
   groupEpisodes,
   loadCursor,
   nextCursor,
+  normalizeBoards,
   partitionBatch,
   persistCursor,
+  readLockOwner,
   renderWake,
   stateDirFor,
   wakePassesFilter,
@@ -568,7 +570,7 @@ test("a fresh watcher baselines to the feed head: no history replay, then wakes 
   assert.equal(w.sessionsStarted(), 0, "history is not a wake source");
 
   // The baseline is persisted (a restart must not re-baseline).
-  const stored = JSON.parse(readFileSync(join(dir, "watcher-cursor.json"), "utf8"));
+  const stored = JSON.parse(readFileSync(join(dir, "watcher-cursor.liaisely.json"), "utf8"));
   assert.equal(stored.cursor, 40);
 
   // A genuinely new event after the baseline is a new episode: one wake.
@@ -1245,5 +1247,251 @@ test("receipts: the start receipt fires once per start() with the full identity"
     assert.ok(starts[0].at, "the board time rides");
   } finally {
     await w.stop();
+  }
+});
+
+// --- multi-board (LIA-1243) -------------------------------------------------
+
+// The multi-board stub: per-board event logs + a GLOBAL seq + a shared wakes
+// map, behind the real server's two laws (verified live 2026-12-21): the
+// feed is board-scoped (items = that board's events since `since`), but
+// last_seq is the GLOBAL head. One stub instance serves every board; the
+// watcher's per-feed loops poll it with their own board= param.
+function makeMultiStubBoard() {
+  const logs = new Map(); // board key -> events[]
+  const wakes = {}; // seq -> briefing (global)
+  let seq = 0;
+  let down = false;
+  let gen = 0;
+
+  function post(board, opts) {
+    seq++;
+    const e = { seq, board, kind: opts.kind ?? "task-moved", task: opts.task, actor: "someone", data: {} };
+    if (!logs.has(board)) logs.set(board, []);
+    logs.get(board).push(e);
+    if (opts.target) {
+      const reason = { seq, kind: e.kind };
+      if (opts.commentId !== undefined) {
+        reason.data = { at: opts.target, comment_id: opts.commentId };
+      }
+      wakes[seq] = {
+        target: opts.target,
+        task: { key: opts.task, title: opts.task, status: "ready" },
+        reason,
+      };
+    }
+    gen++;
+  }
+
+  function globalHead() {
+    let head = 0;
+    for (const log of logs.values()) for (const e of log) if (e.seq > head) head = e.seq;
+    return head;
+  }
+
+  function ok(items) {
+    return {
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      text: async () => JSON.stringify({ items, last_seq: globalHead(), wakes }),
+    };
+  }
+
+  const fetchImpl = (url, opts) => {
+    const since = parseInt(/since=(\d+)/.exec(url)?.[1] ?? "0", 10);
+    const board = decodeURIComponent(/board=([^&]+)/.exec(url)?.[1] ?? "");
+    return new Promise((resolve, reject) => {
+      if (down) {
+        reject(new Error("ECONNRESET (board down)"));
+        return;
+      }
+      const log = () => logs.get(board) ?? [];
+      const ready = log().filter((e) => e.seq > since);
+      if (ready.length) {
+        resolve(ok(ready));
+        return;
+      }
+      const myGen = gen;
+      const t = setInterval(() => {
+        if (down) {
+          clearInterval(t);
+          reject(new Error("ECONNRESET (board down)"));
+          return;
+        }
+        if (gen !== myGen) {
+          clearInterval(t);
+          resolve(ok(log().filter((e) => e.seq > since)));
+        }
+      }, 5);
+      opts?.signal?.addEventListener("abort", () => {
+        clearInterval(t);
+        reject(new Error("aborted"));
+      });
+    });
+  };
+
+  return { post, setDown: (d) => (down = d), fetch: fetchImpl };
+}
+
+function makeMultiWatcher(stub, boards, del, stateDir, extra) {
+  return createWatcher({
+    url: "http://stub-board",
+    token: "t",
+    agent: "pi",
+    boards,
+    fetch: stub.fetch,
+    deliver: del.fn,
+    longPollMs: 2000,
+    timeoutMs: 5000,
+    backoffBaseMs: 1,
+    backoffMaxMs: 10,
+    stateDir,
+    sleep: fastSleep,
+    ...extra,
+  });
+}
+
+test("normalizeBoards: boards wins, legacy board fallback, empty shape (LIA-1243)", () => {
+  assert.deepEqual(normalizeBoards(["a", "b"], "c"), ["a", "b"]);
+  assert.deepEqual(normalizeBoards([], "c"), ["c"]);
+  assert.deepEqual(normalizeBoards(undefined, " c "), ["c"]);
+  assert.deepEqual(normalizeBoards(undefined, undefined), []);
+  assert.deepEqual(normalizeBoards([" a ", "a", ""], undefined), ["a"]);
+});
+
+test("multi-board: an episode from each board injects (LIA-1243)", async () => {
+  const dir = tmpDir();
+  const stub = makeMultiStubBoard();
+  const del = makeDeliverer();
+  const w = makeMultiWatcher(stub, ["alpha", "beta"], del, dir);
+  w.start();
+  try {
+    // History on both boards: baseline both feeds, deliver nothing.
+    stub.post("alpha", { task: "LIA-HA" });
+    stub.post("beta", { task: "LIA-HB" });
+    await waitFor(() => w.cursors()["alpha"] >= 1 && w.cursors()["beta"] >= 1);
+    assert.equal(del.calls.length, 0, "history is not a wake source");
+    // A wake on each board: both inject, independently.
+    stub.post("alpha", { task: "LIA-A1", target: "pi" });
+    stub.post("beta", { task: "LIA-B1", target: "pi" });
+    await waitFor(() => del.calls.length === 2);
+    const keys = del.calls.map((c) => c.key).sort();
+    assert.deepEqual(keys, ["pi|LIA-A1", "pi|LIA-B1"]);
+    assert.ok(w.cursors()["alpha"] >= 2 && w.cursors()["beta"] >= 2, "both feeds consumed");
+  } finally {
+    await w.stop();
+  }
+});
+
+test("multi-board: an idle board's cursor jump never eats another board's events (LIA-1243)", async () => {
+  const dir = tmpDir();
+  const stub = makeMultiStubBoard();
+  const del = makeDeliverer();
+  const w = makeMultiWatcher(stub, ["alpha", "beta"], del, dir);
+  w.start();
+  try {
+    // Baseline both feeds on one shared history event.
+    stub.post("alpha", { task: "LIA-H" });
+    await waitFor(() => w.cursors()["beta"] >= 1);
+    // Beta gets a wake while alpha stays idle: alpha's empty polls track the
+    // global head, but beta's consumption is its own cursor — the wake lands.
+    stub.post("beta", { task: "LIA-B", target: "pi" });
+    await waitFor(() => del.calls.length === 1);
+    assert.equal(del.calls[0].key, "pi|LIA-B");
+    assert.ok(w.cursors()["beta"] >= 2, "beta consumed its own event");
+  } finally {
+    await w.stop();
+  }
+});
+
+test("multi-board: the legacy single cursor seeds every board, once (LIA-1243)", async () => {
+  const dir = tmpDir();
+  // A legacy state dir: the old single-board watcher's cursor file at 50.
+  persistCursor(dir, "watcher-cursor.json", 50);
+  const stub = makeMultiStubBoard();
+  // History straddling the legacy cursor: seqs 1-50 carry wakes for pi but
+  // sit AT/BELOW the cursor — never replayed, on any board. 51-55 are
+  // history above the cursor (no wakes), so the global seq passes 50.
+  for (let i = 1; i <= 55; i++) {
+    stub.post("alpha", { task: `LIA-H${i}`, target: i <= 50 ? "pi" : undefined });
+  }
+  const del = makeDeliverer();
+  const w = makeMultiWatcher(stub, ["alpha", "beta"], del, dir);
+  w.start();
+  try {
+    await waitFor(() => w.isLeader());
+    await new Promise((r) => setTimeout(r, 80)); // let poll cycles pass
+    assert.equal(del.calls.length, 0, "events at/below the legacy cursor are not replayed");
+    // The legacy file is consumed — one-shot migration (renamed aside).
+    assert.ok(!existsSync(join(dir, "watcher-cursor.json")), "the legacy file is gone");
+    assert.ok(existsSync(join(dir, "watcher-cursor.json.legacy")), "the legacy file is renamed aside");
+    // Alpha consumed the history above the cursor; beta's feed is empty.
+    assert.ok(w.cursors()["alpha"] >= 55, "alpha consumed the history above the seed");
+    // A new wake on beta (global seq > 55) delivers.
+    stub.post("beta", { task: "LIA-NEW-B", target: "pi" });
+    await waitFor(() => del.calls.length === 1);
+    assert.equal(del.calls[0].key, "pi|LIA-NEW-B");
+  } finally {
+    await w.stop();
+  }
+});
+
+test("multi-board: the wake filter applies per board identically (LIA-1243)", async () => {
+  const dir = tmpDir();
+  const stub = makeMultiStubBoard();
+  const del = makeDeliverer();
+  const w = makeMultiWatcher(stub, ["alpha", "beta"], del, dir, { wakeFilter: "mention" });
+  w.start();
+  try {
+    stub.post("alpha", { task: "LIA-HA" });
+    stub.post("beta", { task: "LIA-HB" });
+    await waitFor(() => w.cursors()["alpha"] >= 1 && w.cursors()["beta"] >= 1);
+    // Carrier mentions (commentId 0 — review assignment): suppressed on BOTH.
+    stub.post("alpha", { task: "LIA-CARRIER-A", target: "pi", commentId: 0, kind: "mentioned" });
+    stub.post("beta", { task: "LIA-CARRIER-B", target: "pi", commentId: 0, kind: "mentioned" });
+    await new Promise((r) => setTimeout(r, 80)); // let the polls process them
+    assert.equal(del.calls.length, 0, "carrier mentions never inject (either board)");
+    // Real comment mentions: inject on both.
+    stub.post("alpha", { task: "LIA-REAL-A", target: "pi", commentId: 7, kind: "mentioned" });
+    stub.post("beta", { task: "LIA-REAL-B", target: "pi", commentId: 8, kind: "mentioned" });
+    await waitFor(() => del.calls.length === 2);
+    const keys = del.calls.map((c) => c.key).sort();
+    assert.deepEqual(keys, ["pi|LIA-REAL-A", "pi|LIA-REAL-B"]);
+  } finally {
+    await w.stop();
+  }
+});
+
+test("multi-board: one leader lock, N loops — a follower polls nothing (LIA-1243)", async () => {
+  const dir = tmpDir();
+  const stub = makeMultiStubBoard();
+  const del1 = makeDeliverer();
+  const del2 = makeDeliverer();
+  const w1 = makeMultiWatcher(stub, ["alpha", "beta"], del1, dir);
+  const w2 = makeMultiWatcher(stub, ["alpha", "beta"], del2, dir);
+  w1.start();
+  w2.start();
+  try {
+    await waitFor(() => w1.isLeader() !== w2.isLeader());
+    const leader = w1.isLeader() ? w1 : w2;
+    const follower = w1.isLeader() ? w2 : w1;
+    const leadDel = leader === w1 ? del1 : del2;
+    const followDel = leader === w1 ? del2 : del1;
+    // Baseline the LEADER's feeds on history first (the follower never
+    // polls): a wake posted before a feed's first poll would be baselined
+    // past, not delivered.
+    stub.post("alpha", { task: "LIA-H" });
+    await waitFor(() => leader.cursors()["alpha"] >= 1);
+    stub.post("alpha", { task: "LIA-LEAD-A", target: "pi" });
+    stub.post("beta", { task: "LIA-LEAD-B", target: "pi" });
+    await waitFor(() => leadDel.calls.length === 2);
+    assert.equal(followDel.calls.length, 0, "the follower delivers nothing");
+    // The owner file names the leader's boards (the forensics field).
+    const owner = readLockOwner(dir);
+    assert.deepEqual(owner?.boards, ["alpha", "beta"]);
+  } finally {
+    await w1.stop();
+    await w2.stop();
   }
 });
