@@ -103,6 +103,20 @@ func (c *Core) inputCapBytes(ctx context.Context, board string) (int64, error) {
 	return b.InputCap, nil
 }
 
+// inputCapBytesTx is inputCapBytes inside the caller's transaction: the
+// batch face reads the cap in the batch transaction (a pool read while the
+// batch holds the single write connection would wait forever).
+func (c *Core) inputCapBytesTx(ctx context.Context, tx *sql.Tx, board string) (int64, error) {
+	b, err := store.GetBoard(ctx, tx, board)
+	if err != nil {
+		return 0, model.Internalf("load board %s: %v", board, err)
+	}
+	if b == nil {
+		return 0, model.NotFound("board " + board)
+	}
+	return b.InputCap, nil
+}
+
 // List pagination (§18.1): default 50, max 200 per page.
 const (
 	DefaultListLimit = 50

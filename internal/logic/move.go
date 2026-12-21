@@ -833,95 +833,9 @@ func (c *Core) move(ctx context.Context, board, key, to, note string, ifVersion 
 			return err
 		}
 		now := c.clock.Now()
-		// The mover is a board actor (P4 liveness): every identity-bearing
-		// call registers, so who/alive reflect moves, not just claims.
-		if err := c.touchAgentTx(ctx, tx, board, actor, now); err != nil {
-			return err
-		}
-		// LIA-527: the target row's version before the reap — the
-		// write's own awaiting-merge sync pass must not conflict
-		// against its own side effect (versionConflict).
-		preVersion := 0
-		if pt, err := store.GetTaskByBoardKey(ctx, tx, board, key); err != nil {
-			return model.Internalf("load task: %v", err)
-		} else if pt != nil {
-			preVersion = pt.Version
-		}
-		if _, err := c.reapClaimsTx(ctx, tx, b, wf, now, &seqs); err != nil {
-			return err
-		}
-		t, err := store.GetTaskByBoardKey(ctx, tx, board, key)
-		if err != nil {
-			return model.Internalf("load task: %v", err)
-		}
-		if t == nil {
-			return taskNotFound(board, key)
-		}
-		if err := versionConflict(key, ifVersion, preVersion, t.Version); err != nil {
-			return err
-		}
-		// TOCTOU (M12, LIA-142, docs/engine-law.md §6): the
-		// pass was earned under the gate declaration the workflow
-		// carried when the gate ran; a workflow edit in between is a
-		// CONFLICT — the pass does not transfer to a different law.
-		if gatePassed != nil {
-			cur, _ := wf.Status(to)
-			if !gateConfsEqual(gatePassed.conf, cur.Gate) {
-				return model.Keyf(model.CodeConflict, "workflow changed during gate evaluation; retry the move", key)
-			}
-		}
-		pm, err := c.planMove(ctx, tx, t, wf, to, note, actor, now, opts)
-		if err != nil {
-			return err
-		}
-		// The cost report (LIA-445): a terminal move with a note may
-		// carry the agent's report — the pinned `cost:` field, parsed
-		// once here (the note is the evidence surface). The value is
-		// the row's cost SO FAR (cumulative — a later report
-		// overwrites). A non-terminal move never reports (done and
-		// handover are the two report surfaces).
-		if pm.patch.Status != t.Status {
-			if toSt, ok := wf.Status(pm.patch.Status); ok && toSt.Role == model.RoleEnd && note != "" {
-				if cost, reported := parseCostNote(note); reported {
-					pm.patch.Cost = &cost
-				}
-			}
-		}
-		// The gate's pass record precedes the task-moved event: the
-		// activity log reads "the gate passed, then the move landed" in
-		// seq order (§6). It carries the kind-gate artifact too (pass
-		// only, latest run wins, §9) — the engine's own writer; the
-		// patch surface never writes kind gate.
-		if gatePassed != nil {
-			if err := c.gateCommitTx(ctx, tx, b, t, gatePassed, &seqs, now); err != nil {
-				return err
-			}
-		}
-		seq, err := c.applyMoveTx(ctx, tx, b, t, pm, now)
-		if err != nil {
-			return err
-		}
-		if seq > 0 {
-			seqs = append(seqs, seq)
-		}
-		if pm.reflexSeq > 0 {
-			seqs = append(seqs, pm.reflexSeq)
-		}
-		if pm.patch.Status != t.Status {
-			if toSt, _ := wf.Status(pm.patch.Status); toSt.Role == model.RoleEnd {
-				rseqs, err := c.reflexesTx(ctx, tx, b, wf, t, now)
-				if err != nil {
-					return err
-				}
-				seqs = append(seqs, rseqs...)
-			}
-		}
-		fresh, err := store.GetTaskByBoardKey(ctx, tx, board, key)
-		if err != nil || fresh == nil {
-			return model.Internalf("reload task after move: %v", err)
-		}
-		out, err = c.taskToModel(ctx, tx, fresh)
-		return err
+		var callErr error
+		out, callErr = c.moveTaskTx(ctx, tx, b, wf, board, key, to, note, ifVersion, actor, opts, now, gatePassed, &seqs)
+		return callErr
 	})
 	if err != nil {
 		c.rejectEvent(ctx, board, key, actor, "move -> "+to, err)
@@ -929,6 +843,105 @@ func (c *Core) move(ctx context.Context, board, key, to, note string, ifVersion 
 	}
 	c.publishAfterCommit(ctx, seqs)
 	return out, nil
+}
+
+// moveTaskTx applies the move inside the caller's transaction: the move
+// body, extracted so the batch face can run many moves in ONE transaction
+// (all-or-nothing). The entry keeps the note bound, the pre-end gate (the
+// gate runs BEFORE the transaction — the engine's transactions stay pure
+// database work), and the post-commit effects (publish); the laws the body
+// enforces are unchanged — the batch and the single path run the same code.
+// The gate pass is re-checked against the workflow in force (the TOCTOU
+// law) inside the transaction.
+func (c *Core) moveTaskTx(ctx context.Context, tx *sql.Tx, b *store.BoardRow, wf *model.Workflow, board, key, to, note string, ifVersion *int, actor string, opts moveOpts, now time.Time, gate *gatePass, seqs *[]int64) (*model.Task, error) {
+	// The mover is a board actor (P4 liveness): every identity-bearing
+	// call registers, so who/alive reflect moves, not just claims.
+	if err := c.touchAgentTx(ctx, tx, board, actor, now); err != nil {
+		return nil, err
+	}
+	// LIA-527: the target row's version before the reap — the
+	// write's own awaiting-merge sync pass must not conflict
+	// against its own side effect (versionConflict).
+	preVersion := 0
+	if pt, err := store.GetTaskByBoardKey(ctx, tx, board, key); err != nil {
+		return nil, model.Internalf("load task: %v", err)
+	} else if pt != nil {
+		preVersion = pt.Version
+	}
+	if _, err := c.reapClaimsTx(ctx, tx, b, wf, now, seqs); err != nil {
+		return nil, err
+	}
+	t, err := store.GetTaskByBoardKey(ctx, tx, board, key)
+	if err != nil {
+		return nil, model.Internalf("load task: %v", err)
+	}
+	if t == nil {
+		return nil, taskNotFound(board, key)
+	}
+	if err := versionConflict(key, ifVersion, preVersion, t.Version); err != nil {
+		return nil, err
+	}
+	// TOCTOU (M12, LIA-142, docs/engine-law.md §6): the
+	// pass was earned under the gate declaration the workflow
+	// carried when the gate ran; a workflow edit in between is a
+	// CONFLICT — the pass does not transfer to a different law.
+	if gate != nil {
+		cur, _ := wf.Status(to)
+		if !gateConfsEqual(gate.conf, cur.Gate) {
+			return nil, model.Keyf(model.CodeConflict, "workflow changed during gate evaluation; retry the move", key)
+		}
+	}
+	pm, err := c.planMove(ctx, tx, t, wf, to, note, actor, now, opts)
+	if err != nil {
+		return nil, err
+	}
+	// The cost report (LIA-445): a terminal move with a note may
+	// carry the agent's report — the pinned `cost:` field, parsed
+	// once here (the note is the evidence surface). The value is
+	// the row's cost SO FAR (cumulative — a later report
+	// overwrites). A non-terminal move never reports (done and
+	// handover are the two report surfaces).
+	if pm.patch.Status != t.Status {
+		if toSt, ok := wf.Status(pm.patch.Status); ok && toSt.Role == model.RoleEnd && note != "" {
+			if cost, reported := parseCostNote(note); reported {
+				pm.patch.Cost = &cost
+			}
+		}
+	}
+	// The gate's pass record precedes the task-moved event: the
+	// activity log reads "the gate passed, then the move landed" in
+	// seq order (§6). It carries the kind-gate artifact too (pass
+	// only, latest run wins, §9) — the engine's own writer; the
+	// patch surface never writes kind gate.
+	if gate != nil {
+		if err := c.gateCommitTx(ctx, tx, b, t, gate, seqs, now); err != nil {
+			return nil, err
+		}
+	}
+	seq, err := c.applyMoveTx(ctx, tx, b, t, pm, now)
+	if err != nil {
+		return nil, err
+	}
+	if seq > 0 {
+		*seqs = append(*seqs, seq)
+	}
+	if pm.reflexSeq > 0 {
+		*seqs = append(*seqs, pm.reflexSeq)
+	}
+	if pm.patch.Status != t.Status {
+		if toSt, _ := wf.Status(pm.patch.Status); toSt.Role == model.RoleEnd {
+			rseqs, err := c.reflexesTx(ctx, tx, b, wf, t, now)
+			if err != nil {
+				return nil, err
+			}
+			*seqs = append(*seqs, rseqs...)
+		}
+	}
+	fresh, err := store.GetTaskByBoardKey(ctx, tx, board, key)
+	if err != nil || fresh == nil {
+		return nil, model.Internalf("reload task after move: %v", err)
+	}
+	return c.taskToModel(ctx, tx, fresh)
 }
 
 // Unblock returns a blocked task to the status it was blocked from. The

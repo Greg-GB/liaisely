@@ -116,6 +116,10 @@ var contractFace = map[string][]string{
 	"Release":          {"mcp:task_release"},
 	"Approve":          {"mcp:task_approve"},
 	"Reject":           {"mcp:task_reject"},
+	// The all-or-nothing batch write face: the task batch CLI verb
+	// (the REST route POST /boards/{key}/batch is the agent's remote
+	// face). No MCP tool — the manifest's tool set is a separate pin.
+	"Batch": {"cli:task"},
 
 	// ---- comments
 	"AddComment":   {"mcp:task_comment"},
