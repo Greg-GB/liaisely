@@ -1191,7 +1191,7 @@ export default function (pi: ExtensionAPI) {
       url: cfg.url,
       token: cfg.token,
       agent: cfg.agent,
-      board: cfg.board,
+      boards: cfg.boards,
       wakeFilter: cfg.wakeFilter,
       build,
       receiptSink: (r) => {
@@ -1206,7 +1206,9 @@ export default function (pi: ExtensionAPI) {
           if (rowKey) {
             void (async () => {
               try {
-                const board = await getBoard();
+                // The receipt names the board (LIA-1243): the failure comment
+                // lands on the TARGET row's own board, not the tool-face default.
+                const board = r.board ?? (await getBoard());
                 await call(
                   cfg,
                   "POST",
@@ -1240,7 +1242,7 @@ export default function (pi: ExtensionAPI) {
                 {
                   body:
                     `**Watcher start — ${r.agent}**\n\n` +
-                    `instance ${r.instance} (pid ${r.pid}) · wake_filter=${r.wakeFilter} · build ${r.build} · at ${r.at}`,
+                    `instance ${r.instance} (pid ${r.pid}) · wake_filter=${r.wakeFilter} · boards ${(r.boards ?? []).join(", ") || "-"} · build ${r.build} · at ${r.at}`,
                 },
               );
             } catch {
@@ -1312,7 +1314,7 @@ export default function (pi: ExtensionAPI) {
       }, 10 * 60 * 1000);
     }
     console.error(
-      `[liaisely] watcher: ON — holding the board long-poll; wakes for this agent are injected into the session` +
+      `[liaisely] watcher: ON — holding the long-poll on board${cfg.boards.length === 1 ? "" : "s"} ${cfg.boards.join(", ") || "(none — global feed)"}; wakes for this agent are injected into the session` +
         (cfg.wakeFilter === "mention" ? ` (wake_filter=mention: only mention-triggered wakes inject; the rest are counted and pull-visible)` : ""),
     );
 
