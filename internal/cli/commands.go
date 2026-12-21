@@ -300,6 +300,7 @@ func (a *App) cmdTaskList(args []string) int {
 	limit := fs.Int("limit", 0, "page size (default 50, max 200)")
 	cursor := fs.String("cursor", "", "page cursor (from next_cursor)")
 	all := fs.Bool("all", false, "follow pages until exhausted (page size: --limit if set, else 200)")
+	includeTerminal := fs.Bool("include-terminal", false, "include terminal (done/cancelled) rows — the default list read excludes them (LIA-1270)")
 	if err := parseInterleaved(fs, args); err != nil {
 		return parseExit(err)
 	}
@@ -321,6 +322,10 @@ func (a *App) cmdTaskList(args []string) int {
 		}
 	}
 	f := model.TaskFilter{Status: *status, Assignee: *assignee, Reviewer: *reviewer, Label: *label, Parent: *parent}
+	// The open-only default (LIA-1270): the list read excludes the
+	// board's terminal rows unless --include-terminal opts out. (--all is
+	// the pagination walk, LIA-475 — a different axis.)
+	f.OpenOnly = !*includeTerminal
 	// The --all walk (LIA-475): follow pages until exhausted. The walk's
 	// page size is the effective limit — an explicit --limit is respected,
 	// the default walk runs at the max (200/page, fewest round-trips).

@@ -195,7 +195,7 @@ func (h *Host) addTools(s *mcp.Server) {
 
 	add[listIn, any](h, s, &mcp.Tool{
 		Name:        "task_list",
-		Description: `List tasks with optional filters (status, assignee, reviewer, label, parent — empty = any). Cursor-paginated: default 50, max 200 per page; follow next_cursor to page. Pass fields (comma-separated task fields) to keep only those in each item — an unknown field is an error. board "*" is the cross-board union (M13, LIA-347): every board your identity can reach, one cursor across the union, skipped boards named. Response: a page (items, next_cursor).`,
+		Description: `List tasks with optional filters (status, assignee, reviewer, label, parent — empty = any). Cursor-paginated: default 50, max 200 per page; follow next_cursor to page. The default read excludes terminal (done/cancelled) rows — the open-work view; pass include_terminal=true for all rows (the board page / rollup behavior). Pass fields (comma-separated task fields) to keep only those in each item — an unknown field is an error. board "*" is the cross-board union (M13, LIA-347): every board your identity can reach, one cursor across the union, skipped boards named. Response: a page (items, next_cursor).`,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listIn) (*mcp.CallToolResult, any, error) {
 		board, err := h.boardKey(ctx, in.Board)
 		if err != nil {
@@ -208,6 +208,9 @@ func (h *Host) addTools(s *mcp.Server) {
 			Label:    derefStr(in.Label),
 			Parent:   derefStr(in.Parent),
 		}
+		// The open-only default (LIA-1270): the list read excludes the
+		// board's terminal rows unless include_terminal opts out.
+		f.OpenOnly = !(in.IncludeTerminal != nil && *in.IncludeTerminal)
 		limit, cursor := 0, 0
 		if in.Limit != nil {
 			limit = *in.Limit
@@ -1242,15 +1245,16 @@ type getIn struct {
 }
 
 type listIn struct {
-	Board    *string `json:"board,omitempty" jsonschema:"board key"`
-	Status   *string `json:"status,omitempty" jsonschema:"filter: status key"`
-	Assignee *string `json:"assignee,omitempty" jsonschema:"filter: assignee agent"`
-	Reviewer *string `json:"reviewer,omitempty" jsonschema:"filter: reviewer agent"`
-	Label    *string `json:"label,omitempty" jsonschema:"filter: label"`
-	Parent   *string `json:"parent,omitempty" jsonschema:"filter: parent task key"`
-	Limit    *int    `json:"limit,omitempty" jsonschema:"page size (default 50, max 200)"`
-	Cursor   *string `json:"cursor,omitempty" jsonschema:"page cursor (integer offset from next_cursor)"`
-	Fields   *string `json:"fields,omitempty" jsonschema:"comma-separated task fields to keep in each item (absent = every field); unknown field = error"`
+	Board           *string `json:"board,omitempty" jsonschema:"board key"`
+	Status          *string `json:"status,omitempty" jsonschema:"filter: status key"`
+	Assignee        *string `json:"assignee,omitempty" jsonschema:"filter: assignee agent"`
+	Reviewer        *string `json:"reviewer,omitempty" jsonschema:"filter: reviewer agent"`
+	Label           *string `json:"label,omitempty" jsonschema:"filter: label"`
+	Parent          *string `json:"parent,omitempty" jsonschema:"filter: parent task key"`
+	Limit           *int    `json:"limit,omitempty" jsonschema:"page size (default 50, max 200)"`
+	Cursor          *string `json:"cursor,omitempty" jsonschema:"page cursor (integer offset from next_cursor)"`
+	Fields          *string `json:"fields,omitempty" jsonschema:"comma-separated task fields to keep in each item (absent = every field); unknown field = error"`
+	IncludeTerminal *bool   `json:"include_terminal,omitempty" jsonschema:"include terminal (done/cancelled) rows — the default list read excludes them (LIA-1270); true = all rows"`
 }
 
 // searchIn is the input for task_search (LIA-249).

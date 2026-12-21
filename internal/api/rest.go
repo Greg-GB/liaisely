@@ -557,6 +557,11 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		Label:    q.Get("label"),
 		Parent:   q.Get("parent"),
 	}
+	// The open-only default (LIA-1270): a list read excludes the board's
+	// terminal (end-role) rows unless the caller opts out with
+	// include_terminal=true — the all-rows behavior the board page and the
+	// rollup consumers rely on. Absent = open-only (the new default).
+	f.OpenOnly = q.Get("include_terminal") != "true"
 	limit, cursor, err := pageParams(q)
 	if err != nil {
 		s.writeError(w, err)
