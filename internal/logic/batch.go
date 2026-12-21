@@ -27,9 +27,16 @@
 // before any gate runs.
 //
 // Failure is atomic and board-silent: a refused batch writes no row, no
-// event, no routing re-evaluation — the refusal is the error envelope
-// returned to the caller (the single path's rejectEvent is the single
-// path's audit; a batch has no partial state to audit). The error names
+// routing re-evaluation — the refusal is the error envelope returned to
+// the caller (the single path's rejectEvent is the single path's audit;
+// a batch has no partial state to audit). Two honest carve-outs to "no
+// event": a GATE-refused batch leaves its gate-run event (the gate law —
+// the engine never runs a brake it could not record; phase 1 records the
+// run before refusing), and a batch refused AFTER a comment call leaves
+// that comment's mention metric count (obs.OnMention fires inside the
+// transaction — the single path's own shape, widened: wakes are durable
+// events published post-commit, so only the counter is affected, from
+// the rest of the transaction to the rest of the batch). The error names
 // the failing call's index and keeps the underlying error's code.
 package logic
 
@@ -79,19 +86,40 @@ type BatchCall struct {
 	IfVersionRef string `json:"if_version_ref,omitempty"`
 }
 
-// UnmarshalJSON accepts the if_version wire union: an int or a
-// "$N.version" reference string. Every other field decodes by its tag.
+// UnmarshalJSON accepts the if_version wire union (an int or a
+// "$N.version" reference string) and applies the create face's priority
+// default: an omitted create priority decodes to DefaultPriority — the
+// single faces' law (2 unless the caller passes one; 0 is legal and
+// stays 0, so the wire probe is a *int). Every other field decodes by
+// its tag.
 func (b *BatchCall) UnmarshalJSON(data []byte) error {
 	type plain BatchCall // the embedded copy: no recursion
 	type wire struct {
 		plain
 		IfVersion json.RawMessage `json:"if_version"`
+		Spec      json.RawMessage `json:"spec"`
 	}
 	var w wire
 	if err := json.Unmarshal(data, &w); err != nil {
 		return err
 	}
 	*b = BatchCall(w.plain)
+	if len(w.Spec) > 0 && string(w.Spec) != "null" && b.Op == "create" {
+		var spec model.TaskSpec
+		if err := json.Unmarshal(w.Spec, &spec); err != nil {
+			return err
+		}
+		// The default lives at the FACES, not the engine (plan §9.3
+		// parity): omitted priority → DefaultPriority; an explicit value
+		// (0 included) passes through as-is.
+		var prio struct {
+			Priority *int `json:"priority"`
+		}
+		if err := json.Unmarshal(w.Spec, &prio); err == nil && prio.Priority == nil {
+			spec.Priority = DefaultPriority
+		}
+		b.Spec = &spec
+	}
 	if len(w.IfVersion) == 0 {
 		return nil
 	}
@@ -346,6 +374,12 @@ func (c *Core) batchCallTx(ctx context.Context, tx *sql.Tx, b *store.BoardRow, w
 // move/done (the gate's pre-transaction read cannot resolve a reference).
 func validateBatchCall(i int, call BatchCall) error {
 	at := "batch call " + strconv.Itoa(i)
+	// The two if_version forms are one wire slot: both present is an
+	// ambiguity, not a precedence rule (the reference used to win
+	// silently — fail-closed, but the wire names itself).
+	if call.IfVersion != nil && call.IfVersionRef != "" {
+		return model.BadRequest(at + ": if_version and if_version_ref are mutually exclusive — provide one")
+	}
 	switch call.Op {
 	case "create":
 		if call.Spec == nil {

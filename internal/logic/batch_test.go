@@ -295,6 +295,115 @@ func TestBatchCallWireShape(t *testing.T) {
 	}
 }
 
+// TestBatchCreatePriorityDefaults — the create face's default at the
+// batch wire (opencode's blocking review finding): an omitted priority
+// decodes to DefaultPriority — the row lands where every single face
+// lands it (2), never at the pool bottom (0 — silent claim-pool
+// starvation); an explicit value (0 included) passes through as-is.
+// The default lives at the FACES (plan §9.3 parity), so the pin goes
+// through the wire decoder and the transaction, not a hand-built spec.
+func TestBatchCreatePriorityDefaults(t *testing.T) {
+	// Wire level: omitted → DefaultPriority; explicit 0 → 0; explicit N → N.
+	for _, c := range []struct {
+		spec string
+		want int
+	}{
+		{`{"title":"x"}`, DefaultPriority},
+		{`{"title":"x","priority":0}`, 0},
+		{`{"title":"x","priority":4}`, 4},
+	} {
+		var a BatchCall
+		if err := json.Unmarshal([]byte(`{"op":"create","spec":`+c.spec+`}`), &a); err != nil {
+			t.Fatalf("decode %s: %v", c.spec, err)
+		}
+		if a.Spec == nil {
+			t.Fatalf("spec %s: nil spec", c.spec)
+		}
+		if a.Spec.Priority != c.want {
+			t.Fatalf("spec %s: priority %d, want %d", c.spec, a.Spec.Priority, c.want)
+		}
+	}
+
+	// A null spec stays absent (the validation names it — the old decode's
+	// behavior, preserved).
+	var n BatchCall
+	if err := json.Unmarshal([]byte(`{"op":"create","spec":null}`), &n); err != nil {
+		t.Fatalf("null spec: %v", err)
+	}
+	if n.Spec != nil {
+		t.Fatalf("null spec decoded to %+v, want nil", n.Spec)
+	}
+
+	// Transaction level, through the wire: the row lands at the default —
+	// equal to the single-face add (the env helper's Priority-2 row) —
+	// and explicit 0 stays 0.
+	e := newEnv(t, model.W1Default)
+	single := e.add(t, "single add", nil)
+	var calls []BatchCall
+	if err := json.Unmarshal([]byte(`[
+		{"op":"create","spec":{"title":"batch omitted"}},
+		{"op":"create","spec":{"title":"batch explicit zero","priority":0}}
+	]`), &calls); err != nil {
+		t.Fatalf("decode calls: %v", err)
+	}
+	if _, err := e.core.Batch(e.ctx(), e.board, calls, "z"); err != nil {
+		t.Fatalf("batch: %v", err)
+	}
+	byTitle := map[string]model.Task{}
+	for _, row := range listAll(t, e) {
+		byTitle[row.Title] = row
+	}
+	omitted, ok := byTitle["batch omitted"]
+	if !ok {
+		t.Fatalf("batch create did not commit: %+v", byTitle)
+	}
+	if omitted.Priority != single.Priority {
+		t.Fatalf("batch create omitted priority: %d, want the single-add default %d",
+			omitted.Priority, single.Priority)
+	}
+	if zero, ok := byTitle["batch explicit zero"]; !ok || zero.Priority != 0 {
+		t.Fatalf("batch create explicit 0: %+v, want priority 0", zero)
+	}
+}
+
+// TestBatchVersionFormAmbiguity — if_version AND if_version_ref on one
+// call is refused, not silently resolved (the reference used to win:
+// fail-closed, but an ambiguous wire names itself — one form or the
+// other). The reference is resolvable here (a valid prior answer), so
+// the pre-fix path would have committed the patch.
+func TestBatchVersionFormAmbiguity(t *testing.T) {
+	e := newEnv(t, model.W1Default)
+	subj := e.add(t, "subject", nil)
+	v := subj.Version
+	labels := []string{"x"}
+	_, err := e.core.Batch(e.ctx(), e.board, []BatchCall{
+		{Op: "comment", Key: subj.Key, Body: "probe"},
+		{Op: "patch", Key: subj.Key, Patch: &TaskPatch{Labels: &labels},
+			IfVersion: &v, IfVersionRef: "$0.version"},
+	}, "z")
+	if err == nil {
+		t.Fatal("ambiguous if_version forms accepted (the reference silently won)")
+	}
+	if got := e.code(t, err); got != model.CodeBadRequest {
+		t.Fatalf("code: %s, want BAD_REQUEST (%v)", got, err)
+	}
+	if !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Fatalf("error does not name the ambiguity: %v", err)
+	}
+	// Refused pre-transaction: the subject untouched, no comment.
+	got := e.task(t, subj.Key)
+	if len(got.Labels) != 0 || got.Version != subj.Version {
+		t.Fatalf("ambiguous batch mutated the subject: %+v", got)
+	}
+	comments, err := e.core.ListComments(e.ctx(), e.board, subj.Key, 100, 0)
+	if err != nil {
+		t.Fatalf("comments: %v", err)
+	}
+	if len(comments.Items) != 0 {
+		t.Fatalf("ambiguous batch left comments: %+v", comments.Items)
+	}
+}
+
 // TestBatchGateRefusesBeforeAnyWrite — the gate runs BEFORE the batch
 // transaction (the engine's law: transactions stay pure database work). A
 // failing gate refuses the batch, records the gate-run event (every gate

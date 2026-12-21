@@ -61,6 +61,31 @@ func TestTaskBatchLocal(t *testing.T) {
 	if len(child.Task.Labels) != 1 || child.Task.Labels[0] != "batch" {
 		t.Fatalf("batched patch did not land: %+v", child.Task.Labels)
 	}
+	if subj.Priority != 2 {
+		t.Fatalf("single add priority: %d, want 2 (the create face's default)", subj.Priority)
+	}
+	if child.Task.Priority != 2 {
+		t.Fatalf("batch create priority: %d, want 2 (parity with task add — the create face's default)", child.Task.Priority)
+	}
+
+	// Explicit priority passes through as-is — 0 included (the single
+	// faces express "explicit 0" via *int; the batch wire must too).
+	var zeroResults []struct {
+		Index   int    `json:"index"`
+		TaskKey string `json:"task_key"`
+	}
+	runOK(t, nil, &zeroResults, "task", "batch", "--db", db, "--agent", agent,
+		"--calls", `[{"op":"create","spec":{"title":"The zero","priority":0}}]`)
+	if len(zeroResults) != 1 || zeroResults[0].TaskKey == "" {
+		t.Fatalf("zero-priority batch results: %+v", zeroResults)
+	}
+	var zeroChild struct {
+		Task model.Task `json:"task"`
+	}
+	runOK(t, nil, &zeroChild, "task", "get", "--db", db, zeroResults[0].TaskKey)
+	if zeroChild.Task.Priority != 0 {
+		t.Fatalf("explicit priority 0 did not pass through: %d", zeroChild.Task.Priority)
+	}
 
 	// The all-or-nothing law through the face: a stale version at call 1
 	// refuses the batch (exit 3, VERSION_CONFLICT), and the row call 0

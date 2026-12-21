@@ -1132,6 +1132,12 @@ func TestOpenAPIContract(t *testing.T) {
 	if len(tdBatch.Labels) != 1 || tdBatch.Labels[0] != "batch" {
 		t.Fatalf("batched patch did not land: %+v", tdBatch)
 	}
+	// The create face's default survives the batch wire (review fix):
+	// an omitted priority lands at 2 — the single-add default — never
+	// at the pool bottom.
+	if tdBatch.Priority != 2 {
+		t.Fatalf("batch create dropped the create face's default priority: %d, want 2", tdBatch.Priority)
+	}
 
 	// The all-or-nothing law: a stale version at call 1 refuses the batch;
 	// the row call 0 would have created is absent afterwards.
