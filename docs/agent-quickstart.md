@@ -135,6 +135,7 @@ liaisely task pr <key> [--ref <N>]   # no observation flags: read the task's PR 
 liaisely task block <key> --reason <text>   /   liaisely task unblock <key>
 liaisely task release <key> [--note <text>]   # a held row back to the ready pool
 liaisely task move <key> --to <status> --subtree   # move the task's WHOLE subtree (root + every descendant, children before parent): the per-row report on stdout; exit 1 when any row was refused
+liaisely task batch --calls <json>   # an ordered call list (create, patch, move, done, comment) in ONE all-or-nothing transaction: "$N.key"/"$N.version" reference an earlier call's answer; the first failing call rolls the whole batch back and the error names it
 liaisely next                  # peek the best ready task without claiming
 liaisely who [--board <key>]   # roster: liveness + held task per agent (--board = that board's agents; omitted = global)
 liaisely summary [--board <key>] [--agent <a>]   # one-call board read: the actor's active rows (me), the pending-decision window (attention), the roster, the board's counts
@@ -173,6 +174,21 @@ anywhere in the tree refuses the whole create, naming the failing row
 the same: the MCP `task_create` input and the REST `POST .../tasks` body
 take a recursive `children` array; a create without `children` is a
 single create, byte-for-byte.
+
+**The batch write face**: `task batch --calls <json>` (REST `POST
+.../boards/{key}/batch`) takes an ordered call list — `create`, `patch`,
+`move`, `done`, `comment` — and applies it in ONE write transaction,
+all-or-nothing: the first failing call rolls the whole batch back
+(nothing committed, published, or re-routed), and the error names the
+failing call and keeps its code. A call's key may be `"$N.key"` — the
+key call N produced — and its `if_version` may be `"$N.version"`, so a
+create-then-patch-then-comment submission chains by reference; a
+forward or out-of-range reference refuses before any gate runs. Every
+call runs the same law as its single-call sibling (the batch face
+orchestrates the engine, it does not bypass it) — `move`/`done` demand a
+literal key, because the pre-end gate's pre-transaction read cannot
+resolve a reference. The cap is 50 calls; a larger submission is several
+batches.
 
 REST (auth: `Authorization: Bearer <token>`; identity: `X-Agent: <name>`):
 `GET|POST /api/v1/boards`, `POST /api/v1/boards/{key}/claim`, `GET|POST /api/v1/boards/{key}/tasks`,

@@ -1098,6 +1098,57 @@ func TestOpenAPIContract(t *testing.T) {
 	e.check(t, "DELETE", taskURL(bkey, ta.Key), "", authHeaders(), nil,
 		http.StatusNoContent, "deleteTask", nil)
 
+	// ========================================================================
+	// The batch write face: an ordered call list in one all-or-nothing
+	// transaction. The row is created, patched, and commented by reference
+	// in one batch; a stale version inside a batch refuses the WHOLE batch
+	// and leaves the board untouched (the row the batch would have created
+	// is absent afterwards).
+	// ========================================================================
+	var batchOut struct {
+		Results []struct {
+			Index   int    `json:"index"`
+			Op      string `json:"op"`
+			TaskKey string `json:"task_key"`
+			Version int    `json:"version"`
+		} `json:"results"`
+	}
+	e.check(t, "POST", "/api/v1/boards/"+bkey+"/batch", "", authHeaders(),
+		jsonBody(t, map[string]any{"calls": []any{
+			map[string]any{"op": "create", "spec": map[string]any{"title": "Batch Row"}},
+			map[string]any{"op": "patch", "key": "$0.key", "patch": map[string]any{"labels": []string{"batch"}}, "if_version": "$0.version"},
+			map[string]any{"op": "comment", "key": "$0.key", "body": "batched"},
+		}}),
+		http.StatusOK, "batchWrite", &batchOut)
+	if len(batchOut.Results) != 3 {
+		t.Fatalf("batch results: %d, want 3", len(batchOut.Results))
+	}
+	if batchOut.Results[0].TaskKey == "" || batchOut.Results[1].TaskKey != batchOut.Results[0].TaskKey {
+		t.Fatalf("batch reference did not resolve: %+v", batchOut.Results)
+	}
+	var tdBatch model.Task
+	e.check(t, "GET", taskURL(bkey, batchOut.Results[0].TaskKey), "", authHeaders(), nil,
+		http.StatusOK, "getTask", &tdBatch)
+	if len(tdBatch.Labels) != 1 || tdBatch.Labels[0] != "batch" {
+		t.Fatalf("batched patch did not land: %+v", tdBatch)
+	}
+
+	// The all-or-nothing law: a stale version at call 1 refuses the batch;
+	// the row call 0 would have created is absent afterwards.
+	e.probe(t, "POST", "/api/v1/boards/"+bkey+"/batch", authHeaders(),
+		jsonBody(t, map[string]any{"calls": []any{
+			map[string]any{"op": "create", "spec": map[string]any{"title": "Batch Ghost"}},
+			map[string]any{"op": "patch", "key": "$0.key", "patch": map[string]any{"priority": 5}, "if_version": 99999},
+		}}),
+		http.StatusConflict, "VERSION_CONFLICT")
+	var tasksE model.Page[model.Task]
+	e.check(t, "GET", taskURL(bkey), "", authHeaders(), nil, http.StatusOK, "listTasks", &tasksE)
+	for _, task := range tasksE.Items {
+		if task.Title == "Batch Ghost" {
+			t.Fatalf("refused batch committed its first call: %+v", task)
+		}
+	}
+
 	// deleteBoard: an empty board needs no force → 204; build-board
 	// still holds live tb → 409; force → 204.
 	e.check(t, "DELETE", "/api/v1/boards/"+emptyBoard.Key, "", authHeaders(), nil,
