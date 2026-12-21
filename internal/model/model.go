@@ -1881,6 +1881,19 @@ type TaskFilter struct {
 	Label    string
 	Parent   string   // parent task KEY
 	Caps     []string // capability filter: keep rows whose labels intersect this set (the R4 set-intersection law; empty = no filter)
+	// OpenOnly — the list-read default (LIA-1270): when set, the read
+	// excludes the board's terminal (end-role) rows — the open-work view.
+	// The engine resolves it against the board's workflow (the end-role
+	// statuses); the opt-in faces (--all / include_terminal) leave it
+	// clear for the all-rows behavior. The internal rollup reads (digest,
+	// report, briefing, metrics, the dispatcher) leave it clear — they
+	// need the terminal rows.
+	OpenOnly bool
+	// StatusNotIn — exclude rows whose status is in this set. The
+	// OpenOnly resolution fills it (the board's end-role statuses); a
+	// caller may also set it directly. Pushed into the query (not a
+	// post-filter), so the cursor pagination stays correct.
+	StatusNotIn []string
 }
 
 // AskFilter is the filter half of an E5 structured query (M8 D3). Empty

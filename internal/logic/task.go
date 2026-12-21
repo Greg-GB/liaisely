@@ -766,12 +766,48 @@ func (c *Core) GetTask(ctx context.Context, board, key, actor string) (*model.Ta
 
 // ListTasks returns one page of filtered tasks. limit clamps to
 // [1, MaxListLimit]; cursor is an offset (see store.ListTasks).
+// terminalStatuses returns the board's end-role status keys — the rows a
+// default (open-only) list read hides (LIA-1270). The end-role set is the
+// workflow's own (done, cancelled, and any custom end status); the
+// internal rollup reads never call this (they need the terminal rows).
+func (c *Core) terminalStatuses(ctx context.Context, board string) ([]string, error) {
+	_, wf, err := c.boardAndWorkflow(ctx, c.db, board)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, st := range wf.Statuses {
+		if st.Role == model.RoleEnd {
+			out = append(out, st.Key)
+		}
+	}
+	return out, nil
+}
+
+// appendStatusNotIn unions the exclusion set without aliasing the base
+// slice (the union read reuses one filter across boards; a duplicate in a
+// NOT IN list is harmless, so no dedup).
+func appendStatusNotIn(base, extra []string) []string {
+	out := make([]string, 0, len(base)+len(extra))
+	out = append(out, base...)
+	return append(out, extra...)
+}
+
 func (c *Core) ListTasks(ctx context.Context, board string, f model.TaskFilter, limit, cursor int) (*model.Page[model.Task], error) {
 	if limit <= 0 {
 		limit = DefaultListLimit
 	}
 	if limit > MaxListLimit {
 		limit = MaxListLimit
+	}
+	if f.OpenOnly {
+		// The open-only default (LIA-1270): resolve the board's end-role
+		// statuses and push the exclusion into the query.
+		terminal, err := c.terminalStatuses(ctx, board)
+		if err != nil {
+			return nil, err
+		}
+		f.StatusNotIn = appendStatusNotIn(f.StatusNotIn, terminal)
 	}
 	rows, next, err := store.ListTasks(ctx, c.db, board, f, limit, cursor)
 	if err != nil {

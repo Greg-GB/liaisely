@@ -1006,9 +1006,16 @@ export class Client extends Core {
   /** List the board's tasks, one page. The cursor is opaque (a string;
       absent = first page) and is followed by the caller until the page
       stops carrying one — that loop is what makes the columns show every
-      row (LIA-299). */
+      row (LIA-299). include_terminal=true keeps the terminal rows: the
+      board page is the human surface and renders the Done/Cancelled
+      columns and the timeline from them (LIA-1270 flipped the engine
+      default to open-only; the web opts out here so its reads are
+      byte-for-byte what they were). */
   listTasks(key: string, limit = 200, cursor?: string): Promise<TaskPage> {
-    const q: Record<string, string> = { limit: String(limit) };
+    const q: Record<string, string> = {
+      limit: String(limit),
+      include_terminal: "true",
+    };
     if (cursor) q.cursor = cursor;
     return this.request<TaskPage>(
       "GET",
