@@ -39,6 +39,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -162,14 +163,37 @@ func (b *BuildChecker) gitOrReal() func(ctx context.Context, dir string, args ..
 }
 
 // realGit runs one git command in the checkout and returns its combined
-// output (stdout+stderr).
+// output (stdout+stderr). The child environment is stripped of GIT_DIR
+// and GIT_WORK_TREE: git exports both to the pre-push hook of a LINKED
+// worktree, and a child inheriting them judges the -C target against the
+// exported gitdir instead of the directory on its own merits —
+// `rev-parse --git-dir` short-circuits on GIT_DIR (exit 0) and the
+// fail-closed premise breaks (LIA-1220). The variables are REMOVED, not
+// blanked: git treats an empty GIT_DIR as invalid.
 func realGit(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = gitEnvStripped()
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
 	err := cmd.Run()
 	return buf.String(), err
+}
+
+// gitEnvStripped returns the process environment without GIT_DIR and
+// GIT_WORK_TREE — the two variables git exports into linked-worktree
+// hook children that would redirect `git -C <dir>` discovery (LIA-1220).
+func gitEnvStripped() []string {
+	env := os.Environ()
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if name == "GIT_DIR" || name == "GIT_WORK_TREE" {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 // originMatchesRepo reports whether a git remote URL names owner/repo

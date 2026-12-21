@@ -39,6 +39,12 @@ func initTestRepo(t *testing.T, origin string) string {
 	}
 	for _, a := range args {
 		cmd := exec.Command("git", a...)
+		// LIA-1220: the fixture's git commands must judge their target
+		// on its own merits even when the test process runs under an
+		// exported GIT_DIR (the linked-worktree hook shape) — otherwise
+		// `git -C <tmp>` short-circuits onto the exported gitdir and the
+		// fixture mutates (or fails against) the wrong repo.
+		cmd.Env = gitEnvStripped()
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", a, err, out)
 		}
@@ -136,6 +142,35 @@ func TestBuildCheckerValidationFailClosed(t *testing.T) {
 	b = NewBuildChecker(cfg, nil, discardLog())
 	if b == nil || b.timeout != 90*time.Second {
 		t.Fatalf("timeout knob = %+v, want 90s", b)
+	}
+}
+
+// TestBuildCheckerValidationFailClosedUnderGitDir — LIA-1220 regression:
+// git exports GIT_DIR and GIT_WORK_TREE to the pre-push hook of a LINKED
+// worktree, and every test binary inherits them. The fail-closed premise
+// — a fresh t.TempDir() is not a checkout — must hold regardless: realGit
+// strips the exported variables from the child environment, so
+// `git -C <dir>` judges the directory on its own merits. The export points
+// at a REAL checkout whose origin matches cfg.Repo — the shape a worktree
+// hook actually carries: with the export present in the child environment,
+// rev-parse --git-dir short-circuits on GIT_DIR (exit 0) and the origin
+// read succeeds, so the checker wires and this test fails (the pre-fix
+// behavior). A test-side t.Setenv("GIT_DIR", "") is NOT the fix: git
+// treats an empty GIT_DIR as invalid.
+func TestBuildCheckerValidationFailClosedUnderGitDir(t *testing.T) {
+	checkout := initTestRepo(t, "git@github.com:Greg-GB/liaisely.git")
+	t.Setenv("GIT_DIR", filepath.Join(checkout, ".git"))
+	t.Setenv("GIT_WORK_TREE", checkout)
+
+	cfg := Config{Token: "tok", Repo: "Greg-GB/liaisely", BuildCmd: "true"}
+	cfg.BuildDir = t.TempDir() // not a checkout
+	logBuf := &strings.Builder{}
+	logger := slog.New(slog.NewTextHandler(w{t, logBuf}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	if b := NewBuildChecker(cfg, nil, logger); b != nil {
+		t.Fatal("a non-checkout dir must refuse even with GIT_DIR exported (LIA-1220)")
+	}
+	if !strings.Contains(logBuf.String(), "build check disabled") {
+		t.Errorf("refusal not named in the log: %q", logBuf.String())
 	}
 }
 
