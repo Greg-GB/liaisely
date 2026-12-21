@@ -2388,10 +2388,10 @@ type TaskSpec struct {
 	// kind="pr" artifact is immune to the auto-link's create-only
 	// upsert — the citation-driven writer leaves it exactly as is.
 	// The cross-review row declares the PR it reviews at creation.
-	Artifacts    []Artifact `json:"artifacts,omitempty"`
-	Parent       string     `json:"parent,omitempty"` // parent task key
-	BlockedBy    []string   `json:"blocked_by,omitempty"`
-	Status       string     `json:"status,omitempty"`
+	Artifacts []Artifact `json:"artifacts,omitempty"`
+	Parent    string     `json:"parent,omitempty"` // parent task key
+	BlockedBy []string   `json:"blocked_by,omitempty"`
+	Status    string     `json:"status,omitempty"`
 	// Ordered — the ordered-container flag (M13, LIA-342): when true,
 	// creating a child of this task auto-blocks it on the newest existing
 	// sibling. Default false (no auto-blockers, byte-for-byte today).
