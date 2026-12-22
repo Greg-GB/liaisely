@@ -717,13 +717,14 @@ export default function (pi: ExtensionAPI) {
     name: "liaisely_task",
     label: "Board: Task",
     description:
-      "Read a task (key) — returns the task plus its last 20 comments and last 20 events, the resume context; or list tasks (status/assignee/label filters, cursor pagination).",
+      "Read a task (key) — returns the task plus its last 20 comments and last 20 events, the resume context; or list tasks (status/assignee/label filters, cursor pagination). The default list read is open-only — terminal (done/cancelled) rows are excluded; include_terminal=true returns all rows.",
     parameters: Type.Object({
       board: boardParam,
       key: Type.Optional(Type.String({ description: "Task key to read (e.g. LIA-42); omit to list" })),
       status: Type.Optional(Type.String({ description: "List filter: status (backlog|ready|in_progress|review|done|blocked|cancelled)" })),
       assignee: Type.Optional(Type.String({ description: "List filter: assignee" })),
       label: Type.Optional(Type.String({ description: "List filter: label" })),
+      include_terminal: Type.Optional(Type.Boolean({ description: "List reads exclude terminal (done/cancelled) rows by default; true = include them (all rows)" })),
       limit: Type.Optional(Type.Number({ description: "Page size (default 50, max 200)" })),
       cursor: Type.Optional(Type.String({ description: "Page cursor from next_cursor" })),
     }),
@@ -744,6 +745,7 @@ export default function (pi: ExtensionAPI) {
       if (params.status) qs.set("status", params.status);
       if (params.assignee) qs.set("assignee", params.assignee);
       if (params.label) qs.set("label", params.label);
+      if (params.include_terminal) qs.set("include_terminal", "true");
       if (params.limit !== undefined) qs.set("limit", String(params.limit));
       if (params.cursor) qs.set("cursor", params.cursor);
       const data = (await call(

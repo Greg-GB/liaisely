@@ -441,11 +441,67 @@ const { resolveConfig, parseWatchFlag, parseWakeFilter } = jiti(path.resolve(her
       wfSet.out?.error ?? wfSet.raw,
     );
 
+    // The premature-done gate (the merge gate): a row carrying a PR artifact
+    // cannot reach done until the merge is observed. The work loop reports the
+    // merge (the pr-fact verb) so the gate passes — filing a fact never bumps
+    // the task version, so the done below keeps the version it has been
+    // tracking.
+    const prRep = runDrive(work, "liaisely_pr_report", {
+      key,
+      pr: "1",
+      state: "merged",
+      merged_at: "2026-12-22T00:00:00Z",
+      merge_commit: "0123456789abcdef0123456789abcdef01234567",
+    });
+    check("work loop: pr_report (the merge is observed — the done gate passes)", prRep.out?.ok === true, prRep.out?.error ?? prRep.raw);
+
     const done = runDrive(work, "liaisely_done", { key, note: "Evidence: the scratch task completed every step of the suite.", version });
     check("work loop: done with evidence note", done.out?.ok === true, done.out?.error ?? done.raw);
 
     const got = runDrive(work, "liaisely_task", { key });
     check("work loop: read back shows done", got.out?.ok === true && /"status"\s*:\s*"done"/.test(got.out?.text ?? ""), got.out?.error ?? "");
+
+    // include_terminal pass-through (the open-only list-read default): the
+    // default list read excludes terminal rows; include_terminal=true opts in.
+    // One row is driven open -> terminal, and the three reads pin both halves
+    // of the law: absent = open-only (the terminal row drops out), true = all.
+    {
+      const itRow = runDrive(work, "liaisely_create", {
+        title: "scratch: include_terminal pass-through row",
+        description: "Acceptance: present in the default read while open, absent once terminal, present again with include_terminal=true.",
+      });
+      const itKey = itRow.out?.details?.task?.key ?? "";
+      let itv = itRow.out?.details?.task?.version ?? 0;
+      const itMoved = runDrive(work, "liaisely_move", { key: itKey, to: "ready", version: itv });
+      itv = itMoved.out?.details?.task?.version ?? itv;
+      check("include_terminal: scratch row created + ready", itRow.out?.ok === true && itMoved.out?.ok === true, itMoved.out?.error ?? itRow.out?.error ?? "");
+
+      const openRead = runDrive(work, "liaisely_task", { limit: 200 });
+      check(
+        "include_terminal: the open row is in the default read",
+        openRead.out?.ok === true && (openRead.out?.text ?? "").includes(itKey),
+        openRead.out?.error ?? "",
+      );
+
+      const itClaim = runDrive(work, "liaisely_claim", { key: itKey });
+      itv = itClaim.out?.details?.task?.version ?? itv;
+      const itDone = runDrive(work, "liaisely_done", { key: itKey, note: "Evidence: include_terminal pass-through scratch row.", version: itv });
+      check("include_terminal: scratch row driven to done", itDone.out?.ok === true, itDone.out?.error ?? itDone.raw ?? "");
+
+      const termRead = runDrive(work, "liaisely_task", { limit: 200 });
+      check(
+        "include_terminal: the terminal row is absent from the default read (open-only)",
+        termRead.out?.ok === true && !(termRead.out?.text ?? "").includes(itKey),
+        termRead.out?.error ?? "",
+      );
+
+      const allRead = runDrive(work, "liaisely_task", { limit: 200, include_terminal: true });
+      check(
+        "include_terminal: include_terminal=true includes the terminal row (pass-through)",
+        allRead.out?.ok === true && (allRead.out?.text ?? "").includes(itKey),
+        allRead.out?.error ?? "",
+      );
+    }
 
     // claim-by-key: a keyed claim names the row, so it lands on the keyed task
     // even when the pool tie-break would pick a different ready row. Two
