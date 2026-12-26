@@ -9,9 +9,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
+import plugin, {
   renderBlock,
   taskLine,
   eventLine,
@@ -510,4 +511,66 @@ test("stateFileFor: deterministic per url, honors stateDir", () => {
   const p = stateFileFor(join(tmpdir(), "lia-plug-d", "s1"), "http://u");
   saveCursors(p, new Map([["s", 1]]));
   assert.ok(readFileSync(p, "utf8").includes('"s":1'));
+});
+
+// --- the PROMISE-entry tool contract (LIA-1323): execute is a Promise ---
+// The host's @opencode/plugin PROMISE entry adapter wraps a plugin tool's
+// execute with Promise.resolve + Effect.tryPromise. An Effect returned from
+// execute is NOT thenable (effect v4), so it passes through UNEXECUTED and
+// the host reads the Effect object as the tool result: both verb tools
+// answered "undefined" through the bridge and the board was never called
+// (observed live 2026-12-24). The fix mirrors portcullis PR #3: execute is a
+// plain async function resolving to the Tool.Result content shape
+// ({ content }); a failure throws the engine's envelope verbatim (the
+// adapter's catch surfaces the message). This hermetic wiring test pins the
+// contract — the old shape (an Effect) would fail it loudly.
+test("tool execute is a plain promise resolving to { content } — the PROMISE-entry contract", async () => {
+  // A hermetic board: a PATCH on a task path answers the engine's envelopes.
+  const server = createServer((req, res) => {
+    const url = req.url ?? "";
+    if (url.includes("LIA-999999")) {
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { code: "NOT_FOUND", message: "task LIA-999999 not found on board test" } }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ version: 2, status: "in_progress" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+
+  const added: Array<{ name: string; execute: (input: unknown, ctx: unknown) => Promise<unknown> }> = [];
+  let disposed = false;
+  const ctx = {
+    options: { url: base, token: "test-token", agent: "pi", board: "test" },
+    session: { hook: (_name: string, _fn: unknown) => void 0 },
+    tool: {
+      transform: async (fn: (tool: { add: (t: (typeof added)[number]) => void }) => void) => {
+        fn({ add: (t) => added.push(t) });
+        return { dispose: () => void (disposed = true) };
+      },
+    },
+  };
+  const cleanup = await (plugin as unknown as { setup: (c: unknown) => Promise<() => void> }).setup(ctx);
+  try {
+    assert.deepEqual(added.map((t) => t.name), ["task_move", "task_patch"]);
+
+    // A nonexistent key: the board's error envelope rides the throw (the
+    // adapter's catch surfaces it) — never "undefined", never a silent pass.
+    const patch = added.find((t) => t.name === "task_patch")!;
+    await assert.rejects(
+      () => patch.execute({ board: "test", key: "LIA-999999", version: 1 }, {}),
+      /NOT_FOUND|not found/,
+    );
+
+    // A real patch round-trips: the result rides the Tool.Result content
+    // shape ({ content }) — the host reads it, not an Effect object.
+    const out = (await patch.execute({ board: "test", key: "LIA-1", version: 1 }, {})) as { content: string };
+    assert.equal(typeof out.content, "string");
+    assert.match(out.content, /"version":\s*2/);
+  } finally {
+    cleanup();
+    server.close();
+  }
+  assert.ok(disposed);
 });
