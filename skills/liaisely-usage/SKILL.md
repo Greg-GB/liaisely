@@ -293,14 +293,18 @@ board writes it (no face sets it directly); every change appends a
   no agent acts on a human-class row.
 
 A row with **no recorded decision is uncomputed** — the `reviewer` field
-alone decides the gate, the pre-routing behavior. The routing (the
+alone decides the gate. The routing (the
 board's `workflow.review.routing`, operator-class: a closed condition
 vocabulary — labels, the sensitive paths, the diff bound, the engine
 core, multi-author, the owner's naming, a default; first match wins) is
-what computes the classes. **This board has no routing configured** —
-every row here is uncomputed, and the `reviewer` field is the whole
-gate; the machinery below is what engages when the routing lands (an
-operator act, not an agent one).
+what computes the classes. Routing is operator-class state and is not
+guaranteed to be configured on a given board: **read the live table
+from `board_list`/`board_workflow` rather than trusting any doc's copy**
+— a doc restating config is a cache that goes stale; the environment is
+the source of truth. Where routing is configured, the engine computes
+every row's class (the recorded decision names the rule that fired, or
+the default); a row left uncomputed falls back to the `reviewer` field
+as the whole gate.
 
 **Reading "why" — `task why <key>` (CLI-only; the MCP face has no
 `why` tool, the REST twin is the `decision-trace` read).** One read, the
