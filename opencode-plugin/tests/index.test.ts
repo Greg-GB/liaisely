@@ -513,13 +513,13 @@ test("stateFileFor: deterministic per url, honors stateDir", () => {
   assert.ok(readFileSync(p, "utf8").includes('"s":1'));
 });
 
-// --- the PROMISE-entry tool contract (LIA-1323): execute is a Promise ---
+// --- the PROMISE-entry tool contract: execute is a Promise ---
 // The host's @opencode/plugin PROMISE entry adapter wraps a plugin tool's
 // execute with Promise.resolve + Effect.tryPromise. An Effect returned from
 // execute is NOT thenable (effect v4), so it passes through UNEXECUTED and
 // the host reads the Effect object as the tool result: both verb tools
 // answered "undefined" through the bridge and the board was never called
-// (observed live 2026-12-24). The fix mirrors portcullis PR #3: execute is a
+// (observed live 2026-12-24). The fix: execute is a
 // plain async function resolving to the Tool.Result content shape
 // ({ content }); a failure throws the engine's envelope verbatim (the
 // adapter's catch surfaces the message). This hermetic wiring test pins the

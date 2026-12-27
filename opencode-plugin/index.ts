@@ -815,8 +815,8 @@ export default Plugin.define({
             // Effect returned from here is NOT thenable (effect v4), so
             // Promise.resolve passes it through unexecuted and the host reads
             // the Effect object as the result: the tool answers "undefined" and
-            // the board is never called (observed live 2026-12-24; the mirror
-            // fix is portcullis PR #3). The result rides the Tool.Result
+            // the board is never called (observed live 2026-12-24). The result
+            // rides the Tool.Result
             // content shape ({ content }). A thrown error rides the adapter's
             // catch — the plain Error carries the engine's envelope verbatim
             // (verbErrorText), so the host surfaces the board's error text.
