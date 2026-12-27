@@ -105,7 +105,9 @@ cost them.
   .git/hooks/pre-push`, docs/operations.md §9): it re-runs the standing
   bar at push time — `gofmt -l .` (must print nothing), `go build ./...`,
   `go vet ./...`, `go mod verify`, `go test -race ./...`, then the
-  credential-leak `liaisely scan` over the push surface — so "a local
+  credential-leak `liaisely scan` over the push surface, then the
+  public-surface leak check (`leak-check.sh range`) over the pushed
+  commit messages and changed lines — so "a local
   change still runs the full bar before its PR" holds whether or not the
   agent remembers. Fail closed: no go toolchain, a failed gate build, or
   any red step refuses the push (the bar is the standard, not a hint).
@@ -666,7 +668,10 @@ task's thread and its `kind=pr` artifact. Existing keys in comments are
 historical provenance from the private-board era: new code is
 key-free, but historical ticket keys in touched files stay as
 provenance. The task's thread carries the provenance; the repo
-carries the rule.
+carries the rule. The gate is the program: `leak-check.sh` — the
+pre-push hook runs it over the push surface, and `leak-check.sh pr <N>`
+checks a PR's body, commit messages, and diff (run it before the PR
+opens: a squash-merge folds the body into the commit).
 
 ## The ops-task convention
 
@@ -836,6 +841,25 @@ decisions are recorded in `scanignore` (one line: the pattern + the
 reason — the file is the reviewable judgment log for the
 high-entropy class); the recipes' decisions go in the PR body if
 anything borderline was kept.
+
+**The reference class is a program too: `leak-check.sh`** — the
+ticket-key + private-name half of the leak law (this section + "Ticket
+keys stay on the board"), over the surfaces a PR exposes rather than
+over files: the PR title + body, its commit messages, and the diff's
+ADDED lines (the rule is "new code is key-free" — historical keys in
+untouched lines are provenance and stay). Run it BEFORE the PR opens
+(`./leak-check.sh text` on the drafted body, `range` on the branch) and
+again after (`./leak-check.sh pr <N>`): a squash-merge folds the body
+into the commit, so a body leak lands in history. The pre-push hook
+runs the range half over the push surface automatically. The patterns:
+the built-in board-key shape (`LIA-<n>`, the product's default prefix)
+plus a LOCAL denylist — `leak-denylist`, gitignored ON PURPOSE (the
+file IS the list of names that must not be public;
+`leak-denylist.sample` shows the format; a missing denylist is a loud
+warning, the key class still runs). Test files are exempt from the KEY
+class (a fixture key is data — the scan's carve-out, the same shapes);
+the denylist applies everywhere. A hit is a finding, not a verdict —
+the decision rides the PR body, like the scan recipe's.
 
 ## Where to look
 

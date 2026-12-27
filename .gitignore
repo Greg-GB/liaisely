@@ -23,3 +23,7 @@ node_modules
 
 # Local scratch (untracked utility code, never ships)
 /tmpdbdump/
+
+# The local leak denylist: the names that must never be public — the
+# file IS the sensitive list (leak-denylist.sample shows the format)
+leak-denylist

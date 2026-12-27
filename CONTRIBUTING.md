@@ -39,9 +39,12 @@ re-runs the bar on changes that touch Go code (a `.go` file, `go.mod`,
 a new non-test `.go` file needs a `_test.go` in its directory. Web
 changes run the TypeScript job (`tsc`, tests, build). The
 credential-leak scan (`liaisely scan`) and the supply-chain gates run
-on every Go change. The `scope-drift` and `trailer` workflows stay
-disabled while the budget is paused — the convention is no CI behavior
-change: the triggers simply stay off.
+on every Go change. The public-surface leak check (`leak-check.sh` —
+board ticket keys + the local denylist over a PR's body, commit
+messages, and diff) runs at push time via the pre-push hook and is the
+contributor's law before a PR opens (AGENTS.md). The `scope-drift` and
+`trailer` workflows stay disabled while the budget is paused — the
+convention is no CI behavior change: the triggers simply stay off.
 
 ## The docs bar
 
