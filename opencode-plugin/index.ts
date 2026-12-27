@@ -107,7 +107,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import os from "node:os";
-import { Effect, Schema } from "effect";
+import { Schema } from "effect";
 import { Plugin } from "@opencode/plugin";
 import { taskMove, taskPatch, verbErrorText, type VerbClient } from "./verbs.ts";
 import {
@@ -809,13 +809,26 @@ export default Plugin.define({
             }),
             description:
               "Move a board task to a status (the spec's patchTask with status set; `note` rides note-gated targets). Optimistic concurrency: pass the row's current version. A single VERSION_CONFLICT is retried transparently against the fresh version (the result carries retried: true); a second conflict surfaces verbatim.",
-            execute: (input: any) =>
-              Effect.tryPromise({
-                try: () =>
-                  taskMove(client, input.board, input.key, input.to, input.version, input.note).then((r) => JSON.stringify(r)),
-                catch: (e: unknown) => new Error(verbErrorText(e)),
-              }),
-          } as any); // the error channel is the host's Tool.Error; a plain Error surfaces the same message (the class is host-owned, see verbs.ts)
+            // The PROMISE entry's host contract (dist/promise/tool.d.ts Info):
+            // execute is a plain function returning Promise<Tool.Result> — the
+            // adapter wraps it with Promise.resolve + Effect.tryPromise. An
+            // Effect returned from here is NOT thenable (effect v4), so
+            // Promise.resolve passes it through unexecuted and the host reads
+            // the Effect object as the result: the tool answers "undefined" and
+            // the board is never called (observed live 2026-12-24; the mirror
+            // fix is portcullis PR #3). The result rides the Tool.Result
+            // content shape ({ content }). A thrown error rides the adapter's
+            // catch — the plain Error carries the engine's envelope verbatim
+            // (verbErrorText), so the host surfaces the board's error text.
+            execute: async (input: any) => {
+              try {
+                const r = await taskMove(client, input.board, input.key, input.to, input.version, input.note);
+                return { content: JSON.stringify(r) };
+              } catch (e) {
+                throw new Error(verbErrorText(e));
+              }
+            },
+          } as any);
           tool.add({
             name: "task_patch",
             input: Schema.Struct({
@@ -835,17 +848,20 @@ export default Plugin.define({
             }),
             description:
               "Patch a board task (status, note, priority, reviewer, labels, paths, artifacts, due — pass at least one field). Optimistic concurrency: pass the row's current version. A single VERSION_CONFLICT is retried transparently against the fresh version (the result carries retried: true); a second conflict surfaces verbatim.",
-            execute: (input: any) =>
-              Effect.tryPromise({
-                try: () => {
-                  const fields: Record<string, unknown> = {};
-                  for (const k of ["status", "note", "priority", "reviewer", "labels", "paths", "artifacts", "due"]) {
-                    if (input[k] !== undefined) fields[k] = input[k];
-                  }
-                  return taskPatch(client, input.board, input.key, fields, input.version).then((r) => JSON.stringify(r));
-                },
-                catch: (e: unknown) => new Error(verbErrorText(e)),
-              }),
+            // Same PROMISE-entry contract as task_move above: a plain async
+            // function resolving to { content } — never an Effect.
+            execute: async (input: any) => {
+              try {
+                const fields: Record<string, unknown> = {};
+                for (const k of ["status", "note", "priority", "reviewer", "labels", "paths", "artifacts", "due"]) {
+                  if (input[k] !== undefined) fields[k] = input[k];
+                }
+                const r = await taskPatch(client, input.board, input.key, fields, input.version);
+                return { content: JSON.stringify(r) };
+              } catch (e) {
+                throw new Error(verbErrorText(e));
+              }
+            },
           } as any);
         });
         cleanups.push(() => reg.dispose());
