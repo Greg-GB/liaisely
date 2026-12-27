@@ -1,0 +1,30 @@
+# leak-denylist — the LOCAL, gitignored half of the public-surface leak
+# gate (leak-check.sh). One entry per line — <regex> # <reason> — the
+# scanignore format: a case-insensitive ERE that must never appear in
+# the public repo, and the recorded decision for WHY.
+#
+# The file is gitignored ON PURPOSE: it is the list of names that must
+# not be public (private projects, internal hosts, other boards' key
+# prefixes), so committing it would leak them. Every clone that opens
+# public PRs records its own:
+#
+#     cp leak-denylist.sample leak-denylist
+#
+# Entry shapes:
+#   - a private project's name (a non-public repo, its boards, its
+#     mirrors) — a plain substring matches case-insensitively;
+#   - an internal host or address shape the scan's IP recipe judges;
+#   - another board's ticket-key prefix, as a regex — the built-in
+#     LIA-<digits> class needs no entry (it always runs), but a second
+#     board's keys do.
+#
+# A missing leak-denylist is a WARNING, not a failure: leak-check.sh
+# still runs the built-in ticket-key class. The private-name class
+# only bites where the names are recorded — so record them.
+#
+# This file is COMMITTED (the sample): it never carries a real name —
+# the real list lives in the gitignored leak-denylist beside it.
+
+# Format examples (placeholders, never real):
+# ^example-private-project$ # a private project's name, never in public artifacts
+# ^example-board-[0-9]+$ # another board's ticket-key shape

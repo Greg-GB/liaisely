@@ -1,0 +1,366 @@
+#!/bin/sh
+# leak-check — the public-surface leak gate: the reference class
+# (board ticket keys + private names), the next of kin to `liaisely
+# scan` (the credential class). AGENTS.md "Ticket keys stay on the
+# board" + "No sensitive data in the repo", promoted from discipline to
+# a program: a gate is a program.
+#
+# The repo is public. Two reference classes must never ride into it:
+#   - a board ticket key (LIA-<n> or any board's equivalent): the key
+#     is unresolvable outside the board that issued it; the citation
+#     lives on the board (the task's thread and its kind-pr artifact);
+#   - a private project's name: naming a non-public repo, host, or
+#     board pins the public repo to internal infrastructure.
+#
+# The surfaces a PR exposes — checked here, in order of how final they
+# are (a squash-merge folds the body into the commit, so a body leak
+# lands in history):
+#   1. the PR title + body          (pr mode; text mode for a draft)
+#   2. the PR's commit messages     (pr mode)
+#   3. the diff's ADDED lines       (pr / range mode — the rule is
+#                                    "new code is key-free"; historical
+#                                    keys in untouched lines are
+#                                    provenance and stay)
+#
+# Usage:
+#   ./leak-check.sh pr <N>              surfaces 1-3 of PR <N> (needs gh)
+#   ./leak-check.sh range <base> <head> commit messages (base..head) +
+#                                       added lines (base...head) — the
+#                                       local half, what the pre-push
+#                                       hook runs over the push surface
+#   ./leak-check.sh text [file]         arbitrary text checked whole —
+#                                       a drafted PR body or comment
+#                                       (stdin when no file): run it
+#                                       BEFORE `gh pr create`, the body
+#                                       is public the moment it returns
+#   ./leak-check.sh selftest            the drill: the gate must bite
+#                                       (planted key red, clean text
+#                                       green, test-file fixture exempt)
+#
+# The patterns:
+#   - ticket-key (built-in): the board-key shape, LIA-<digits> (the
+#     product's default prefix). A board with a custom prefix adds its
+#     regex to the denylist.
+#   - denylist (LOCAL, never committed): `leak-denylist` at the repo
+#     root — one `<regex> # <reason>` per line, case-insensitive ERE,
+#     the scanignore format. It names what must never appear in the
+#     public repo (private project names, internal hosts, other
+#     boards' key prefixes). The file ITSELF is sensitive — it IS the
+#     list of names that must not be public — so it is gitignored and
+#     `leak-denylist.sample` shows the format. A missing denylist is a
+#     WARNING, not a failure: the ticket-key class still runs.
+#
+# Exemptions (mirroring the scan gate's fixture carve-outs):
+#   - test files (*_test.go, *.test.ts(x), *.test.js, *_test.ts,
+#     *_test.py, test_*.py, any testdata/ path) are exempt from the
+#     TICKET-KEY class — a fixture key is data, not a reference (the
+#     scan's throwaway-fixture law). The DENYLIST class applies
+#     EVERYWHERE: a private name is a leak in a fixture too.
+#   - the body / commit-message / text surfaces carry NO exemptions:
+#     prose is prose.
+#
+# Known gap (documented, not hidden): the ticket-key check is
+# line-based and cannot tell a comment from data — a real key in a
+# TEST-FILE COMMENT is the residual class the gate does not police
+# (it is indistinguishable from fixture data to a line scanner). The
+# rule stands regardless: code comments carry no ticket keys, in test
+# files included.
+#
+# A hit is a finding, not a verdict (the recipe's law): findings fail
+# the gate (exit 1), and a borderline hit gets a deliberate decision —
+# the decision rides the PR body, like the scan recipe's. There is no
+# allowlist manifest: the key-shape table takes no exemptions, and
+# neither does this class — the fix for a false positive is the code
+# shape (a fixture belongs in a test file), not a waiver.
+#
+# Exit law (the scan's): 0 clean, 1 findings, 2 operational error.
+
+set -u
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SELF="$ROOT/$(basename -- "$0")"
+DENYLIST="$ROOT/leak-denylist"
+
+# The built-in ticket-key shape: the product's default prefix, with
+# word boundaries (a key embedded in a longer token is not a key).
+TICKET_RE='(^|[^A-Za-z0-9_])(LIA-[0-9]+)([^0-9A-Za-z_]|$)'
+
+TMPD=$(mktemp -d "${TMPDIR:-/tmp}/leak-check.XXXXXX") || exit 2
+DENY_TMP="$TMPD/deny"
+WORK_TMP="$TMPD/work"
+trap 'rm -rf "$TMPD"' EXIT INT TERM
+: > "$DENY_TMP"
+
+findings=0
+deny_loaded=0
+
+# report <where> <class>: one finding line. The denylist MATCH is never
+# echoed (the scan's masking law — a leak must not round-trip through
+# the gate's own output); the recorded reason in leak-denylist is the
+# pointer.
+report() {
+	findings=$((findings + 1))
+	echo "leak-check: $1: $2" >&2
+}
+
+# is_test_file <path>: the scan gate's fixture carve-out, the same
+# shapes across the repo's languages (a fixture key is data).
+is_test_file() {
+	case $1 in
+	testdata/* | */testdata/* | *_test.go | *_test.ts | *_test.tsx | *_test.js | *_test.py | test_*.py | */test_*.py | *.test.ts | *.test.tsx | *.test.js)
+		return 0
+		;;
+	esac
+	return 1
+}
+
+# load_denylist: read the local denylist into DENY_TMP (one ERE per
+# line). A missing file warns loudly — the private-name class goes
+# unchecked on record, not silently. An entry without a reason is an
+# error: the decision is the point (the scanignore law).
+load_denylist() {
+	if [ ! -f "$DENYLIST" ]; then
+		echo "leak-check: WARNING — no leak-denylist at the repo root: the private-name class is UNCHECKED (cp leak-denylist.sample leak-denylist and record the names; the file is gitignored — it is sensitive)" >&2
+		return 0
+	fi
+	deny_loaded=1
+	awk '
+		/^[[:space:]]*$/ || /^[[:space:]]*#/ { next }
+		{
+			cut = index($0, " # ")
+			if (cut == 0) {
+				printf "leak-check: denylist line %d: missing \" # reason\" (the decision is the point)\n", NR > "/dev/stderr"
+				exit 2
+			}
+			pat = substr($0, 1, cut - 1)
+			gsub(/^[[:space:]]+|[[:space:]]+$/, "", pat)
+			if (pat == "") {
+				printf "leak-check: denylist line %d: empty pattern\n", NR > "/dev/stderr"
+				exit 2
+			}
+			print pat
+		}
+	' "$DENYLIST" >"$DENY_TMP" || exit 2
+}
+
+# check_line <where> <line> <key_exempt:yes|no>
+check_line() {
+	where=$1
+	line=$2
+	key_exempt=$3
+	if [ "$key_exempt" != yes ] && printf '%s\n' "$line" | grep -Eq "$TICKET_RE"; then
+		report "$where" "ticket-key — a board key is unresolvable outside its board; cite it on the board (the task's thread / the kind-pr artifact), not here"
+	fi
+	if [ "$deny_loaded" = 1 ] && [ -s "$DENY_TMP" ] && printf '%s\n' "$line" | grep -Eiq -f "$DENY_TMP"; then
+		report "$where" "denylist match — a private name (see leak-denylist for the recorded reason; the match is never echoed)"
+	fi
+}
+
+# check_blob <label> <file>: every line of a text blob, no exemptions
+# (body / commit messages / text mode — prose is prose).
+check_blob() {
+	label=$1
+	n=0
+	while IFS= read -r line || [ -n "$line" ]; do
+		n=$((n + 1))
+		check_line "$label line $n" "$line" no
+	done <"$2"
+}
+
+# check_diff <label> <file>: the ADDED lines of a unified diff
+# (--unified=0 preferred; context lines are tracked so the new-file
+# line numbers stay true). Test files are exempt from the ticket-key
+# class; the denylist applies everywhere.
+check_diff() {
+	label=$1
+	file=""
+	lineno=0
+	while IFS= read -r line || [ -n "$line" ]; do
+		case $line in
+		'@@'*)
+			newstart=$(printf '%s\n' "$line" | sed -n 's/^@@ -[^ ]* +\([0-9][0-9]*\).*/\1/p')
+			case $newstart in
+			'' | *[!0-9]*) newstart=1 ;;
+			esac
+			lineno=$((newstart - 1))
+			;;
+		'+++ b/'*)
+			file=${line#'+++ b/'}
+			;;
+		'+++ /dev/null')
+			file=""
+			;;
+		'--- '* | 'diff --git '* | 'index '* | 'new file mode'* | 'deleted file mode'* | 'old mode'* | 'new mode'* | 'similarity index'* | 'rename '* | 'copy '* | 'Binary files '* | 'GIT binary patch'*)
+			;;
+		'+'*)
+			lineno=$((lineno + 1))
+			key_exempt=no
+			if [ -n "$file" ] && is_test_file "$file"; then
+				key_exempt=yes
+			fi
+			rest=${line#?}
+			check_line "$label ${file:-?}:$lineno" "$rest" "$key_exempt"
+			;;
+		' '*)
+			lineno=$((lineno + 1))
+			;;
+		esac
+	done <"$2"
+}
+
+# finish: the exit law.
+finish() {
+	if [ "$findings" -gt 0 ]; then
+		echo "leak-check: $findings finding(s) — the public surface carries no board ticket keys and no private names (AGENTS.md: 'Ticket keys stay on the board', 'No sensitive data in the repo')" >&2
+		exit 1
+	fi
+	echo "leak-check: clean (no ticket keys, no denylist matches)"
+	exit 0
+}
+
+case ${1:-} in
+pr)
+	N=${2:-}
+	[ -n "$N" ] || {
+		echo "usage: leak-check.sh pr <N>" >&2
+		exit 2
+	}
+	command -v gh >/dev/null 2>&1 || {
+		echo "leak-check: gh not found (exit 2)" >&2
+		exit 2
+	}
+	load_denylist
+	# Surface 1: the title + body — what a squash-merge folds into history.
+	gh pr view "$N" --json title,body --jq '.title + "\n" + .body' >"$WORK_TMP" 2>/dev/null || {
+		echo "leak-check: gh pr view $N failed (exit 2)" >&2
+		exit 2
+	}
+	check_blob "PR#$N title+body" "$WORK_TMP"
+	# Surface 2: every commit message — the PR's commit list is public.
+	gh api "repos/{owner}/{repo}/pulls/$N/commits" --paginate --jq '.[].commit.message' >"$WORK_TMP" 2>/dev/null || {
+		echo "leak-check: gh api pulls/$N/commits failed (exit 2)" >&2
+		exit 2
+	}
+	check_blob "PR#$N commit messages" "$WORK_TMP"
+	# Surface 3: the diff's added lines.
+	gh pr diff "$N" >"$TMPD/diff" 2>/dev/null || {
+		echo "leak-check: gh pr diff $N failed (exit 2)" >&2
+		exit 2
+	}
+	check_diff "PR#$N diff" "$TMPD/diff"
+	finish
+	;;
+range)
+	BASE=${2:-}
+	HEAD=${3:-}
+	[ -n "$BASE" ] && [ -n "$HEAD" ] || {
+		echo "usage: leak-check.sh range <base> <head>" >&2
+		exit 2
+	}
+	git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null &&
+		git rev-parse --verify --quiet "$HEAD^{commit}" >/dev/null || {
+			echo "leak-check: bad ref: $BASE / $HEAD (exit 2)" >&2
+			exit 2
+		}
+	load_denylist
+	git log --format=%B "$BASE..$HEAD" >"$WORK_TMP" 2>/dev/null || exit 2
+	check_blob "range commits ($BASE..$HEAD)" "$WORK_TMP"
+	git diff --unified=0 "$BASE...$HEAD" >"$TMPD/diff" 2>/dev/null || exit 2
+	check_diff "range diff ($BASE...$HEAD)" "$TMPD/diff"
+	finish
+	;;
+text)
+	load_denylist
+	if [ $# -ge 2 ] && [ -n "${2:-}" ]; then
+		[ -f "$2" ] || {
+			echo "leak-check: no such file: $2 (exit 2)" >&2
+			exit 2
+		}
+		cat -- "$2" >"$WORK_TMP"
+	else
+		cat >"$WORK_TMP"
+	fi
+	check_blob "text" "$WORK_TMP"
+	finish
+	;;
+selftest)
+	# The drill (the supply-chain gate's idiom — a gate that cannot
+	# bite is a false green): a planted key MUST fail, clean text MUST
+	# pass, and a fixture key in a test file MUST be exempt.
+	#
+	# The planted strings are built at runtime: a literal key in this
+	# (non-test) file would be a finding against this script's own PR.
+	fail=0
+	planted() {
+		printf 'cite LIA-%d during the wiring\n' "$1" >"$WORK_TMP"
+	}
+	clean() {
+		printf 'a clean line, no keys, no names\n' >"$WORK_TMP"
+	}
+
+	# 1. A planted key in text mode: red.
+	planted 1234
+	if "$SELF" text "$WORK_TMP" >/dev/null 2>&1; then
+		echo "selftest FAILED: a planted ticket key passed the text gate (false green)" >&2
+		fail=1
+	else
+		echo "selftest: planted ticket key — red (ok)"
+	fi
+
+	# 2. Clean text: green.
+	clean
+	if ! "$SELF" text "$WORK_TMP" >/dev/null 2>&1; then
+		echo "selftest FAILED: clean text was flagged" >&2
+		fail=1
+	else
+		echo "selftest: clean text — green (ok)"
+	fi
+
+	# 3. The diff half: a key in a non-test file is red; the same key
+	#    as a fixture in a test file is exempt. The drill repo is a
+	#    throwaway (range mode reads the cwd's repo).
+	DRILL=$(mktemp -d "${TMPDIR:-/tmp}/leak-check-drill.XXXXXX") || exit 2
+	(
+		set -u
+		cd "$DRILL" || exit 2
+		git init -q
+		git config user.email drill@localhost
+		git config user.name drill
+		printf 'base\n' >app.ts
+		git add -A
+		git commit -qm base
+		# The planted key is built at runtime (law of this file).
+		key=$(printf 'LIA-%d' 4321)
+		printf '// %s\n' "$key" >app.ts
+		printf 'fixture: %s\n' "$key" >app.test.ts
+		git add -A
+		git commit -qm head
+		base=$(git rev-parse HEAD~1)
+		head=$(git rev-parse HEAD)
+		out=$("$SELF" range "$base" "$head" 2>&1) || true
+		case $out in
+		*"app.ts"*) echo "selftest: diff half — non-test key red (ok)" ;;
+		*)
+			echo "selftest FAILED: the diff half did not flag the non-test key" >&2
+			echo "$out" >&2
+			exit 1
+			;;
+		esac
+		case $out in
+		*"app.test.ts"*)
+			echo "selftest FAILED: a test-file fixture was flagged (exemption broken)" >&2
+			exit 1
+			;;
+		esac
+		echo "selftest: diff half — test-file fixture exempt (ok)"
+	) || fail=1
+	rm -rf "$DRILL"
+	[ "$fail" = 0 ] || exit 1
+	echo "selftest: OK — the gate bites (planted key red), passes (clean green), and exempts fixtures (test-file green)"
+	exit 0
+	;;
+*)
+	echo "usage: leak-check.sh pr <N> | range <base> <head> | text [file] | selftest" >&2
+	exit 2
+	;;
+esac

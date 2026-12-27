@@ -645,6 +645,7 @@ side needs touching.
 | TLS / reverse-proxy recipe | `docs/tls-recipe.md` |
 | GitHub integration (PR facts, the board poller) | `docs/github-integration.md` |
 | credential-leak gate (the `scan` command) | AGENTS.md (the law) + `internal/scan/` (the program) |
+| public-surface leak check (`leak-check.sh`) | AGENTS.md (the law) + `leak-check.sh` (the program) |
 | pre-push hook (agent host) | §9 of this doc + `docs/pre-push-hook` (the installable recipe) |
 | scope-drift check (operator's queue) | §10 of this doc + AGENTS.md (the `Scope:` line) + `internal/scope` (the program) |
 
@@ -656,7 +657,12 @@ the standing bar (the CI scan in `.github/workflows/ci.yml` is the
 remote half). A gate is a program: it runs whether or not the agent
 remembers, and the gate binary is built from the pushed code, not the
 installed one (which may be stale — §1), so the gate always matches
-what is about to leave.
+what is about to leave. Alongside it, the public-surface leak check
+(`leak-check.sh range`) runs over the pushed commit messages and the
+changed set's added lines — the reference class (board ticket keys +
+the local `leak-denylist`, gitignored because the file IS the sensitive
+list); the PR-body half is not a push surface and stays the agent's law
+(`leak-check.sh pr <N>` / `text`, AGENTS.md).
 
 | push | exposes | the hook scans |
 |---|---|---|
@@ -681,7 +687,9 @@ cp docs/pre-push-hook .git/hooks/pre-push && chmod +x .git/hooks/pre-push
 
 The recipe (`docs/pre-push-hook`) runs the standing bar at push time
 `gofmt -l .`, `go build ./...`, `go vet ./...`, `go mod
-verify`, `go test -race ./...`, then the credential-leak scan — the
+verify`, `go test -race ./...`, then the credential-leak scan, then
+the public-surface leak check (`leak-check.sh range` over the pushed
+commit messages + the changed set's added lines) — the
 scan half selects the push surface and execs the gate binary built
 from the pushed code (no scanner logic of its own, so the gate stays
 one program with one set of fixtures). It fails closed: no go

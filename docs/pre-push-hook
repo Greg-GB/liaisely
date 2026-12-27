@@ -16,6 +16,9 @@
 #   go mod verify
 #   go test -race ./...
 #   liaisely scan       the credential-leak gate, over the push surface
+#   leak-check.sh       the public-surface leak check (the reference
+#                       class: board ticket keys + the local denylist),
+#                       over the pushed commit messages + changed lines
 # The govulncheck half stays CI-only (the tool installs per run and
 # never enters the repo — the no-new-deps law is untouched).
 #
@@ -147,9 +150,34 @@ if ! "$BIN" scan --help >/dev/null 2>&1; then
   exit 0
 fi
 
+# --- the public-surface leak check (the reference class) -------------
+# The ticket-key + private-name half of the leak law (AGENTS.md "Ticket
+# keys stay on the board" / "No sensitive data in the repo"): the
+# pushed commits' messages + the changed set's added lines. The PR body
+# is not a push surface — the agent runs `leak-check.sh pr <N>` / `text`
+# on it before the PR opens (AGENTS.md). A tree predating the script
+# has none to run — the pre-gate note idiom above: say so, pass.
+leak_guard() {
+  base=$1
+  [ -x "$ROOT/leak-check.sh" ] || {
+    echo "pre-push: the pushed tree has no leak-check.sh (pre-script note)" >&2
+    return 0
+  }
+  if [ -z "$base" ]; then
+    # A new-branch push: the branch's own commits vs. the repo's main.
+    base=$(git merge-base origin/main "$local_sha" 2>/dev/null) || base=
+  fi
+  if [ -z "$base" ]; then
+    echo "pre-push: leak-check: no base ref for the range — the reference class is unchecked on this push (a new branch with no origin/main to merge-base against)" >&2
+    return 0
+  fi
+  "$ROOT/leak-check.sh" range "$base" "$local_sha"
+}
+
 # A new remote branch: the push exposes the whole tree.
 if is_zero "$remote_sha"; then
-  "$BIN" scan --root .
+  "$BIN" scan --root . || exit $?
+  leak_guard ""
   exit $?
 fi
 
@@ -162,7 +190,7 @@ paths=$(
 )
 paths=${paths%,}
 if [ -n "$paths" ]; then
-  "$BIN" scan --root . --paths "$paths"
-  exit $?
+  "$BIN" scan --root . --paths "$paths" || exit $?
 fi
-exit 0   # nothing about to be exposed
+leak_guard "$remote_sha"
+exit $?   # nothing about to be exposed but the commits: the leak check still runs

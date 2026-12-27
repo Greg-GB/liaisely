@@ -24,7 +24,7 @@ is not done.
 | [`observability.md`](observability.md) | The two signal surfaces: the activity log as audit trail and resume context, plus health, `/metrics`, JSON logs, optional OTLP push, the Grafana dashboard, and the deterministic report — the time-series rollup (lead/cycle p50/p90, throughput, oldest waiting). |
 | [`tls-recipe.md`](tls-recipe.md) | The TLS deployment recipe: the built-in HTTPS-only listener (serve --tls-cert/--tls-key) as the default story, the reverse-proxy path (Caddy primary, nginx fallback) as the alternative for proxy-managed certs, with verification. |
 | [`review-rules.md`](review-rules.md) | The review rules one-pager (R5): the owner's surface — the three classes and who acts, the first-match-wins decision table (the closed condition vocabulary, the board-scoped sensitive list), the exit paths (merge-then-approve, the one-click, the record-exit), the four stall shapes with their engine reactions, and the "why did this happen" reading guide (`task why`, the marks, the attention window, the funnel). The engine's law, as the owner reads it. |
-| [`pre-push-hook`](pre-push-hook) | The installable `.git/hooks/pre-push` script: runs `liaisely scan` so the credential-leak gate fires at push time, not review time. |
+| [`pre-push-hook`](pre-push-hook) | The installable `.git/hooks/pre-push` script: runs `liaisely scan` (the credential-leak gate) and `leak-check.sh range` (the public-surface leak check) at push time, not review time. |
 
 ## Consolidated references
 
