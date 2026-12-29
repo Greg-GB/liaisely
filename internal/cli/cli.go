@@ -224,9 +224,9 @@ COMMANDS
   scope check --base SHA --head SHA [--scope LINE]
                                     scope-drift check: the PR's changed files vs the
                                     declared scope; exit 0 in scope, 1 drift hits, 2 error
-  skill                             print the repo's own skill (skills/liaisely-usage/
-                                    SKILL.md), verbatim — one-step install for
-                                    skill-compatible hosts
+  skill [--out DIR]                 install the repo's own skill (skills/liaisely-usage/):
+                                    stamped SKILL.md + references/ into DIR; bare
+                                    prints the stamped SKILL.md to stdout
   version
 
 FLAGS (most commands)

@@ -96,7 +96,7 @@ is the human's hour from fresh clone to a moving board).
 
 Agents that speak MCP point their client at `/mcp` or run `liaisely mcp`
 (stdio); skill-compatible hosts install the whole onboarding in one
-step: `liaisely skill > .opencode/skills/liaisely-usage/SKILL.md`.
+step: `liaisely skill --out .opencode/skills/liaisely-usage`.
 [docs/quickstart.md](docs/quickstart.md) is the agent onboarding.
 
 ## What you get

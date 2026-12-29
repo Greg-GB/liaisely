@@ -5,17 +5,21 @@ package cli
 import (
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Greg-GB/liaisely/skills"
 )
 
-// cmdSkill prints the repo's own skill to stdout (LIA-216).
+// cmdSkill installs the repo's own skill.
 // The binary is the installer: one step, no repo fetch, no network —
 //
-//	liaisely skill > <your skills dir>/liaisely-usage/SKILL.md
+//	liaisely skill --out <your skills dir>/liaisely-usage
 //
+// writes the whole tree (the stamped SKILL.md plus references/ verbatim);
+// bare `liaisely skill` still prints the stamped SKILL.md to stdout.
 // The output is the bytes of skills/liaisely-usage/SKILL.md (frontmatter
 // included) with exactly one decoration: a `source: <stamp>` line in the
 // frontmatter carrying the identity of the serving binary (the same
@@ -31,6 +35,7 @@ import (
 func (a *App) cmdSkill(args []string) int {
 	fs := flag.NewFlagSet("skill", flag.ContinueOnError)
 	fs.String("db", defaultDB, "local DB file (unused: the skill ships inside the binary)")
+	outDir := fs.String("out", "", "write the skill tree (SKILL.md + references/) into DIR instead of stdout")
 	if err := parseInterleaved(fs, args); err != nil {
 		return parseExit(err)
 	}
@@ -42,8 +47,43 @@ func (a *App) cmdSkill(args []string) int {
 		fmt.Fprintf(os.Stderr, "skill: %v\n", err)
 		return 1
 	}
+	if *outDir != "" {
+		if err := writeSkillTree(*outDir, data, a.Version, skills.UsageFS()); err != nil {
+			fmt.Fprintf(os.Stderr, "skill: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 	os.Stdout.Write(stampSkill(data, a.Version))
 	return 0
+}
+
+// writeSkillTree installs the skill as a directory tree: the stamped
+// SKILL.md plus every reference file verbatim. The stamp marks the
+// serving binary; the references carry no stamp — the freshness check
+// (stamp vs /healthz) reads SKILL.md alone. The tree FS is a parameter
+// so tests can inject failure shapes without touching the disk.
+func writeSkillTree(dir string, data []byte, version string, tree fs.FS) error {
+	if err := os.MkdirAll(filepath.Join(dir, "references"), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), stampSkill(data, version), 0o644); err != nil {
+		return err
+	}
+	entries, err := fs.ReadDir(tree, "liaisely-usage/references")
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		b, err := fs.ReadFile(tree, "liaisely-usage/references/"+e.Name())
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "references", e.Name()), b, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // stampSkill decorates the served skill with the identity of the serving
