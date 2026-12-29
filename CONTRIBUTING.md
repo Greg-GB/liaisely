@@ -29,22 +29,21 @@ go build ./... && go vet ./... && go test -race ./...
 gofmt -l .        # must print nothing
 ```
 
-The `pull_request` CI triggers are currently PAUSED (the Actions
-budget; the re-enable is an uncomment in the workflow files). While
-paused the local run above is the only gate on a PR — run it and say
-in the PR body that it was green. When the triggers come back, CI
-re-runs the bar on changes that touch Go code (a `.go` file, `go.mod`,
-`go.sum`, or `openapi.json`) and adds the floors: a touched non-test
-`.go` file must not drop per-file statement coverage vs the base, and
-a new non-test `.go` file needs a `_test.go` in its directory. Web
-changes run the TypeScript job (`tsc`, tests, build). The
-credential-leak scan (`liaisely scan`) and the supply-chain gates run
-on every Go change. The public-surface leak check (`leak-check.sh` —
-board ticket keys + the local denylist over a PR's body, commit
-messages, and diff) runs at push time via the pre-push hook and is the
-contributor's law before a PR opens (AGENTS.md). The `scope-drift` and
-`trailer` workflows stay disabled while the budget is paused — the
-convention is no CI behavior change: the triggers simply stay off.
+CI runs the bar on every push to main, and a reduced set on every PR
+(the Actions budget shaped it down): on a PR, the core loop — build,
+vet, race test, gofmt, the credential-leak scan (`liaisely scan`), and
+`go mod verify` — runs on changes that touch Go code (a `.go` file,
+`go.mod`, `go.sum`, or `openapi.json`), plus the two PR floors: a
+touched non-test `.go` file must not drop per-file statement coverage
+vs the base, and a new non-test `.go` file needs a `_test.go` in its
+directory. The network-heavy gates (govulncheck + its drill, the a2a
+smoke) and the web TypeScript job (`tsc`, tests, build) run on main
+pushes. The public-surface leak check (`leak-check.sh` — board ticket
+keys + the local denylist over a PR's body, commit messages, and diff)
+runs at push time via the pre-push hook and is the contributor's law
+before a PR opens (AGENTS.md). The `scope-drift` and `trailer`
+workflows stay disabled — the convention is no CI behavior change: the
+triggers simply stay off.
 
 ## The docs bar
 
