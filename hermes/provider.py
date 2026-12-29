@@ -390,6 +390,12 @@ def build_tools(c: BoardClient) -> list:
         key, err = c.board_key(args.get("board"))
         if err:
             return err
+        task_key = args.get("key")
+        if task_key:
+            # Keyed claim: the named row (the engine's fail-loud envelope —
+            # NOT_ASSIGNEE, held-row conflict — passes through untouched).
+            return c.call("POST", f"/api/v1/boards/{_q(key)}/tasks/{_q(task_key)}/claim",
+                          agent=args.get("agent"))
         # Board-level claim: the best ready task (or task:null when none).
         # Idempotent — a held task is returned with TTL refreshed (heartbeat).
         return c.call("POST", f"/api/v1/boards/{_q(key)}/claim", agent=args.get("agent"))
@@ -724,10 +730,15 @@ def build_tools(c: BoardClient) -> list:
 
     return [
         ("task_claim",
-         schema("Claim the best ready task (idempotent: a held task is returned with its TTL "
-                "refreshed — it doubles as your heartbeat). Returns task:null when nothing is "
-                "ready, which is a success, not an error.",
-                merge(BOARD, AGENT)),
+         schema("Claim the best ready task, or the named row when key is given "
+                "(keyed claim; the engine's fail-loud envelope passes through "
+                "untouched). Idempotent: a held task is returned with its TTL "
+                "refreshed — it doubles as your heartbeat. Returns task:null "
+                "when nothing is ready (pool claim only), which is a success, "
+                "not an error.",
+                merge(BOARD, AGENT, {
+                    "key": {"type": "string",
+                            "description": "task key (e.g. abc-7); omit for the pool claim"}})),
          h(task_claim)),
         ("task_release",
          schema("Release a held task back to the ready pool: the assignee's voluntary "
