@@ -9,8 +9,8 @@ reference.
 **The one-liner** (linux and darwin, amd64 and arm64): downloads the
 release asset for your platform, verifies it against the release's
 `sha256SUMS` before installing, and puts `liaisely` in
-`/usr/local/bin` (override with `LIAISELY_INSTALL_DIR`; pin a version
-with `sh -s -- v0.1.1` or `LIAISELY_VERSION`):
+`~/.local/bin` (override with `PREFIX`; pin a version with
+`LIAISELY_VERSION=vX.Y.Z`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Greg-GB/liaisely/main/install.sh | sh
@@ -26,8 +26,9 @@ any `curl | sh`.
 
 ```sh
 mkdir -p dist && cd dist
-curl -fsSL -O https://github.com/Greg-GB/liaisely/releases/download/v0.1.1/liaisely_linux_amd64
-curl -fsSL -O https://github.com/Greg-GB/liaisely/releases/download/v0.1.1/sha256SUMS
+REL=https://github.com/Greg-GB/liaisely/releases/latest/download
+curl -fsSL -O "$REL/liaisely_linux_amd64"
+curl -fsSL -O "$REL/sha256SUMS"
 sha256sum -c sha256SUMS
 ```
 
