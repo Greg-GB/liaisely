@@ -183,7 +183,7 @@ Work loop:
 
 | Tool | What it does |
 |---|---|
-| `task_claim` | Claim the best ready task (idempotent — calling it again while holding a task returns the held task and refreshes its TTL: **your heartbeat**). Optional `label` selects only from ready rows carrying that label; optional `caps` (comma-separated capability set) selects only from ready rows whose labels intersect the set (the dispatcher's R4 set-intersection law). Self-selection; no match = `task: null`, like an empty pool |
+| `task_claim` | Claim the best ready task (idempotent — calling it again while holding a task returns the held task and refreshes its TTL: **your heartbeat**). Optional `label` selects only from ready rows carrying that label; optional `caps` (comma-separated capability set) selects only from ready rows whose labels intersect the set (the dispatcher's set-intersection law). Self-selection; no match = `task: null`, like an empty pool |
 | `task_done` | Finish a task you hold, with an evidence note (required on the W2 `done` status) |
 | `task_move` | Move a task to another status with `if_version` (optimistic concurrency) |
 | `task_patch` | Patch a row's fields — status, priority, reviewer, labels, paths, artifacts (the PR wire), due, the text amend — any subset, one transaction, `if_version` REQUIRED (the if_version law). Assignee-only: `paths` and `artifacts` (a non-assignee gets `NOT_ASSIGNEE`, including on an unclaimed row); the reviewer must differ from you and the assignee (no self-review) |
@@ -317,7 +317,7 @@ W2 = W1 plus `review.gated_by: reviewer`:
   stable across restarts and replays — written as a `task-patched`
   event by the `board` actor. Clearing the reviewer while a row sits in
   review re-runs the reflex. No candidate = today's behavior
-  byte-for-byte: the row sits, the R1 ping stays suppressed.
+  byte-for-byte: the row sits, the ping stays suppressed.
 - `done` always requires an evidence note (W1 and W2).
 - **The cost report** (optional): the done or handover note may
   carry one line, exactly `cost: <number>` (lowercase token, a colon, a

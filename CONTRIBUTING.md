@@ -53,9 +53,9 @@ triggers simply stay off.
   guard, the architecture package-map guard): a docs change that
   breaks a pin is a red bar, so run `go test ./...` even for
   docs-only changes.
-- Public artifacts carry no internal traces — no dates, ticket keys,
-  milestones, or personal names (AGENTS.md is the law: internal
-  references live on the board's task thread, not in the repo).
+- New docs content adds no internal traces (leak-check.sh checks added
+  lines); the scoped law and the provenance carve-out are below, in
+  "Public surfaces — no internal traces".
 
 ## Getting started
 
@@ -67,14 +67,24 @@ triggers simply stay off.
 
 ## Public surfaces — no internal traces
 
-Comments and docs in the public surfaces carry the engineering record —
-what the code does and why — never the project's internal bookkeeping.
-Third-party-facing documents (README, AGENTS.md, CONTRIBUTING, SECURITY.md,
-the skill files, the docker files, the workflow files, docs/) carry no
-internal dates, task keys, milestones, plan sections, PR numbers, CI run
-ids, or commit SHAs. Internal references live on the board's task thread,
-not in the repo. When a comment could carry both, the engineering lesson
-wins and the citation goes.
+The first-contact surfaces — what an outsider hits before touching the
+codebase: the README, SECURITY.md, the install docs (docs/quickstart.md,
+docs/agent-quickstart.md, the integration READMEs), and the CLI's
+help/error output — carry no internal dates, task keys, milestones,
+plan sections, PR numbers, CI run ids, commit SHAs, or personal names.
+A task key as a functional example (the key shape a response sample or
+a wake carries) is not a bookkeeping citation — the law is against the
+latter, and the gate is a program: `leak-check.sh` checks a PR's body,
+commit messages, and diff ADDED lines, so new content is key-free (the
+pre-push hook runs it).
+
+Internal design docs (docs/architecture.md, product-direction,
+operations, and their kin) and code comments are the provenance class:
+historical ticket keys and plan references in untouched lines stay —
+they are the engineering record of why the code is what it is (AGENTS.md,
+"Ticket keys stay on the board"). Internal references live on the
+board's task thread; the repo carries the rule. When a comment could
+carry both, the engineering lesson wins and the citation goes.
 
 ## Good first places
 

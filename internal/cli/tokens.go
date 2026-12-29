@@ -80,9 +80,9 @@ func (a *App) cmdTokenAdd(args []string) int {
 	fs := flag.NewFlagSet("token add", flag.ContinueOnError)
 	db := fs.String("db", defaultDB, "local DB file")
 	kind := fs.String("kind", "",
-		"principal kind (LIA-282): agent | operator, set explicitly; empty (the default) is the kindless mint — an existing row's kind is preserved, a new row defaults to agent (a kindless mint never revokes a grant, LIA-531)")
+		"principal kind: agent | operator, set explicitly; empty (the default) is the kindless mint — an existing row's kind is preserved, a new row defaults to agent (a kindless mint never revokes a grant)")
 	board := fs.String("board", "",
-		"target board of the mode B ownership ACL (M12 #3, LIA-153): an owned board admits only its owner; absent = the mode A call (local mode ignores the flag)")
+		"target board of the mode B ownership ACL: an owned board admits only its owner; absent = the mode A call (local mode ignores the flag)")
 	if err := parseInterleaved(fs, args); err != nil {
 		return parseExit(err)
 	}
@@ -120,7 +120,7 @@ func (a *App) cmdTokenList(args []string) int {
 	fs := flag.NewFlagSet("token list", flag.ContinueOnError)
 	db := fs.String("db", defaultDB, "local DB file")
 	board := fs.String("board", "",
-		"target board of the mode B ownership ACL (M12 #3, LIA-153): an owned board admits only its owner; absent = the mode A call")
+		"target board of the mode B ownership ACL: an owned board admits only its owner; absent = the mode A call")
 	if err := parseInterleaved(fs, args); err != nil {
 		return parseExit(err)
 	}
@@ -155,7 +155,7 @@ func (a *App) cmdTokenRevoke(args []string) int {
 	fs := flag.NewFlagSet("token revoke", flag.ContinueOnError)
 	db := fs.String("db", defaultDB, "local DB file")
 	board := fs.String("board", "",
-		"target board of the mode B ownership ACL (M12 #3, LIA-153): an owned board admits only its owner; absent = the mode A call (local mode ignores the flag)")
+		"target board of the mode B ownership ACL: an owned board admits only its owner; absent = the mode A call (local mode ignores the flag)")
 	if err := parseInterleaved(fs, args); err != nil {
 		return parseExit(err)
 	}

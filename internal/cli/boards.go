@@ -185,7 +185,7 @@ func (a *App) cmdBoardCreate(args []string) int {
 	wfName := fs.String("workflow", "w1", "initial workflow: w1 | w2 | <file.json>")
 	inputCap := fs.Int64("input-cap", 0, "free-text byte cap: 0 = inherit the engine default (64KB), positive = the board's own bound")
 	retentionFlag := fs.String("retention", "", "event retention window (stored as seconds): 0 (absent) = inherit the server's --retention flag; a plain integer (3600 = 1h) or a Go duration / Nd / Nw = the board's own window")
-	recurrence := fs.Bool("recurrence", false, "opt the board into the recurrence spawner (LIA-452): the serve tick spawns the due runs of declared recurring tasks; absent = today, byte-for-byte")
+	recurrence := fs.Bool("recurrence", false, "opt the board into the recurrence spawner: the serve tick spawns the due runs of declared recurring tasks; absent = today, byte-for-byte")
 	agent := fs.String("agent", "", "identity")
 	if err := parseInterleaved(fs, args); err != nil {
 		return parseExit(err)
@@ -325,7 +325,7 @@ func (a *App) cmdBoardStats(args []string) int {
 	fs := flag.NewFlagSet("board stats", flag.ContinueOnError)
 	db := fs.String("db", defaultDB, "local DB file")
 	board := fs.String("board", "", "board key (scopes every stats field to that board; absent = the global view across all boards)")
-	all := fs.Bool("all", false, "the merged cross-board view (M13, LIA-347): per-board attention arrays + the combined waiting_on, over the boards this identity can reach (skipped boards named)")
+	all := fs.Bool("all", false, "the merged cross-board view: per-board attention arrays + the combined waiting_on, over the boards this identity can reach (skipped boards named)")
 	if err := parseInterleaved(fs, args); err != nil {
 		return parseExit(err)
 	}
