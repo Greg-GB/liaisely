@@ -336,6 +336,31 @@ def test_work_loop_end_to_end(tools):
     assert events["last_seq"] == max(seqs)
 
 
+def test_keyed_claim(tools):
+    """The keyed claim routes to the task-level route: the named row comes
+    back even when an older ready row would out-rank it in the pool (the
+    hermes face was pool-only before this; pi's claim takes a key)."""
+    out = call(tools, "task_create",
+               {"title": "M4 keyed claim", "description": "acceptance: keyed claim via plugin"})
+    key, v = out["key"], out["version"]
+    out = call(tools, "task_move", {"key": key, "to": "ready", "if_version": v})
+    v = out["version"]
+
+    out = call(tools, "task_claim", {"key": key})
+    assert out["task"]["key"] == key and out["task"]["status"] == "in_progress"
+    assert out["task"]["assignee"] == "hermes"
+    v = out["task"]["version"]
+
+    # Idempotent: a keyed re-claim of the held row is the heartbeat.
+    out = call(tools, "task_claim", {"key": key})
+    assert out["held"] is True and out["task"]["key"] == key
+    v = out["task"]["version"]
+
+    out = call(tools, "task_release",
+               {"key": key, "note": "M4 keyed claim: test done", "if_version": v})
+    assert out["status"] == "ready"
+
+
 def test_release_returns_held_row_to_ready_pool(rot_board):
     """The assignee's voluntary release (the CLI's law, M10 LIA-93): the
     held row goes back to the ready pool with assignee and claim TTL
@@ -358,24 +383,15 @@ def test_release_returns_held_row_to_ready_pool(rot_board):
         "agent": rot_board["agent"],
     })
     tools = {r["name"]: r for r in registry_mod.REGISTRATIONS}
-    board = rot_board
     out = call(tools, "task_create",
                {"title": "M4 release smoke", "description": "acceptance: released via pytest"})
     key, v = out["key"], out["version"]
     out = call(tools, "task_move", {"key": key, "to": "ready", "if_version": v})
     v = out["version"]
 
-    # Key-specific claim as setup: the plugin's task_claim is the
-    # board-level verb, and earlier tests leave ready rows that would
-    # out-rank this one there.
-    req = urllib.request.Request(
-        board["url"] + f"/api/v1/boards/default/tasks/{key}/claim",
-        data=b"{}",
-        headers={"Content-Type": "application/json",
-                 "Authorization": "Bearer " + board["token"],
-                 "X-Agent": board["agent"]})
-    with urllib.request.urlopen(req, timeout=10) as res:
-        claimed = json.loads(res.read())
+    # Keyed claim as setup: earlier tests leave ready rows that would
+    # out-rank this one in the pool claim.
+    claimed = call(tools, "task_claim", {"key": key})
     assert claimed["task"]["key"] == key and claimed["task"]["status"] == "in_progress"
     v = claimed["task"]["version"]
 
@@ -401,15 +417,8 @@ def test_release_returns_held_row_to_ready_pool(rot_board):
     assert isinstance(out.get("error"), dict)
     assert out["error"]["code"] == "FORBIDDEN_TRANSITION"
 
-    # Re-claim (raw, as above), then a non-holder's release is NOT_ASSIGNEE.
-    req = urllib.request.Request(
-        board["url"] + f"/api/v1/boards/default/tasks/{key}/claim",
-        data=b"{}",
-        headers={"Content-Type": "application/json",
-                 "Authorization": "Bearer " + board["token"],
-                 "X-Agent": board["agent"]})
-    with urllib.request.urlopen(req, timeout=10) as res:
-        json.loads(res.read())
+    # Re-claim (keyed), then a non-holder's release is NOT_ASSIGNEE.
+    call(tools, "task_claim", {"key": key})
     out = call(tools, "task_release", {"key": key, "agent": "not-the-holder"})
     assert isinstance(out.get("error"), dict)
     assert out["error"]["code"] == "NOT_ASSIGNEE"
