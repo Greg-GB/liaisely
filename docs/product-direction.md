@@ -256,8 +256,10 @@ is a rulebook rot, not a nit.
   gate that exists is noted in the evidence column.
 
 The pointer sections (`Where to look`) carry no laws and are out of the
-table. The full table lives in `AGENTS.md` (each law's class + its
-enforcement test); the classification is re-run when a law moves.
+table. The working split lives in `AGENTS.md`'s reader's guide (what
+binds every contributor vs what is workshop practice); a per-law
+classification table is unbuilt — the classes below are the taxonomy,
+and the guide is the working split until one is built.
 
 ### The (b) register
 
