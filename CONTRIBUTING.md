@@ -71,7 +71,9 @@ The first-contact surfaces — what an outsider hits before touching the
 codebase: the README, SECURITY.md, the install docs (docs/quickstart.md,
 docs/agent-quickstart.md, the integration READMEs), and the CLI's
 help/error output — carry no internal dates, task keys, milestones,
-plan sections, PR numbers, CI run ids, commit SHAs, or personal names.
+plan sections or plan phases (a plan's phase number — the "(phase N)"
+suffix or the "Phase N of the <plan>" form), PR numbers, CI run ids,
+commit SHAs, or personal names.
 A task key as a functional example (the key shape a response sample or
 a wake carries) is not a bookkeeping citation — the law is against the
 latter, and the gate is a program: `leak-check.sh` checks a PR's body,
