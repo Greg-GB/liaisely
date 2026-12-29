@@ -125,7 +125,7 @@ func initNextSteps(db string) string {
 // acceptance pins it there), the title names the act.
 const (
 	helloTaskTitle       = "Hello from Liaisely — claim me"
-	helloTaskDescription = "Claim me, read docs/quickstart.md (or the MCP onboarding resource), comment on this task with what you learned, then done it. I am the seeded hello task (init --demo): a fresh board's first value — the loop works end to end without a human-created task."
+	helloTaskDescription = "Claim me, read docs/quickstart.md (or the MCP onboarding resource), comment on this task with what you learned, then close me with the done command (its note carries your evidence). I am the seeded hello task (init --demo): a fresh board's first value — the loop works end to end without a human-created task."
 )
 
 // helloTaskSpec is the seeded task's spec. Status is pinned to the ready

@@ -238,8 +238,9 @@ extending the minimal page where it fits the shape.
 
 ## The rulebook classification
 
-The rulebook's classification table: every convention and law in
-`AGENTS.md` classified exactly once. Re-run this table when a law moves
+The rulebook's classification: every convention and law in `AGENTS.md`
+classified exactly once — the (b) register below is built; the full
+per-law table is not. Re-run the classification when a law moves
 classes (an engine twin lands, or a law changes class) — a stale class
 is a rulebook rot, not a nit.
 
@@ -256,8 +257,10 @@ is a rulebook rot, not a nit.
   gate that exists is noted in the evidence column.
 
 The pointer sections (`Where to look`) carry no laws and are out of the
-table. The full table lives in `AGENTS.md` (each law's class + its
-enforcement test); the classification is re-run when a law moves.
+table. The working split lives in `AGENTS.md`'s reader's guide (what
+binds every contributor vs what is workshop practice); a per-law
+classification table is unbuilt — the classes above are the taxonomy,
+and the guide is the working split until one is built.
 
 ### The (b) register
 
@@ -333,5 +336,5 @@ knobs.
 | product-perimeter §8 (public-readiness debt) | §8 |
 | product-perimeter §9 (pending host-side actions) | dropped — live-deployment record |
 | dedicated-ui-split (whole) | §The dedicated-UI split criteria |
-| rulebook-classification (classes + (b) register) | §The rulebook classification (the full table lives in AGENTS.md) |
+| rulebook-classification (classes + (b) register) | §The rulebook classification (the working split lives in AGENTS.md's reader's guide) |
 | document-sharing-design (whole) | §Document sharing (planned) |

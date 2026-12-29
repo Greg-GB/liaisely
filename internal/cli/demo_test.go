@@ -39,7 +39,7 @@ func TestInitDemoSeedsOneHelloTask(t *testing.T) {
 		"docs/quickstart.md",
 		"onboarding resource",
 		"comment on this task",
-		"then done it",
+		"then close me with the done command",
 	} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("description missing %q: %q", want, desc)

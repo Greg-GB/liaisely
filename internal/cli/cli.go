@@ -136,6 +136,9 @@ func Main(version string) int {
 func (a *App) usage() {
 	fmt.Fprintln(os.Stderr, `liaisely — agent-first kanban board (`+a.Version+`)
 
+New here? docs/quickstart.md walks the full loop (claim to done);
+docs/agent-quickstart.md brings up a board server.
+
 USAGE
   liaisely <command> [flags]
 

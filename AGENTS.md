@@ -4,6 +4,39 @@ Rules for agents (and humans) working in this repo. This file is the
 law manual: the rules stand alone, without the incident history that
 cost them.
 
+## Reader's guide
+
+This law manual binds two readers: the humans who contribute code, and
+the agent fleet that works the board loop. The split:
+
+**What binds every contributor** (human or agent, on every change):
+the standing bar (the gates every change passes); the ship law (branch
++ PR, the `Scope:` line, the commit convention, the evidence-carrying
+PR body); the leak laws (ticket keys stay on the board; no sensitive
+data in a public repo); the verification conventions (the flaky-test
+law, the verdict-evidence law, the property-pin convention); and the
+repo prose laws (docs are
+evidence; the owner's words stay the owner's; no external source
+attribution).
+
+**What is workshop practice** (the agent fleet — a human meets it only
+when working the board loop or named into a review): the cross-review
+machinery (guided review, review plans, review convergence, the
+reviewer-pool reflexes, the review-row stall, the dead-reviewer wake);
+the board conventions (the ops-task shape, container rows, board
+identity and tokens, PR artifact references); the mention/handoff
+protocol; the long-work heartbeat rule (from the verification
+conventions); and the `[auto]` merge policy (including the
+no-auto-at-creation law, from the same section).
+
+The enforcement classification — docs/product-direction.md § The
+rulebook classification — sorts laws as (a) machine-enforced,
+(b) prose-only with recorded incidents, (c) pure prose. The
+contributor-facing slice is where the machine gates live (the bar, the
+leak scan, the pre-push hook); the workshop practice is prose the
+fleet holds by decision. Where a law has an engine-side twin, the twin
+is the law and the prose is its docs-side statement.
+
 ## The standing bar (every code change)
 
 - **The trigger (the owner's decision).**
