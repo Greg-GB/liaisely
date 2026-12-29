@@ -53,6 +53,14 @@
 # The PR-only floors need a base ref, so they skip on main pushes
 # (there is no base to regress against there).
 #
+# The trigger shapes (the budget decision): a pull_request run is the
+# core bar + the two floors; the network-heavy gates (govulncheck +
+# drill, the a2a smoke) and the web job run on main pushes and on
+# workflow_dispatch (the manual full-bar run — no base ref, so the
+# changes job takes its "no base" branch and everything runs). The
+# step-level `if: github.event_name != 'pull_request'` guards are the
+# shape's implementation.
+#
 # No secrets: none — the bar needs only the pinned toolchain (the Go
 # release, govulncheck, a2a-cli — all installed per run; none enters
 # go.mod). The Go toolchain is pinned in the workflow (see the
@@ -61,11 +69,30 @@
 name: ci
 
 on:
-  # pull_request — disabled until the Actions budget resets
-  # (the 2000-minute budget was exhausted; re-enabling is the uncomment):
-  # pull_request:
+  # Two trigger shapes, one budget decision:
+  # - pull_request runs a REDUCED set: the core feedback loop (build,
+  #   vet, race test, gofmt, the credential-leak scan, go mod verify)
+  #   plus the two PR floors (they need a base ref, so they are PR-only
+  #   by design). The network-heavy gates — govulncheck + the
+  #   supply-chain drill, the a2a-cli smoke — and the web job stay on
+  #   main pushes: a PR run is minutes, a push run is the full bar.
+  #   The step-level `if: github.event_name != 'pull_request'` guards
+  #   below are the shape's implementation.
+  # - workflow_dispatch is the manual full-bar run: no base ref, so the
+  #   changes job takes its "no base to diff" branch and everything runs.
+  pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+
+# The pull_request SHAs — the changes filter's range and the
+# coverage-delta floor's diff. Empty on non-PR events (the expression
+# yields nothing); the scripts treat an empty base as "no PR". Defined
+# at the workflow level so both the changes job and the standing-bar's
+# floor steps see them.
+env:
+  PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
 
 # The stale-run burn: a new commit on the same ref cancels the run in flight.
 # The repo's merge flow rebases and force-pushes, and active branches
@@ -109,8 +136,8 @@ jobs:
         run: |
           set -euo pipefail
           ZERO=0000000000000000000000000000000000000000
-          if [ -n "${GITHUB_BASE_SHA:-}" ] && [ -n "${GITHUB_HEAD_SHA:-}" ]; then
-            RANGE="${GITHUB_BASE_SHA}..${GITHUB_HEAD_SHA}"   # pull_request
+          if [ -n "${PR_BASE_SHA:-}" ] && [ -n "${PR_HEAD_SHA:-}" ]; then
+            RANGE="${PR_BASE_SHA}..${PR_HEAD_SHA}"           # pull_request
           elif [ -n "${PUSH_BEFORE:-}" ] && [ "${PUSH_BEFORE}" != "$ZERO" ]; then
             RANGE="${PUSH_BEFORE}..${GITHUB_SHA}"            # push to main: every pushed commit
           else
@@ -175,13 +202,15 @@ jobs:
 
       # The supply-chain gate: a published CVE in any dep must
       # not land in the release binary unnoticed. Two halves — the module
-      # checksums (go mod verify) and the vulnerability scan
-      # (govulncheck). Runs on every PR and main push: no base ref is
-      # needed. The govulncheck tool version is PINNED below — a
-      # reproducible gate: a scanner drift is a deliberate workflow
-      # change, not a silent bump. The tool is CI-only (installed per
-      # run, like a2a-cli) — it never enters go.mod, so the
-      # no-new-deps law is untouched.
+      # checksums (go mod verify, cheap — runs everywhere) and the
+      # vulnerability scan (govulncheck, network-heavy). The scan runs on
+      # main pushes and dispatches; a PR run defers it (the budget shape
+      # — the gate guards the merge surface, and a main-push run catches
+      # a vulnerable dep before the next release). The govulncheck tool
+      # version is PINNED below — a reproducible gate: a scanner drift is
+      # a deliberate workflow change, not a silent bump. The tool is
+      # CI-only (installed per run, like a2a-cli) — it never enters
+      # go.mod, so the no-new-deps law is untouched.
 
       - name: supply-chain gate — go mod verify (checksum integrity)
         run: |
@@ -189,6 +218,7 @@ jobs:
           go mod verify
 
       - name: supply-chain gate — govulncheck (pinned v1.9.0; a known-vulnerable dep is red)
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
@@ -204,6 +234,7 @@ jobs:
       # it (exit 1). If the scan PASSES it, the gate is a false green —
       # red here, before it ever guards a merge.
       - name: supply-chain drill — govulncheck must flag a known-vulnerable pinned dep
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           DRILL=$(mktemp -d)
@@ -247,7 +278,7 @@ jobs:
           # 34 statements / 32 hits). The law is
           # unchanged; the suite is not.
           PKGS=$(for f in $(git diff --name-only \
-              "${GITHUB_BASE_SHA}...${GITHUB_HEAD_SHA}" -- '*.go' | grep -v '_test\.go$' || true); do
+              "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- '*.go' | grep -v '_test\.go$' || true); do
             d=$(dirname "$f"); [ -d "$d" ] && printf '%s\n' "$d"; done | sort -u)
           if [ -z "$PKGS" ]; then
             echo "coverage floor: no non-test .go files touched — vacuous"
@@ -401,6 +432,7 @@ jobs:
       #       -t liaisely:ci -f docker/Dockerfile .
 
       - name: a2a-cli smoke
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           go install github.com/a2aproject/a2a-cli@v0.4.0
@@ -478,7 +510,10 @@ jobs:
   # dist/ is the served artifact (go:embed), so the job proves the
   # artifact is sound (typecheck + tests) and reproducible (a fresh
   # build matches the committed bytes): a drift is red before the merge.
+  # Main pushes + dispatches only (the budget shape — the PR run defers
+  # it; a stale dist is caught at the push that lands it).
   web:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

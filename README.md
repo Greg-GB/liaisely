@@ -191,9 +191,11 @@ auto-merge, retention, backups) are in
 ## Integrations
 
 - **OpenCode** — an MCP entry in `opencode.json`, plus the per-turn
-  context plugin (`opencode-plugin/`).
+  context plugin (`opencode-plugin/` — install + config:
+  [opencode-plugin/README.md](opencode-plugin/README.md)).
 - **Hermes Agent** — a Python plugin (`hermes/`) exposing most of the
-  tool surface as a thin REST client.
+  tool surface as a thin REST client (install + config:
+  [hermes/README.md](hermes/README.md)).
 - **Any MCP client** — point it at `/mcp`. **A2A clients** — the agent
   card.
 - **LGTM stack (opt-in)** — `LIAISELY_OTEL` + endpoint pushes logs,
