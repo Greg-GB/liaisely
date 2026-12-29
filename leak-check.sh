@@ -41,6 +41,11 @@
 #   - ticket-key (built-in): the board-key shape, LIA-<digits> (the
 #     product's default prefix). A board with a custom prefix adds its
 #     regex to the denylist.
+#   - plan-phase (built-in): the two bookkeeping idioms — the
+#     "(phase N)" suffix and "phase N ... plan" in one clause. Scoped
+#     to the idioms, not the word "phase" (engine-structure prose and
+#     provenance refs are not this class). Test-file fixtures exempt
+#     (the ticket-key carve-out).
 #   - denylist (LOCAL, never committed): `leak-denylist` at the repo
 #     root — one `<regex> # <reason>` per line, case-insensitive ERE,
 #     the scanignore format. It names what must never appear in the
@@ -84,6 +89,24 @@ DENYLIST="$ROOT/leak-denylist"
 # The built-in ticket-key shape: the product's default prefix, with
 # word boundaries (a key embedded in a longer token is not a key).
 TICKET_RE='(^|[^A-Za-z0-9_])(LIA-[0-9]+)([^0-9A-Za-z_]|$)'
+
+# The plan-phase class — internal plan bookkeeping on a public surface
+# (a PR title, body, or commit subject is the classic home). Scoped to
+# the two bookkeeping idioms, NOT the word "phase" generally: the tree
+# carries legitimate engine-structure prose ("Phase 1 — the pre-end
+# gate") and provenance milestone refs, and those are not this class.
+#   - the parenthesized suffix: "(phase N)", "(phase Nb — the decided
+#     split)" — the title/commit-suffix idiom;
+#   - phase + plan in one clause: "Phase N of the <plan>" — the
+#     plan-name idiom (the clause stays inside
+#     letters/digits/space/comma/colon/semicolon/hyphen so an unrelated
+#     "plan" elsewhere on the line does not pair up).
+# Both ride the ticket-key exemption (a test-file fixture is data — a
+# test pinning the absence of phase refs carries the shape as data).
+# No \b anywhere: the busybox grep lacks it (the ticket-key pattern's
+# explicit boundary is the house style).
+PLAN_PAREN_RE='\(phase[- ]?[0-9]'
+PLAN_CO_RE='phase[- ]?[0-9][A-Za-z0-9 ,:;-]*plan([^A-Za-z0-9]|$)|plan([^A-Za-z0-9]|$)[A-Za-z0-9 ,:;-]*phase[- ]?[0-9]'
 
 TMPD=$(mktemp -d "${TMPDIR:-/tmp}/leak-check.XXXXXX") || exit 2
 DENY_TMP="$TMPD/deny"
@@ -150,6 +173,9 @@ check_line() {
 	key_exempt=$3
 	if [ "$key_exempt" != yes ] && printf '%s\n' "$line" | grep -Eq "$TICKET_RE"; then
 		report "$where" "ticket-key — a board key is unresolvable outside its board; cite it on the board (the task's thread / the kind-pr artifact), not here"
+	fi
+	if [ "$key_exempt" != yes ] && { printf '%s\n' "$line" | grep -Eiq "$PLAN_PAREN_RE" || printf '%s\n' "$line" | grep -Eiq "$PLAN_CO_RE"; }; then
+		report "$where" "plan-phase reference — a plan's phase number is internal bookkeeping (the \"(phase N)\" suffix or the \"Phase N of the <plan>\" form); it rides on the board's task thread, not here"
 	fi
 	if [ "$deny_loaded" = 1 ] && [ -s "$DENY_TMP" ] && printf '%s\n' "$line" | grep -Eiq -f "$DENY_TMP"; then
 		report "$where" "denylist match — a private name (see leak-denylist for the recorded reason; the match is never echoed)"
@@ -307,6 +333,25 @@ selftest)
 		echo "selftest: planted ticket key — red (ok)"
 	fi
 
+	# 1b. A planted plan-phase ref in text mode: red — both idioms.
+	#     The shapes are built at runtime (this file's own law: a
+	#     literal phase ref in this non-test file would be a finding
+	#     against this script's own PR; "Phase %d" is not a phase ref).
+	printf 'Phase %d of the public-readiness plan\n' 3 >"$WORK_TMP"
+	if "$SELF" text "$WORK_TMP" >/dev/null 2>&1; then
+		echo "selftest FAILED: a planted phase-of-plan ref passed the text gate (false green)" >&2
+		fail=1
+	else
+		echo "selftest: planted phase-of-plan ref — red (ok)"
+	fi
+	printf 'the item (phase %d): the decided split\n' 2 >"$WORK_TMP"
+	if "$SELF" text "$WORK_TMP" >/dev/null 2>&1; then
+		echo "selftest FAILED: a planted parenthesized phase ref passed the text gate (false green)" >&2
+		fail=1
+	else
+		echo "selftest: planted parenthesized phase ref — red (ok)"
+	fi
+
 	# 2. Clean text: green.
 	clean
 	if ! "$SELF" text "$WORK_TMP" >/dev/null 2>&1; then
@@ -333,6 +378,12 @@ selftest)
 		key=$(printf 'LIA-%d' 4321)
 		printf '// %s\n' "$key" >app.ts
 		printf 'fixture: %s\n' "$key" >app.test.ts
+		# The plan-phase class: a non-test file carrying ONLY the
+		# phase ref must go red (the class bites on its own, without
+		# a key riding along); the test-file fixture stays exempt
+		# (the ticket-key carve-out, shared).
+		printf '// work (phase %d): the decided split\n' 3 >app-phase.ts
+		printf 'fixture: (phase %d)\n' 2 >phase.test.ts
 		git add -A
 		git commit -qm head
 		base=$(git rev-parse HEAD~1)
@@ -353,6 +404,21 @@ selftest)
 			;;
 		esac
 		echo "selftest: diff half — test-file fixture exempt (ok)"
+		case $out in
+		*"app-phase.ts"*) echo "selftest: diff half — non-test phase ref red (ok)" ;;
+		*)
+			echo "selftest FAILED: the diff half did not flag the non-test phase ref" >&2
+			echo "$out" >&2
+			exit 1
+			;;
+		esac
+		case $out in
+		*"phase.test.ts"*)
+			echo "selftest FAILED: a test-file phase fixture was flagged (exemption broken)" >&2
+			exit 1
+			;;
+		esac
+		echo "selftest: diff half — test-file phase fixture exempt (ok)"
 	) || fail=1
 	rm -rf "$DRILL"
 	[ "$fail" = 0 ] || exit 1
