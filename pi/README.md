@@ -116,7 +116,7 @@ liaisely_wait (for work)
 
 ## Relationship to the MCP face
 
-The board serves a 36-tool MCP face (streamable HTTP on the server, or `liaisely mcp` as a stdio bridge) for generic MCP clients. This extension is the curated subset an agent-in-a-loop actually needs, registered as native pi tools with prompt guidance baked in — no codemode indirection, no separate MCP client process. The long tail (`ask`, `task_handover`, `task_subtree_move`, `board_export`, `doc_*`, `note_*`, ...) stays on the CLI and the MCP face; add a tool here only when the loop needs it. `task_pr_report` was promoted here (LIA-985) so a cross-review verdict or PR-state change is a first-class tool call, not a raw REST fallback.
+The board serves a 37-tool MCP face (streamable HTTP on the server, or `liaisely mcp` as a stdio bridge) for generic MCP clients. This extension is the curated subset an agent-in-a-loop actually needs, registered as native pi tools with prompt guidance baked in — no codemode indirection, no separate MCP client process. The long tail (`ask`, `task_handover`, `task_subtree_move`, `board_export`, `doc_*`, `note_*`, ...) stays on the CLI and the MCP face; add a tool here only when the loop needs it. `task_pr_report` was promoted here so a cross-review verdict or PR-state change is a first-class tool call, not a raw REST fallback.
 
 ## Tests
 

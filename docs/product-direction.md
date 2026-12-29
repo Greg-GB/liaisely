@@ -38,8 +38,8 @@ a workshop artifact.
 
 | Decision | Value |
 |---|---|
-| License | AGPL-3.0 (open source) — the maintainer's call. The repo stays private until the public milestone. |
-| Timing | No public release yet. The product phase builds product-shape features on the private repo; release engineering is a later milestone. |
+| License | AGPL-3.0 (open source) — the maintainer's call. The repo is public. |
+| Timing | Shipped: releases cut from CI-green main (the release workflow cross-compiles the six binaries; first cut v0.1.0). The product phase builds product-shape features on the public repo. |
 | Deployment | One container + one volume. `liaisely serve` is the whole product: REST + MCP + A2A + the board page + (opt-in) the GitHub poller. |
 | Pull-only is first-class | An agent that only pulls (`claim` + `event_wait` loops, driven by its harness's cron/goal loop) is a fully supported mode — zero push configuration on the board side. |
 | The wake surface | Pull-first: `event_wait` is the universal wake primitive. There is no board-side push channel in the product shape. `liaisely dispatch` remains a documented, tested host-side power mode, outside the product shape. |
@@ -160,12 +160,19 @@ multi-user trigger). Landed since this list: the owner-push channel.
   the arbitrary-graph workflow engine, in-process subagent management,
   mid-run interrupt steering, the runtime rule engine for auto-merge).
 
-## 8. Public-readiness debt
+## 8. Public-readiness debt (discharged — the milestone passed)
 
-The ready-to-be-public checklist the release milestone consumes: the
-scan recipe's manual half, the `LICENSE` file + the README license line,
-no stale tool-count claims in the README, and no host-specific absolute
-paths in tracked docs.
+The ready-to-be-public checklist the release milestone consumed, with
+each item's disposition: the scan recipe's manual half — shipped as
+`liaisely scan`, the credential-leak gate; the `LICENSE` file + the
+README license line — in place (AGPL-3.0-only); no stale tool-count
+claims — pinned by test (the count drift-guard, extended to the
+integration manifests); no host-specific absolute paths in tracked
+docs — verified clean (the loopback/placeholder idiom holds
+throughout). The remaining public-surface hygiene (internal keys +
+dates in docs and help strings) is tracked as its own work: the
+surfaces an outsider hits first get cleaned; internal design docs +
+code comments stay grandfathered provenance.
 
 ## The dedicated-UI split criteria
 

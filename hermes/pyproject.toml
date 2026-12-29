@@ -22,4 +22,4 @@ package-dir = {"hermes_liaisely" = "."}
 include-package-data = true
 
 [tool.pytest.ini_options]
-testpaths = ["test_provider.py"]
+testpaths = ["test_provider.py", "test_conformance.py", "test_receipts.py"]

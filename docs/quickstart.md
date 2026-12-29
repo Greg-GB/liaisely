@@ -20,13 +20,13 @@ pinned version):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Greg-GB/liaisely/main/install.sh | sh
-# pinned: ... | sh -s -- v0.1.1        (or LIAISELY_VERSION=v0.1.1)
+# pinned: LIAISELY_VERSION=vX.Y.Z set before the curl
 ```
 
 `install.sh` (the repo root) downloads the release asset for your platform,
 verifies it against the release's published `sha256SUMS` — the checksum is
 checked before anything touches the system — and installs it into
-`/usr/local/bin` (override with `LIAISELY_INSTALL_DIR`). A plain shell
+`~/.local/bin` (override with `PREFIX`). A plain shell
 script: no runtime dependencies beyond curl (or wget) and a sha256 tool.
 From source, instead:
 
