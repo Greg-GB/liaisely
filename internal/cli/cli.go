@@ -145,19 +145,19 @@ COMMANDS
   board delete <key> [--force]      delete a board + its tasks (event log untouched)
   board workflow get|set            inspect / replace a board workflow
   board automerge get|set           inspect / set the live auto-merge bounds
-                                     (operator; M13, LIA-577)
+                                     (operator surface)
   board github-repo get|set         inspect / set the board's GitHub repo binding
                                      — the repo its URL-less PR artifacts observe
-                                     (operator; LIA-1034)
+                                     (operator surface)
   task add|list|get|delete|claim|move|patch|comment|comments|block|unblock|release|approve|reject
   task get <key> [--resume]         resume brief: facts / open questions / decisions (prose when LLM_BASE_URL is set)
-  task artifact <key>               the task's artifact bodies: plan/markdown inline text, diff text (M13, LIA-312)
+  task artifact <key>               the task's artifact bodies: plan/markdown inline text, diff text
   task delete <board> <task>        delete a terminal or never-started task
   doc create|list|get|update|transfer|delete|search
                                     the board-scoped document entity (docs/product-direction.md):
                                     a versioned, sha-pinned reference — not a work item
   done <key> --note <evidence>      finish a task (note required)
-  ceiling-reset <key> --note "…"    the operator's attempt-ceiling reset (LIA-449):
+  ceiling-reset <key> --note "…"    the operator's attempt-ceiling reset:
                                     one durable reset event starts a new counting
                                     epoch (operator surface; note required)
   handover <key> --to <agent> --note "…" [--branch <ref>]
@@ -173,7 +173,7 @@ COMMANDS
   wait [--since <seq>] [--timeout N]   one bounded long-poll (event_wait parity; NDJSON)
   who                               agent roster + liveness
   attention [--board B] [--agent X] [--limit N] [--cursor C]
-                                    pending-decision window (M13, LIA-311): the rows
+                                    pending-decision window: the rows
                                     whose decision needs the actor's click (review-gate,
                                     mention, ops-block, merge-gate); pure read
   health                            liveness + build identity (remote: /healthz, no token)
@@ -215,7 +215,7 @@ COMMANDS
                                     exit 0 in sync, 1 on drift (--surface
                                     hermes | opencode, repeatable; default all)
   board-health [--board B] [--db PATH]
-                                    board health probe (LIA-465): verdict
+                                    board health probe: verdict
                                     healthy|degraded + five checks (local or
                                     remote); exit 1 = degraded
   scan [--root DIR] [--paths F1,F2] [--json]
@@ -241,11 +241,11 @@ serve FLAGS
   --token T         bearer token (else $LIAISELY_TOKEN)
   --strict-tokens   shared token authenticates only the admin surface (agent/token
                     management, delete routes); every other route requires a
-                    per-agent token (M11 D1)
+                    per-agent token
   --claim-ttl D     default claim TTL for new default-workflow boards
   --base-url URL    published base URL for the A2A agent card
   --retention D     archive compaction window for the server job (0 = off,
-                    the default): 0, a Go duration, Nd or Nw (plan M7 §4.5)
+                    the default): 0, a Go duration, Nd or Nw
   --tls-cert F      TLS cert file: the port serves HTTPS only (set together
                     with --tls-key; else $LIAISELY_TLS_CERT)
   --tls-key F       TLS key file (else $LIAISELY_TLS_KEY)
@@ -273,17 +273,17 @@ dispatch FLAGS (remote-only; identity is fixed to "dispatcher")
   --board <key|*>   board to watch, or * for every board (required)
   --state PATH      dispatcher state file (default liaisely.dispatch.db)
   --tick D          aging tick period (default 30s)
-  --review-stale D  R2/R3 review age before pinging (default 10m)
-  --mention-stale D R5 mention age before re-pinging (default 15m)
-  --routing P       R4 policy: capability (default) | rr (M6 round-robin)
-  --triage T        T1 triage: on (advisory comment on create/relabel, default) | off
-  --pre-expiry P    R6 pre-expiry claim warning: on (one ping per claim in
+  --review-stale D  review age before pinging (default 10m)
+  --mention-stale D mention age before re-pinging (default 15m)
+  --routing P       routing policy: capability (default) | rr (plain round-robin)
+  --triage T        triage: on (advisory comment on create/relabel, default) | off
+  --pre-expiry P    pre-expiry claim warning: on (one ping per claim in
                     the window) | off (default)
   --pre-expiry-window D
-                    R6: claim expiry before which to warn (default 5m)
+                    claim expiry before which to warn (default 5m)
   --log-level L     debug | info | warn | error (default info)
   LLM rationale (env only; the only LLM surface — unset = zero calls):
-  LLM_BASE_URL      OpenAI-compatible endpoint (rationale on T1 comments)
+  LLM_BASE_URL      OpenAI-compatible endpoint (rationale on triage comments)
   LLM_MODEL         model id the endpoint expects
   wake channels (layer 2; an agent with no channel gets layer 1 only):
   --opencode URL    OpenCode service URL (default $LIAISELY_WAKE_OPENCODE)
@@ -299,7 +299,7 @@ dispatch FLAGS (remote-only; identity is fixed to "dispatcher")
 ENV
   LIAISELY_URL      board server URL; unset = local mode
   LIAISELY_TOKEN    bearer token (serve --token, remote clients)
-  LIAISELY_TLS_CERT   serve: TLS cert file (HTTPS-only port, LIA-253;
+  LIAISELY_TLS_CERT   serve: TLS cert file (HTTPS-only port;
                       set together with LIAISELY_TLS_KEY, else plain HTTP)
   LIAISELY_TLS_KEY    serve: TLS key file (with LIAISELY_TLS_CERT)
   LIAISELY_BOARD    default board key
@@ -307,33 +307,32 @@ ENV
   GH_TOKEN          pr: the AGENT-side GitHub credential (the pr verb group's
                     open/status — the agent's own token, e.g. a fine-grained PAT
                     with PR read+write on the repo). Set via the env, or the
-                    config file's env section (LIA-735) — NEVER parsed from the
+                    config file's env section — NEVER parsed from the
                     remote URL. Distinct from LIAISELY_GITHUB_TOKEN: that one is
                     the server-side poller/merge credential
   GH_API_URL        pr: test hook — point the pr verbs at a stub GitHub API
                     (default https://api.github.com; the otlp/ghpoll precedent)
   LIAISELY_GITHUB_TOKEN   serve: the GitHub PAT's value (classic,
-                          repo scope) — the board-side PR poller (the
-                          M10 Phase 2 opt-in) AND the auto-merge
+                          repo scope) — the board-side PR poller
+                          AND the auto-merge
                           policy's merge credential (one credential,
                           one opt-in, docs/operations.md §3/§11; unset
                           or empty = zero outbound calls; the policy's
                           kill-switch is LIAISELY_AUTO_MERGE_FROZEN)
-  LIAISELY_GITHUB_ISSUES    serve: the issue bridge (M14, LIA-454,
-                          design §10): 1/true = the repo's open issues
-                          seed board tasks (layered on the credential:
-                          no LIAISELY_GITHUB_TOKEN, no bridge)
+  LIAISELY_GITHUB_ISSUES    serve: the issue bridge — 1/true = the repo's
+                          open issues seed board tasks (layered on the
+                          credential: no LIAISELY_GITHUB_TOKEN, no bridge)
   LIAISELY_ISSUES_BOARD     serve: the issue bridge's target board key
                           (absent = the sole board, when there is
                           exactly one; else the bridge stays off)
-  LIAISELY_GITHUB_COMMENTS  serve: the PR comment surfacing (LIA-469,
-                          docs/github-integration.md): 1/true = new
+  LIAISELY_GITHUB_COMMENTS  serve: the PR comment surfacing
+                          (docs/github-integration.md): 1/true = new
                           comments on a row's PR land in the task
                           thread as poller-authored comments (layered
                           on the credential: no LIAISELY_GITHUB_TOKEN,
                           no surfacing)
-  LIAISELY_GITHUB_APP_ID    serve: GitHub App credential mode (M12,
-                          LIA-168, docs/operations.md §3) — the app's
+  LIAISELY_GITHUB_APP_ID    serve: GitHub App credential mode
+                          (docs/operations.md §3) — the app's
                           client/application ID. Set TOGETHER with
                           LIAISELY_GITHUB_INSTALLATION_ID and
                           LIAISELY_GITHUB_APP_KEY_FILE (all three, or
@@ -351,10 +350,10 @@ ENV
                           on enables the full path (gate chain +
                           merge), off (the default) keeps the policy
                           read-only: refusals recorded, rows park in
-                          the owner's queue. The 2026-11-14 default-on
+                          the owner's queue. The former default-on
                           behavior is now this flag, explicitly set
   LIAISELY_AUTO_MERGE_*    serve: the auto-merge policy's operator
-                          config (M11, LIA-137, docs/operations.md §11) —
+                          config (docs/operations.md §11) —
                           read only when the policy is on (a GitHub
                           credential of either kind):
                           _NO_AUTO_LABEL (default "no-auto" — the opt-out
@@ -364,7 +363,7 @@ ENV
                           _BAR_CHECK ("standing-bar"),
                           _FROZEN ("true"/"1" = the kill switch: the
                           policy refuses every row; unset = off)
-  LIAISELY_BUILD_CHECK_DIR serve: the post-merge build check's (LIA-1213)
+  LIAISELY_BUILD_CHECK_DIR serve: the post-merge build check's
                           local checkout dir — set together with
                           LIAISELY_BUILD_CHECK_CMD; the dir must be a git
                           repo whose origin names LIAISELY_GITHUB_REPO (a
@@ -377,8 +376,8 @@ ENV
   LIAISELY_BUILD_CHECK_TIMEOUT one check's bound (a Go duration, e.g.
                           "10m"); default 10m
   LIAISELY_OTEL           serve: "true" or "1" pushes logs + metrics to
-                          the OTel/LGTM stack (default off — the plan §20
-                          opt-in; docs/observability.md)
+                          the OTel/LGTM stack (default off — an opt-in;
+                          docs/observability.md)
   LIAISELY_OTEL_ENDPOINT  OTLP/HTTP endpoint for LIAISELY_OTEL, e.g.
                           http://host:4318
   LIAISELY_MAIN_REF       serve: the deploy marker — the main
@@ -406,7 +405,7 @@ ENV
                           <= 0 disables the guard; a non-numeric value
                           is a startup failure
   LLM_BASE_URL      (dispatch, digest) OpenAI-compatible endpoint for the
-                    optional T1 rationale / digest prose; unset = zero LLM calls
+                    optional triage rationale / digest prose; unset = zero LLM calls
   LLM_MODEL         (dispatch, digest) model id for LLM_BASE_URL`)
 }
 
@@ -560,14 +559,14 @@ func addServeFlags(fs *flag.FlagSet) *serveFlags {
 	s.db = fs.String("db", defaultDB, "SQLite DB file")
 	s.listen = fs.String("listen", ":8790", "listen address (non-loopback requires --token)")
 	s.token = fs.String("token", "", "bearer token (default: $LIAISELY_TOKEN)")
-	s.strict = fs.Bool("strict-tokens", true, "the shared token authenticates only the admin surface (agent/token management, delete routes); every other route requires a per-agent token (M11 D1). ON by default since LIA-161 — pass --strict-tokens=false to run the legacy shared-token-everything mode")
+	s.strict = fs.Bool("strict-tokens", true, "the shared token authenticates only the admin surface (agent/token management, delete routes); every other route requires a per-agent token. ON by default — pass --strict-tokens=false to run the legacy shared-token-everything mode")
 	s.claimTTL = fs.Duration("claim-ttl", 0, "default claim TTL for new boards on the default workflow (0 = workflow default)")
 	s.baseURL = fs.String("base-url", "", "published base URL for the A2A agent card (default: the request Host)")
 	s.agent = fs.String("agent", "", "default identity for faces without their own (default: $LIAISELY_AGENT)")
 	s.retention = fs.String("retention", "", "archive compaction window for the server job (0 = off, the default): 0, a Go duration, Nd or Nw")
 	s.tlsCert = fs.String("tls-cert", "", "TLS cert file: the listen port serves HTTPS only (no cleartext on the port); set together with --tls-key (default: $LIAISELY_TLS_CERT)")
 	s.tlsKey = fs.String("tls-key", "", "TLS key file (default: $LIAISELY_TLS_KEY)")
-	s.backupDir = fs.String("backup-dir", "", "scheduled snapshot job (LIA-252): the snapshot directory (empty = off, the default)")
+	s.backupDir = fs.String("backup-dir", "", "scheduled snapshot job: the snapshot directory (empty = off, the default)")
 	s.backupEvery = fs.String("backup-every", "", "snapshot period (default 24h): a Go duration, Nd or Nw")
 	s.backupKeep = fs.Int("backup-keep", 7, "snapshot retention: keep the newest K (default 7)")
 	s.logLevel = fs.String("log-level", "info", "log level: debug, info, warn or error")

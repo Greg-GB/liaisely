@@ -48,7 +48,7 @@ A new pi session loads the extension at start; `/reload` picks it up mid-session
 | `LIAISELY_TOKEN` | one of the three | The personal (locked-identity) token, as a value |
 | `LIAISELY_TOKEN_FILE` | one of the three | Path to a file containing the token (the recommended secret home) |
 | `LIAISELY_BOARD` | if >1 board | Default board key for the tools. Optional on a single-board server — it auto-resolves (the MCP face's convention) |
-| `LIAISELY_BOARDS` | no | The watcher's watch list (LIA-1243): comma-separated board keys, e.g. `liaisely,cursus` — one feed + channel per board under one lock. Defaults to `LIAISELY_BOARD` when unset |
+| `LIAISELY_BOARDS` | no | The watcher's watch list: comma-separated board keys, e.g. `liaisely,cursus` — one feed + channel per board under one lock. Defaults to `LIAISELY_BOARD` when unset |
 | `LIAISELY_AGENT` | no | Agent identity; scopes the `actor` on `attention`/`summary` reads |
 | `LIAISELY_CONFIG` | no | Path to a JSON file: `{"url", "boards", "board", "agent", "token", "tokenFile"}` — supplies any of the above; env wins per key |
 
@@ -58,11 +58,13 @@ A personal token is a locked identity: the board authenticates the caller as its
 
 The extension also holds the board's long-poll for the life of the pi process (`watcher.ts`) — the engagement model's pi half (docs/dispatcher-engagement.md §8). On a wake addressed to the agent, the payload is injected into the live session (`pi.sendUserMessage`) and the agent acts on it in its next turn. It carries no board logic: the cursor law, the episode window (one session per wake episode), the restart law (a fresh watcher baselines past the board's history), and the fan-out lock (one poller per state dir — several pi sessions against one board deliver through exactly one) are all in the watcher, with their own suite (`test/watcher.test.mjs`).
 
-The watcher serves MULTIPLE boards (LIA-1243): `LIAISELY_BOARDS` (comma-separated) or `boards` in the config file is a list — one feed per board (its own cursor, baseline, and backoff), each registering its own (board, agent) channel, all polled concurrently under the ONE leader lock. The legacy single `board`/`LIAISELY_BOARD` still works (it becomes the one-element list); the legacy single-cursor file migrates: its position seeds every board's feed once (events at or below it are history, not wakes), then it is renamed aside. This matters because the board-scoped feed and the per-board channel registry make wakes on an unwatched board structurally unreachable — a workstream that moves boards must move its watch list, or pushes die silently (the 2026-12-21 incident: the work moved to the cursus board while the watcher still served liaisely, and every cursus mention landed not-reached).
+The watcher serves MULTIPLE boards: `LIAISELY_BOARDS` (comma-separated) or `boards` in the config file is a list — one feed per board (its own cursor, baseline, and backoff), each registering its own (board, agent) channel, all polled concurrently under the ONE leader lock. The legacy single `board`/`LIAISELY_BOARD` still works (it becomes the one-element list); the legacy single-cursor file migrates: its position seeds every board's feed once (events at or below it are history, not wakes), then it is renamed aside. This matters because the board-scoped feed and the per-board channel registry make wakes on an unwatched board structurally unreachable — a workstream that moves boards must move its watch list, or pushes die silently: a real failure mode had the work move boards
+while the watcher still served the old one, and every mention on the
+new board landed not-reached.
 
 The watcher starts only when `LIAISELY_AGENT` is set: without an agent identity it would hold a channel that matches no wake target — a hollow reachability proof — so it does not start. Set `LIAISELY_AGENT` to receive wakes.
 
-The watcher also carries the opt-in wake filter (LIA-978, docs/dispatcher-engagement.md §8): `LIAISELY_WAKE_FILTER=mention` (or `wake_filter` in the config file) injects only wakes triggered by a mention on a real comment — carrier mentions (review assignment) and every other decision-law rung are suppressed at the session boundary, counted, and pull-visible. The `before_agent_start` hook renders the suppression count and the elected poller's identity each turn. An unrecognized value fails open: it warns and injects everything.
+The watcher also carries the opt-in wake filter (docs/dispatcher-engagement.md §8): `LIAISELY_WAKE_FILTER=mention` (or `wake_filter` in the config file) injects only wakes triggered by a mention on a real comment — carrier mentions (review assignment) and every other decision-law rung are suppressed at the session boundary, counted, and pull-visible. The `before_agent_start` hook renders the suppression count and the elected poller's identity each turn. An unrecognized value fails open: it warns and injects everything.
 
 ## The tools
 

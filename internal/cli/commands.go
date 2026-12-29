@@ -100,13 +100,13 @@ func (a *App) cmdTaskAdd(args []string) int {
 	fs.Var(&paths, "path", "declared scope: repo-relative path glob the task's work may touch (repeatable; empty = the default scope)")
 	parent := fs.String("parent", "", "parent task key")
 	ordered := fs.Bool("ordered", false, "ordered container: each new child is auto-blocked on the newest existing sibling (children run one at a time, in creation order)")
-	dueS := fs.String("due", "", "due (optional): ISO-8601 (RFC3339) instant, e.g. 2026-11-16T12:00:00Z; empty = unscheduled")
-	recur := fs.String("recur", "", "recurrence period (LIA-452): a Go duration, e.g. 24h; with --count or --until the row declares an engine-native recurrence")
+	dueS := fs.String("due", "", "due (optional): ISO-8601 (RFC3339) instant, e.g. 2030-01-15T09:00:00Z; empty = unscheduled")
+	recur := fs.String("recur", "", "recurrence period: a Go duration, e.g. 24h; with --count or --until the row declares an engine-native recurrence")
 	recurCount := fs.Int("recur-count", -1, "recurrence run count (exactly one of --recur-count / --recur-until is required with --recur)")
 	recurUntil := fs.String("recur-until", "", "recurrence end instant (RFC3339; exactly one of --recur-count / --recur-until is required with --recur)")
-	tmplName := fs.String("template", "", "task template name (LIA-250): fills the fields the flags leave empty — title, description, labels; flag values win; unknown or ill-shaped = a validation error")
-	riskS := fs.String("risk", "", "risk level (M13, LIA-575): low|medium|high; empty = absent (the low behavior); the engine validates it")
-	fileS := fs.String("file", "", "full task-spec JSON (LIA-450): {title, description, priority, reviewer, labels, paths, artifacts, parent, blocked_by, status, ordered, due, template, risk, steps, children[]} — the atomic multi-row create; when present it is the single source of truth (the other spec flags are ignored)")
+	tmplName := fs.String("template", "", "task template name: fills the fields the flags leave empty — title, description, labels; flag values win; unknown or ill-shaped = a validation error")
+	riskS := fs.String("risk", "", "risk level: low|medium|high; empty = absent (the low behavior); the engine validates it")
+	fileS := fs.String("file", "", "full task-spec JSON: {title, description, priority, reviewer, labels, paths, artifacts, parent, blocked_by, status, ordered, due, template, risk, steps, children[]} — the atomic multi-row create; when present it is the single source of truth (the other spec flags are ignored)")
 	if err := parseInterleaved(fs, args); err != nil {
 		return parseExit(err)
 	}
@@ -303,7 +303,7 @@ func (a *App) cmdTaskList(args []string) int {
 	limit := fs.Int("limit", 0, "page size (default 50, max 200)")
 	cursor := fs.String("cursor", "", "page cursor (from next_cursor)")
 	all := fs.Bool("all", false, "follow pages until exhausted (page size: --limit if set, else 200)")
-	includeTerminal := fs.Bool("include-terminal", false, "include terminal (done/cancelled) rows — the default list read excludes them (LIA-1270)")
+	includeTerminal := fs.Bool("include-terminal", false, "include terminal (done/cancelled) rows — the default list read excludes them")
 	if err := parseInterleaved(fs, args); err != nil {
 		return parseExit(err)
 	}
@@ -497,7 +497,7 @@ func (a *App) cmdTaskGet(args []string) int {
 	fs := flag.NewFlagSet("task get", flag.ContinueOnError)
 	db := fs.String("db", defaultDB, "local DB file")
 	board := fs.String("board", "", "board key")
-	agent := fs.String("agent", "", "identity (a named read stamps the thread-read watermark — a @mention at or below it is seen, LIA-681)")
+	agent := fs.String("agent", "", "identity (a named read stamps the thread-read watermark — a @mention at or below it is seen)")
 	resumeOut := fs.Bool("resume", false,
 		"human surface: the resume brief (facts / open questions / decisions) instead of the JSON state; prose is appended when LLM_BASE_URL is set")
 	briefingOut := fs.Bool("briefing", false,
@@ -639,9 +639,9 @@ func (a *App) cmdTaskPatch(args []string) int {
 	fs.Var(&paths, "path", "declared scope glob (repeatable; the paths list is replaced wholesale — pass every glob that should remain; assignee only)")
 	version := fs.Int("version", -1, "expected task version (required, optimistic concurrency)")
 	dueS := fs.String("due", "", "due: ISO-8601 (RFC3339) instant; the CLI cannot express 'clear the due' (same as labels — use the REST face with due=\"\")")
-	title := fs.String("title", "", "amend the title (the text amend, M13 LIA-345: unclaimed, artifact-free rows only)")
-	desc := fs.String("desc", "", "amend the description (the text amend, M13 LIA-345; the CLI cannot express 'clear the description' — use the REST face with description=\"\")")
-	riskS := fs.String("risk", "", "risk level (M13, LIA-575): low|medium|high; assignee only; the CLI cannot express 'clear the risk' (same as labels — use the REST face with risk=\"\")")
+	title := fs.String("title", "", "amend the title (the text amend: unclaimed, artifact-free rows only)")
+	desc := fs.String("desc", "", "amend the description (the text amend; the CLI cannot express 'clear the description' — use the REST face with description=\"\")")
+	riskS := fs.String("risk", "", "risk level: low|medium|high; assignee only; the CLI cannot express 'clear the risk' (same as labels — use the REST face with risk=\"\")")
 	if err := parseInterleaved(fs, args); err != nil {
 		return parseExit(err)
 	}
@@ -1120,7 +1120,7 @@ func (a *App) cmdTaskArtifact(args []string) int {
 	fb := flag.NewFlagSet("task artifact", flag.ContinueOnError)
 	db := fb.String("db", defaultDB, "local DB file")
 	board := fb.String("board", "", "board key")
-	agent := fb.String("agent", "", "identity (a named read stamps the thread-read watermark, LIA-681)")
+	agent := fb.String("agent", "", "identity (a named read stamps the thread-read watermark)")
 	if err := parseInterleaved(fb, args); err != nil {
 		return parseExit(err)
 	}

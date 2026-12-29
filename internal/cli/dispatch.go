@@ -72,7 +72,7 @@ func addDispatchFlags(fs *flag.FlagSet) *dispatchFlags {
 	d.tick = fs.Duration("tick", 0, "aging tick period (default 30s)")
 	d.reviewStale = fs.Duration("review-stale", 0, "R2/R3: review age before pinging (default 10m)")
 	d.mentionStale = fs.Duration("mention-stale", 0, "R5: mention age before re-pinging (default 15m)")
-	d.routing = fs.String("routing", dispatcher.RouteCapability, "R4 routing policy: capability (wake the agent whose capabilities intersect the task labels) or rr (plain round-robin, M6)")
+	d.routing = fs.String("routing", dispatcher.RouteCapability, "routing policy: capability (wake the agent whose capabilities intersect the task labels) or rr (plain round-robin)")
 	d.triage = fs.String("triage", dispatcher.TriageOn, "T1 triage policy: on (advisory assignee comment on create/relabel, default) | off")
 	d.preExpiry = fs.String("pre-expiry", dispatcher.PreExpiryOff, "R6 pre-expiry claim warning: on (one attention ping per claim inside the window) | off (default)")
 	d.preExpiryWindow = fs.Duration("pre-expiry-window", 0, "R6: claim expiry before which to warn (default 5m)")
