@@ -36,7 +36,15 @@ func fixtureTasks() []model.Task {
 }
 
 func fixtureEvents() []model.Event {
-	now := time.Now().UTC().Truncate(time.Second)
+	// The fixture clock is PINNED, not time.Now: TestNoLLMDeterministic
+	// composes twice from freshly-built fixtures and compares the
+	// marshaled bytes — a live clock straddling a second boundary
+	// between the two builds is a legitimate byte difference (the flake
+	// found in the 2026-12-29 bar run: the window is microseconds wide,
+	// but over a CI history it fires). The composer never reads the wall
+	// clock — the events' At is pack payload — so a fixed date makes
+	// every fixture consumer deterministic by construction.
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	return []model.Event{
 		{Seq: 1, At: now, Board: "b", Task: strp("T-1"), Kind: model.EventTaskCreated, Actor: "hermes"},
 		{Seq: 2, At: now, Board: "b", Task: strp("T-1"), Kind: model.EventTaskMoved, Actor: "hermes"},
