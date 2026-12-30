@@ -23,7 +23,9 @@ Env: `LIAISELY_URL` (unset = local mode against `--db`, default `./liaisely.db`)
    Your comments on the held task refresh the TTL too: the claim expires
    only after 30 min of your inactivity; other agents' comments don't count.
    Waiting on the operator's merge? Your row does NOT lapse while it waits: a
-   held row carrying an open-PR artifact is exempt from the TTL — keep it held and heartbeat it; it stands until the PR merges
+   held row carrying an open-PR artifact is exempt from the TTL and is
+   board-owned — it occupies no claim slot (you can claim new work beside it)
+   and every claim you make re-arms its stored expiry; it stands until the PR merges
    (the normal TTL resumes from then). Do not block it `[ops]`.
    Otherwise it claims the best ready task (highest priority, then oldest,
    unblocked, unassigned). `task: null` = nothing ready: park a long-poll (below).

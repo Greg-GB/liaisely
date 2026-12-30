@@ -293,12 +293,15 @@ func TestAwaitingMergeEndsOnArtifactPatchOff(t *testing.T) {
 	}
 }
 
-// A heartbeat landing AFTER the stored expiry (the agent was busy) must
-// still find the merge-wait row: while the mark stands, the row is held
-// regardless of the stored expiry, and the heartbeat re-arms it.
-// Without this, the late claim would take a new task and the merge-wait
-// row would be un-heartbeatable — the LIA-205 re-claim problem, in the
-// exact corner the exemption exists for.
+// A late claim landing AFTER the stored expiry (the agent was busy) must
+// still stand the merge-wait row AND leave the agent able to take new
+// work: the slot law — the merge-wait row occupies no claim
+// slot, so the late claim takes the other ready task, and the claim
+// transaction RE-ARMS the merge-wait row's stored expiry (the claim IS
+// the liveness signal). The re-arm is what keeps the close-flow
+// guarantee: when the merge lands and the mark clears, the row lapses at
+// the re-armed expiry, not the original one — the agent can close it on
+// the merged wake.
 func TestAwaitingMergeLateHeartbeat(t *testing.T) {
 	e := newEnv(t, model.W1Default)
 	key := e.add(t, "late heartbeat", nil).Key
@@ -324,17 +327,24 @@ func TestAwaitingMergeLateHeartbeat(t *testing.T) {
 	if n := e.tick(t); n != 0 {
 		t.Fatalf("exempt row must stand, tick reaped %d", n)
 	}
-	// ...and the LATE heartbeat (after the stored expiry) still returns
-	// the merge-wait row — not the other ready task.
+	// ...and the LATE claim (after the stored expiry) takes the OTHER
+	// ready task — the merge-wait row occupies no slot (the slot law), so it
+	// never answers a claim.
 	r := e.claim(t, "alice")
-	if !r.Held || r.Task == nil || r.Task.Key != key {
-		t.Fatalf("late heartbeat must return the held merge-wait row: held=%v key=%v", r.Held, r.Task)
+	if r.Held || r.Task == nil || r.Task.Key != other {
+		t.Fatalf("late claim must take the other ready task: held=%v key=%v", r.Held, r.Task)
+	}
+	// Free the late-claimed row so the test's tail pins the merge-wait
+	// row alone (a second live hold would lapse beside it and muddy the
+	// reap count).
+	if _, err := e.core.Release(e.ctx(), e.board, other, "test tail — release the late-claimed row", nil, "alice"); err != nil {
+		t.Fatalf("release other: %v", err)
 	}
 	// The mark still stands (the fact is still open), so the
 	// representation renders the expiry null — the re-arm is in the
 	// STORED expiry. Prove it behaviorally: the merge lands, the mark
 	// clears on the next pass, and the row then lapses at the RE-ARMED
-	// expiry (heartbeat + 30 min), not the original one (already past).
+	// expiry (claim + 30 min), not the original one (already past).
 	heartbeat := e.clock.now
 	ts := heartbeat
 	if _, err := e.core.ReportPollerPRFact(e.ctx(), e.board, key,

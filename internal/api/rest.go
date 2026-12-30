@@ -480,8 +480,9 @@ func (s *Server) setGitHubRepo(w http.ResponseWriter, r *http.Request) {
 }
 
 // claim — POST /api/v1/boards/{key}/claim?label=<l>&caps=<a,b> (superset)
-// → {task, held}. Board-level idempotent claim: the caller's held task
-// when it has one, else the best ready task (plan §5). The optional label
+// → {task, held}. Board-level idempotent claim: the caller's slot-occupying
+// held task when it has one (a merge-wait row is board-owned and occupies
+// no slot), else the best ready task (plan §5). The optional label
 // parameter (M12, LIA-246) narrows the selection to ready rows carrying
 // that label; the optional caps parameter (LIA-442) narrows it to rows
 // whose labels intersect the comma-separated capability set (the R4
@@ -852,8 +853,10 @@ func (s *Server) nextTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, t)
 }
 
-// claimTask — POST .../tasks/{taskkey}/claim → {task, held}. Idempotent:
-// the caller's held task is returned first (plan §5).
+// claimTask — POST .../tasks/{taskkey}/claim → {task, held}. The keyed
+// law: the call answers for the NAMED row — it heartbeats the row only
+// when it is the caller's own active hold (held=true), otherwise claims
+// it; under cap pressure the refusal names the held rows and the cap.
 func (s *Server) claimTask(w http.ResponseWriter, r *http.Request) {
 	res, err := s.svc.ClaimTask(r.Context(), r.PathValue("key"), r.PathValue("taskkey"), ctxAgent(r.Context()))
 	if err != nil {

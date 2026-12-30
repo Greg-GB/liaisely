@@ -716,8 +716,10 @@ The owner's merge is no longer such an action: the engine EXEMPTS the
 merge wait from the claim TTL (docs/llm-surfaces.md
 §5) — a row in an active status carrying an open-PR artifact (kind
 `pr`, the poller's fact observing the open state) does not lapse to
-`ready` while it waits. The row stays HELD and is heartbeated like any
-other claim; the exemption stands on the engine's mark alone
+`ready` while it waits. The row stays held (assignee intact) but is
+board-owned: it occupies no claim slot — an agent holding one can claim
+new work beside it — and every successful claim transaction re-arms its
+stored expiry; the exemption stands on the engine's mark alone
 (`awaiting_merge_since` — the row shows `claim_expires_at` null), so a
 missed heartbeat cannot cost the wait. The mark clears when the fact
 goes terminal (merged or closed) or the row leaves the active role, and

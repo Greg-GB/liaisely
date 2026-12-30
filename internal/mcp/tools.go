@@ -46,7 +46,7 @@ func (h *Host) addTools(s *mcp.Server) {
 
 	add[claimIn, any](h, s, &mcp.Tool{
 		Name:        "task_claim",
-		Description: `Claim the next piece of work. Idempotent: if your agent already holds a task, that task is returned with held=true and its claim TTL refreshed (this call doubles as your heartbeat). Otherwise the best ready task (highest priority, then oldest, unblocked, unassigned) is claimed atomically. Pass key (a task key, e.g. LIA-7) to claim THAT specific ready row by name instead — the per-key claim with the same claim laws (a non-ready row is refused with the usual claim-law refusal); label and caps do not apply with key. Pass label to claim only from ready rows carrying that label (self-selection by the standing loop labels, e.g. review; no labelled match means task=null, like an empty pool). Pass caps (comma-separated capability set) to claim only from ready rows whose labels intersect the set (self-selection by capability; same set-intersection law as the dispatcher's capability routing; no match means task=null, like an empty pool). task=null means nothing is ready — use event_wait to sleep until the board changes. Response: {"task": {...} | null, "held": bool} — the held or best-ready task under the "task" key (null when nothing is ready and nothing is held); held=true means this call returned the row you already hold.`,
+		Description: `Claim the next piece of work. Idempotent: if your agent already holds a slot-occupying task, that task is returned with held=true and its claim TTL refreshed (this call doubles as your heartbeat); an awaiting-merge row is board-owned — it occupies no claim slot, and any successful claim transaction re-arms its TTL. Otherwise the best ready task (highest priority, then oldest, unblocked, unassigned) is claimed atomically. Pass key (a task key, e.g. abc-7) to claim THAT specific ready row by name instead — the keyed claim with the same claim laws, and it answers for the NAMED row: it heartbeats the row only when it is your own active hold, otherwise it claims that row, and under cap pressure the refusal names the held rows and the cap (a keyed claim never returns another row); label and caps do not apply with key. Pass label to claim only from ready rows carrying that label (self-selection by the standing loop labels, e.g. review; no labelled match means task=null, like an empty pool). Pass caps (comma-separated capability set) to claim only from ready rows whose labels intersect the set (self-selection by capability; same set-intersection law as the dispatcher's capability routing; no match means task=null, like an empty pool). task=null means nothing is ready — use event_wait to sleep until the board changes. Response: {"task": {...} | null, "held": bool} — the held or best-ready task under the "task" key (null when nothing is ready and nothing is held); held=true means this call returned the row you already hold.`,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in claimIn) (*mcp.CallToolResult, any, error) {
 		agent, cerr := h.requireActor(ctx, in.Agent)
 		if cerr != nil {
@@ -1079,14 +1079,14 @@ type docSearchIn struct {
 type claimIn struct {
 	Board *string `json:"board,omitempty" jsonschema:"board key (default: the host's board, else the sole board)"`
 	Agent *string `json:"agent,omitempty" jsonschema:"your agent identity (required for claims; overrides the host default)"`
-	Key   *string `json:"key,omitempty" jsonschema:"optional: task key (e.g. LIA-7) — claim THAT specific ready row by name (the per-key claim, CLI parity: the same claim laws, a non-ready row is refused with the usual claim-law refusal). label and caps are pool filters and are refused when key is set"`
+	Key   *string `json:"key,omitempty" jsonschema:"optional: task key (e.g. abc-7) — claim THAT specific ready row by name (the per-key claim, CLI parity: the same claim laws, a non-ready row is refused with the usual claim-law refusal). label and caps are pool filters and are refused when key is set"`
 	Label *string `json:"label,omitempty" jsonschema:"optional: claim only from ready rows carrying this label (self-selection; empty = the unfiltered claim)"`
 	Caps  *string `json:"caps,omitempty" jsonschema:"optional: comma-separated capability set — claim only from ready rows whose labels intersect it (self-selection by capability; empty = the unfiltered claim)"`
 }
 
 type doneIn struct {
 	Board     *string `json:"board,omitempty" jsonschema:"board key"`
-	Key       string  `json:"key" jsonschema:"task key (e.g. LIA-7)"`
+	Key       string  `json:"key" jsonschema:"task key (e.g. abc-7)"`
 	Note      string  `json:"note" jsonschema:"evidence note: what proves the work is done (required)"`
 	IfVersion *int    `json:"if_version,omitempty" jsonschema:"expected task version from a prior read (optimistic concurrency)"`
 	Agent     *string `json:"agent,omitempty" jsonschema:"your agent identity (must be the task's assignee)"`
@@ -1097,7 +1097,7 @@ type doneIn struct {
 // and an optional WIP branch ref (empty = the abandon variant).
 type handoverIn struct {
 	Board  *string `json:"board,omitempty" jsonschema:"board key"`
-	Key    string  `json:"key" jsonschema:"task key (e.g. LIA-7)"`
+	Key    string  `json:"key" jsonschema:"task key (e.g. abc-7)"`
 	To     string  `json:"to" jsonschema:"successor agent name (a named agent; must not be the task's current assignee)"`
 	Note   string  `json:"note" jsonschema:"handover note: what is done, what is open, what the successor does first (required)"`
 	Branch *string `json:"branch,omitempty" jsonschema:"WIP branch/commit ref the outgoing agent pushed (optional; empty = abandon variant)"`
@@ -1240,7 +1240,7 @@ var createInSchema = func() map[string]any {
 
 type getIn struct {
 	Board *string `json:"board,omitempty" jsonschema:"board key"`
-	Key   string  `json:"key" jsonschema:"task key (e.g. LIA-7)"`
+	Key   string  `json:"key" jsonschema:"task key (e.g. abc-7)"`
 	Agent *string `json:"agent,omitempty" jsonschema:"your agent identity (optional; a named read stamps the thread-read watermark — a @mention at or below it is seen, LIA-681)"`
 }
 
@@ -1298,7 +1298,7 @@ type askIn struct {
 // integer offset from next_cursor).
 type commentsIn struct {
 	Board  *string `json:"board,omitempty" jsonschema:"board key"`
-	Key    string  `json:"key" jsonschema:"task key (e.g. LIA-7)"`
+	Key    string  `json:"key" jsonschema:"task key (e.g. abc-7)"`
 	Limit  *int    `json:"limit,omitempty" jsonschema:"page size (default 50, max 200)"`
 	Cursor *string `json:"cursor,omitempty" jsonschema:"page cursor (integer offset from next_cursor)"`
 }
@@ -1317,7 +1317,7 @@ type moveIn struct {
 // (the note gate applies per row).
 type subtreeMoveIn struct {
 	Board *string `json:"board,omitempty" jsonschema:"board key"`
-	Key   string  `json:"key" jsonschema:"root task key of the subtree (e.g. LIA-7)"`
+	Key   string  `json:"key" jsonschema:"root task key of the subtree (e.g. abc-7)"`
 	To    string  `json:"to" jsonschema:"target status key (applied to every row: the root plus all descendants)"`
 	Note  *string `json:"note,omitempty" jsonschema:"note (required by the law for note-gated targets; applied to every row)"`
 	Agent *string `json:"agent,omitempty" jsonschema:"acting agent identity"`
@@ -1329,7 +1329,7 @@ type subtreeMoveIn struct {
 // BAD_REQUEST, a stale one a VERSION_CONFLICT.
 type patchIn struct {
 	Board       *string           `json:"board,omitempty" jsonschema:"board key"`
-	Key         string            `json:"key" jsonschema:"task key (e.g. LIA-7)"`
+	Key         string            `json:"key" jsonschema:"task key (e.g. abc-7)"`
 	Status      string            `json:"status,omitempty" jsonschema:"target status key (the full move law applies; see board_workflow)"`
 	Note        string            `json:"note,omitempty" jsonschema:"note: the evidence for a done move, the reason for a block (required by the law where it gates)"`
 	Priority    *int              `json:"priority,omitempty" jsonschema:"priority 0..5"`
@@ -1351,7 +1351,7 @@ type patchIn struct {
 // parity with the other moves.
 type releaseIn struct {
 	Board     *string `json:"board,omitempty" jsonschema:"board key"`
-	Key       string  `json:"key" jsonschema:"task key (e.g. LIA-7)"`
+	Key       string  `json:"key" jsonschema:"task key (e.g. abc-7)"`
 	Note      *string `json:"note,omitempty" jsonschema:"note (why the row is back in the pool; rides the task-moved event)"`
 	IfVersion *int    `json:"if_version,omitempty" jsonschema:"expected task version (optimistic concurrency)"`
 	Agent     *string `json:"agent,omitempty" jsonschema:"acting agent identity (must be the task's assignee)"`
@@ -1362,7 +1362,7 @@ type releaseIn struct {
 // row re-armed); IfVersion as in releaseIn.
 type unblockIn struct {
 	Board     *string `json:"board,omitempty" jsonschema:"board key"`
-	Key       string  `json:"key" jsonschema:"task key (e.g. LIA-7)"`
+	Key       string  `json:"key" jsonschema:"task key (e.g. abc-7)"`
 	Note      *string `json:"note,omitempty" jsonschema:"note (why the row re-armed; rides the unblock transition event)"`
 	IfVersion *int    `json:"if_version,omitempty" jsonschema:"expected task version (optimistic concurrency)"`
 	Agent     *string `json:"agent,omitempty" jsonschema:"acting agent identity"`
@@ -1383,7 +1383,7 @@ type commentIn struct {
 // the three.
 type prFactIn struct {
 	Board         *string `json:"board,omitempty" jsonschema:"board key"`
-	Key           string  `json:"key" jsonschema:"task key (e.g. LIA-7)"`
+	Key           string  `json:"key" jsonschema:"task key (e.g. abc-7)"`
 	PR            string  `json:"pr" jsonschema:"PR number — must match a kind=\"pr\" artifact on the task"`
 	State         string  `json:"state,omitempty" jsonschema:"observed state: open | merged | closed (exactly one of state / error_class / review_verdict)"`
 	MergedAt      *string `json:"merged_at,omitempty" jsonschema:"merge time, RFC3339 (required when state is merged)"`

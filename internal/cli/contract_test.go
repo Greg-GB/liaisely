@@ -414,8 +414,9 @@ func TestCLIContract(t *testing.T) {
 		"task", "move", "--db", db, "--agent", agent, "LIA-2", "--to", "ready", "--version", "999")
 
 	// --- exit 4: the 409 conflict class -----------------------------------------
-	// NOT_READY: claim a task still in the start role (fresh agent: claim
-	// returns the caller's held task first).
+	// NOT_READY: claim a task still in the start role (fresh agent: the
+	// keyed law answers for the NAMED row — a fresh agent's claim of C
+	// reaches the ready-role check).
 	runOK(t, nil, nil, "task", "add", "--db", db, "--agent", agent, "--title", "C")
 	wantCode(t, nil, 4, model.CodeNotReady,
 		"task", "claim", "--db", db, "--agent", "fresh-racer", "LIA-3")
@@ -433,8 +434,9 @@ func TestCLIContract(t *testing.T) {
 
 	// --- release (M10): the held row returns to the pool -----------------
 	// A FRESH identity (it-releaser) drives the flow: the loop agent
-	// (it-cli) holds LIA-1, and claim is idempotent — it returns the held
-	// task first. Claim the row, release it (the assignee's voluntary
+	// (it-cli) holds LIA-1, and a keyed claim under cap pressure refuses
+	// (the keyed law — no substitution), so the release flow runs on the
+	// fresh identity. Claim the row, release it (the assignee's voluntary
 	// release), and pin the event payload. A row that is not held (the same row
 	// again, now in the pool) is refused with FORBIDDEN_TRANSITION (exit 4).
 	var t4 model.Task
@@ -635,7 +637,8 @@ func TestCLIContract(t *testing.T) {
 	// Remote release through the REST face (M10): LIA-2 sits back
 	// in ready after the unblock above. A FRESH identity claims and
 	// releases it — the loop agent (it-cli) holds LIA-1 from the remote
-	// handover, and claim is idempotent (a held task returns first).
+	// handover, and a keyed claim under cap pressure refuses (the keyed
+	// law — no substitution), so the release flow runs on the fresh identity.
 	var t2c model.ClaimResult
 	runOK(t, remoteEnv, &t2c, "task", "claim", "--agent", "it-releaser", "LIA-2")
 	if t2c.Task == nil || t2c.Held || t2c.Task.Status != "in_progress" || t2c.Task.Assignee != "it-releaser" {

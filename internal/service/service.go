@@ -682,8 +682,10 @@ func (s *Core) ListComments(ctx context.Context, board, key string, limit, curso
 	return s.c.ListComments(ctx, board, key, limit, cursor)
 }
 
-// ClaimTask claims a specific task (idempotent per §5: a held task is
-// returned first).
+// ClaimTask claims a specific task (keyed law: the call answers for the
+// NAMED row — it heartbeats the row only when it is the caller's own
+// active hold, otherwise claims it; under cap pressure the refusal names
+// the held rows and the cap. A keyed claim never returns another row).
 func (s *Core) ClaimTask(ctx context.Context, board, key, actor string) (*model.ClaimResult, error) {
 	return s.c.ClaimTask(ctx, board, key, actor)
 }
