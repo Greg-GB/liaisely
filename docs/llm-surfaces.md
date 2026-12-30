@@ -228,7 +228,13 @@ feeding a needs-attention mark + stats.
   priority first, one mark per row. The classes: `build-broken` (the
   board's latest post-merge build check is RED — LIA-1213; the tree's
   red state outranks every row-state class), `merged-pr`,
-  `pr-stalled`, `reviewer-dead`, `reviewer-stale` (opt-in),
+  `pr-stalled`, `premise-pr` (a non-terminal row whose title or
+  description names a PR ref the board holds a TERMINAL fact for —
+  merged or closed, observed on ANY row — but never recorded as its
+  own kind-"pr" artifact: the fossil class, where the premise the text
+  names is gone; refs the row's own artifacts cover belong to the
+  `merged-pr`/`pr-stalled` family and are skipped),
+  `reviewer-dead`, `reviewer-stale` (opt-in),
   `due-overdue` (opt-in), `review-stale`, `container-ready`,
   `blocked-stale` / `active-stale`, `review-unclaimed`, `cost-bound`
   (opt-in). (The retired `mention-unresolved` mark: the durable

@@ -45,6 +45,17 @@
 //	               down). The window is one engine constant
 //	               (PRStalledWindow — one rate-limit backoff), not
 //	               per-board workflow data
+//	premise-pr     non-terminal row whose title or description names a PR
+//	               ref the board holds a TERMINAL fact for (merged or
+//	               closed — observed on ANY row, the poller matches
+//	               artifacts board-wide) that the row itself never
+//	               recorded as a kind-"pr" artifact (the fossil
+//	               class: the premise the text names is gone — record the
+//	               artifact or disposition the premise). Refs the row's
+//	               own artifacts cover belong to the merged-pr/
+//	               terminal-prs family (the classes checked above) and
+//	               are skipped; a ref with no terminal observation marks
+//	               nothing (undeterminable)
 //	reviewer-dead  review row whose reviewer is not alive ON THIS BOARD
 //	              (per-board liveness: last_touch past LivenessWindow, or no
 //	              touch at all — the WhoBoard law, docs/architecture.md;
@@ -132,7 +143,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -168,6 +181,7 @@ const (
 	MarkMergedPR        = "merged-pr"
 	MarkTerminalPRs     = "terminal-prs"
 	MarkPRStalled       = "pr-stalled"
+	MarkPremisePR       = "premise-pr"
 	MarkOverdue         = "overdue"
 	MarkDueOverdue      = "due-overdue"
 	MarkReviewerDead    = "reviewer-dead"
@@ -424,6 +438,23 @@ func (c *Core) desiredMark(ctx context.Context, tx *sql.Tx, b *store.BoardRow,
 	// the board has not seen).
 	if st.Role == model.RoleActive && hasPrArtifacts {
 		if m := c.prStalledMark(ctx, tx, b.Key, t, st.Key, now); m != "" {
+			return m
+		}
+	}
+	// (d'''') premise-pr (the fossil class): a non-terminal
+	// row whose title or description names a PR ref the board holds a
+	// terminal fact for (merged or closed — observed on ANY row) but
+	// never recorded as its own kind-"pr" artifact. The premise the
+	// text names is gone: the review rows that outlived their gates
+	// because the PR reference was never recorded as the artifact the
+	// poller matches on. MARK-ONLY: the sweep never moves the row —
+	// recording the artifact or dispositioning the premise stays the
+	// agent's/owner's act. Refs the row's own artifacts cover belong
+	// to the merged-pr/terminal-prs family (checked above) and are
+	// skipped; a ref with no terminal observation marks nothing (the
+	// undeterminable law).
+	if st.Role != model.RoleEnd {
+		if m := c.premisePRMark(ctx, tx, b.Key, t, st.Key); m != "" {
 			return m
 		}
 	}
@@ -850,6 +881,117 @@ func (c *Core) prStalledMark(ctx context.Context, tx *sql.Tx, board string,
 		return ""
 	}
 	return fmt.Sprintf("%s: %s, row still in %s", MarkPRStalled, joinComma(parts), status)
+}
+
+// prCitationRe extracts the PR refs a row's text names — the two citation
+// idioms: "PR #<n>" (the prose citation, case-insensitive) and
+// "pull/<n>" (the URL idiom — the cross-review rows' PR: line and the
+// PR links in descriptions). A ref is a bare number: the fact table
+// stores refs the same way (the artifact refs and the poller's
+// observations), so the extraction matches on the number alone.
+var prCitationRe = regexp.MustCompile(`(?i)PR #(\d+)|pull/(\d+)`)
+
+// prRefsInText extracts the PR refs a text names, deduped and sorted
+// numerically (the mark is a pure function of the stored data: the same
+// text yields the same ref order, tick after tick). "PR #7" and
+// "pull/7" name the same ref once. A non-numeric overflow yields 0 —
+// an unmatched number, harmless (no fact carries it).
+func prRefsInText(text string) []string {
+	seen := map[string]bool{}
+	var refs []string
+	for _, m := range prCitationRe.FindAllStringSubmatch(text, -1) {
+		ref := m[1]
+		if ref == "" {
+			ref = m[2]
+		}
+		if !seen[ref] {
+			seen[ref] = true
+			refs = append(refs, ref)
+		}
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		a, _ := strconv.Atoi(refs[i])
+		b, _ := strconv.Atoi(refs[j])
+		if a != b {
+			return a < b
+		}
+		return refs[i] < refs[j]
+	})
+	return refs
+}
+
+// premisePRMark returns the premise-pr mark (the fossil class)
+// for a non-terminal row whose text names a PR ref with a terminal fact
+// on the board that the row never recorded as its own artifact: the
+// premise the text names is gone, and the row outlived its gate because
+// the reference was never recorded as the artifact the poller matches
+// on. The fact lookup is board-wide (ListPRFactsForBoard — the fact may
+// live on ANY row: the author row's artifact, the review row's); the
+// ref the row's OWN artifacts cover belongs to the merged-pr/
+// terminal-prs family and is skipped here. A ref with no terminal
+// observation (no fact, an open fact, an error-class fact) marks
+// nothing: the premise may still be alive, and the sweep never marks on
+// the undeterminable. Among several terminal facts for one ref (two
+// rows holding the same artifact — the author row and its review row)
+// the most recently reported wins, the task key the tie-break: stored
+// data, so the mark is byte-identical tick after tick — "marked exactly
+// once" — and clears the tick the row records the artifact (the
+// merged-pr family takes over), the fact stops being terminal, the text
+// stops naming the ref, or the row ends.
+func (c *Core) premisePRMark(ctx context.Context, tx *sql.Tx, board string,
+	t *store.TaskRow, status string) string {
+	refs := prRefsInText(t.Title + "\n" + t.Description)
+	if len(refs) == 0 {
+		return "" // no citation in the text: the class does not compute (no query)
+	}
+	own := make(map[string]bool, len(t.Artifacts))
+	for _, a := range t.Artifacts {
+		if a.Kind == "pr" {
+			own[a.Ref] = true
+		}
+	}
+	var want []string
+	for _, ref := range refs {
+		if !own[ref] {
+			want = append(want, ref)
+		}
+	}
+	if len(want) == 0 {
+		return "" // every ref is the row's own artifact: the PR family above owns it
+	}
+	facts, err := store.ListPRFactsForBoard(ctx, tx, board)
+	if err != nil {
+		return "" // undeterminable: never mark on an error
+	}
+	byRef := map[string]*store.PRFactRow{}
+	for _, f := range facts {
+		if f.State != model.PRStateMerged && f.State != model.PRStateClosed {
+			continue // an open or stateless fact: the premise may be alive
+		}
+		cur := byRef[f.PRRef]
+		if cur == nil || f.LastReported.After(cur.LastReported) ||
+			(f.LastReported.Equal(cur.LastReported) && f.TaskKey < cur.TaskKey) {
+			byRef[f.PRRef] = f
+		}
+	}
+	parts := make([]string, 0, len(want))
+	for _, ref := range want { // want keeps the refs' numeric order
+		f := byRef[ref]
+		if f == nil {
+			continue // no terminal observation of this ref: undeterminable
+		}
+		p := fmt.Sprintf("PR %s %s", ref, f.State)
+		if f.State == model.PRStateMerged && f.MergedAt != nil {
+			p += " " + f.MergedAt.UTC().Format(time.RFC3339)
+		}
+		p += fmt.Sprintf(" (fact on row %s)", f.TaskKey)
+		parts = append(parts, p)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s: %s, row still in %s — text names it, no kind-pr artifact recorded: record the artifact or disposition the premise",
+		MarkPremisePR, joinComma(parts), status)
 }
 
 // reviewerDeadMark returns the reviewer-dead mark for a review row whose
