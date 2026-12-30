@@ -86,6 +86,12 @@ type TaskPatch struct {
 	// engine validates the shape on write (a malformed step is a named
 	// refusal, never silently dropped).
 	Steps *[]model.Step `json:"steps,omitempty"`
+	// WorkingMemory — the row's living current-state note:
+	// nil = unchanged, a non-nil pointer to "" clears it back to absent.
+	// Assignee-only (the standing class with artifacts, paths, risk, and
+	// steps — the assignee keeps the row's mid-work state); the engine
+	// bounds the length on write.
+	WorkingMemory *string `json:"working_memory,omitempty"`
 }
 
 // ParseDue parses the schedule's wire form (LIA-248): an ISO-8601
@@ -133,6 +139,9 @@ func patchSummary(p TaskPatch) string {
 	}
 	if p.Steps != nil {
 		f = append(f, "steps")
+	}
+	if p.WorkingMemory != nil {
+		f = append(f, "working_memory")
 	}
 	if p.Title != nil {
 		f = append(f, "title")
@@ -216,6 +225,17 @@ func (c *Core) validatePatch(ctx context.Context, board string, p TaskPatch) (*t
 	}
 	if p.Paths != nil {
 		if err := ValidatePaths(*p.Paths); err != nil {
+			return nil, err
+		}
+	}
+	// WorkingMemory — the free-text bound (the same board cap the note
+	// and description ride); an empty value (the clear) passes.
+	if p.WorkingMemory != nil {
+		capBytes, err := c.inputCapBytes(ctx, board)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkInputLen("working_memory", *p.WorkingMemory, capBytes); err != nil {
 			return nil, err
 		}
 	}
@@ -368,18 +388,18 @@ func (c *Core) patchTaskTx(ctx context.Context, tx *sql.Tx, b *store.BoardRow, w
 	// is untouched (the standing U6 class). The operator
 	// (LIA-282) may set declarations on any row — the owner's
 	// record of a dead assignee's work, for instance.
-	if (p.Artifacts != nil || p.Paths != nil || p.Risk != nil || p.Steps != nil) && t.Assignee != actor &&
+	if (p.Artifacts != nil || p.Paths != nil || p.Risk != nil || p.Steps != nil || p.WorkingMemory != nil) && t.Assignee != actor &&
 		!c.isOperatorActor(ctx, tx, actor) {
 		if t.Assignee == "" {
 			return nil, model.Keyf(model.CodeNotAssignee,
-				"artifacts, paths, risk and steps are settable only by the assignee; the task is unclaimed", key)
+				"artifacts, paths, risk, steps and working memory are settable only by the assignee; the task is unclaimed", key)
 		}
 		return nil, model.Keyf(model.CodeNotAssignee,
-			"artifacts, paths, risk and steps are settable only by the assignee ("+t.Assignee+")", key)
+			"artifacts, paths, risk, steps and working memory are settable only by the assignee ("+t.Assignee+")", key)
 	}
 
 	textAmended := p.Title != nil || p.Description != nil
-	fieldsChanged := p.Priority != nil || p.Reviewer != nil || p.Labels != nil || p.Paths != nil || p.Artifacts != nil || p.Due != nil || p.Risk != nil || p.Steps != nil || textAmended
+	fieldsChanged := p.Priority != nil || p.Reviewer != nil || p.Labels != nil || p.Paths != nil || p.Artifacts != nil || p.Due != nil || p.Risk != nil || p.Steps != nil || p.WorkingMemory != nil || textAmended
 
 	// 1. Fields first (cheap, no law involved).
 	if fieldsChanged {
@@ -387,7 +407,7 @@ func (c *Core) patchTaskTx(ctx context.Context, tx *sql.Tx, b *store.BoardRow, w
 			Priority: p.Priority, Reviewer: p.Reviewer, Labels: p.Labels,
 			Paths: p.Paths, Artifacts: p.Artifacts, Due: due,
 			Title: p.Title, Description: p.Description, Risk: p.Risk,
-			Steps: p.Steps,
+			Steps: p.Steps, WorkingMemory: p.WorkingMemory,
 			Actor: actor, Now: now,
 		}); err != nil {
 			return nil, model.Internalf("apply fields: %v", err)
@@ -473,6 +493,9 @@ func (c *Core) patchTaskTx(ctx context.Context, tx *sql.Tx, b *store.BoardRow, w
 		}
 		if p.Steps != nil {
 			data["steps"] = *p.Steps
+		}
+		if p.WorkingMemory != nil {
+			data["working_memory"] = *p.WorkingMemory
 		}
 		if len(data) > 0 {
 			// appendEventTx marshals the payload itself; pass the map.

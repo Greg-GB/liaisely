@@ -451,6 +451,7 @@ policy).
 | `labels` | agent-set | `task patch --label` (replaced wholesale) |
 | `artifacts` | agent-set (assignee only) + engine-written | `task patch --artifacts` — kinds `pr` \| `plan` \| `markdown` \| `diff` (the assignee's whitelist); kind `gate` is engine-written only (the gate records its latest passing run). Each entry: `kind`, `ref`, `url`, `note`, `body` (required for the renderable kinds), `commit` |
 | `paths` | agent-set (assignee only) | `task patch --path` (replaced wholesale; the engine validates the glob shape and refuses a glob that matches the protected trio) |
+| `working_memory` | agent-set (assignee only) | `task patch --working-memory` — the row's living current-state note: the agent's mid-work progress, carried across sessions and compaction; empty string clears, absent = no note; not set at creation |
 | `parent` | creation-time | set at creation only (subtree moves relocate the container) |
 | `blocked_by` | engine-written | `block` / `unblock` and the `ordered` flag's auto-blockers |
 | `ordered` | creation-time | the container flag (creation-time only) |

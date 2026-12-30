@@ -51,9 +51,10 @@ func TestMigrateV32StaleWindow(t *testing.T) {
 	// The pin tracks the tip: the v32 migration is exercised as part of
 	// the v31→tip forward pass (bumped with v33, LIA-677; v34,
 	// LIA-679; v36, LIA-724; v37, LIA-725; v38, the steps feature PR 1;
-	// v39, the note entity PR 1; v40, the board's GitHub repo binding).
-	if SchemaVersion != 40 {
-		t.Fatalf("SchemaVersion = %d, want 40", SchemaVersion)
+	// v39, the note entity PR 1; v40, the board's GitHub repo binding;
+	// v41, the working-memory field).
+	if SchemaVersion != 41 {
+		t.Fatalf("SchemaVersion = %d, want 41", SchemaVersion)
 	}
 	var window int64
 	if err := raw.QueryRowContext(ctx,

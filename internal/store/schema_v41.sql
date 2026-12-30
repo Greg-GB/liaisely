@@ -1,0 +1,11 @@
+-- schema v41 (the working-memory field: the row's living
+-- current-state note — the agent's mid-work progress ("what I tried /
+-- what's left"), carried across sessions so a row released or lapsed
+-- and re-claimed is not a cold start. Agent-declared, mutable,
+-- assignee-only via the patch surface (the standing class with
+-- artifacts, paths, risk, and steps). NULL = absent: a pre-v41 row
+-- reads as absent by construction, and the wire omits working_memory
+-- when nil (the same absent-is-omitted convention as the other
+-- optional task fields). Unlike the list columns, this one is nullable
+-- — there is no meaningful "empty list" default for a free-text note.
+ALTER TABLE tasks ADD COLUMN working_memory TEXT;

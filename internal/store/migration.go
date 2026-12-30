@@ -278,6 +278,10 @@ var schemaObjects = []schemaObject{
 	// v40 — the board's GitHub repo binding: the repo a board's
 	// URL-less PR artifacts are observed against.
 	columnObject("boards", "github_repo", 40),
+	// v41 — the working-memory field: the row's living
+	// current-state note (the agent's mid-work progress, carried across
+	// sessions). NULL = absent.
+	columnObject("tasks", "working_memory", 41),
 }
 
 // verifySchemaObjects checks the manifest at version: every object
