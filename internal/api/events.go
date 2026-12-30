@@ -117,7 +117,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		page, err = s.svc.EventsSnapshot(r.Context(), model.EventFilter{
 			Board: board, Since: since, Tail: tail, Kind: kind, Actor: actor, Task: task, Limit: limit,
 		})
-	} else if s.waiters.tryEnter(board) {
+	} else if entry, admitted := s.waiters.tryEnter(board); admitted {
 		// The long-poll: held until an event commits after since (a
 		// timeout is a SUCCESS with empty items; the caller re-polls with
 		// the same since). kind/actor/task without a tail or limit make it
@@ -129,7 +129,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		// lia_longpoll_waiters (the wait histogram keeps the durations).
 		// The pool count (LIA-254) is the admission decision: a scope
 		// at the cap falls through to the snapshot branch below.
-		defer s.waiters.leave(board)
+		defer s.waiters.leave(entry)
 		s.eventWaiters.Add(1)
 		defer s.eventWaiters.Add(-1)
 		// The held-channel registry's set/clear seam (the long-poll
@@ -150,6 +150,12 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		// empty); the HTTP deadline is the safety net past that.
 		ctx, cancel := context.WithTimeout(r.Context(), timeout+eventsDeadline)
 		defer cancel()
+		// The shutdown seam (the SIGTERM clean-shutdown fix): the wait
+		// context's cancel is the waiter's release — releaseAll at
+		// shutdown cancels it, the wait loop returns the committed
+		// snapshot as a success (its own documented exit), and the
+		// connection drains instead of outliving the stop-signal window.
+		s.waiters.attach(entry, cancel)
 		if kind != "" || actor != "" || task != "" {
 			page, err = s.svc.WaitEventsFiltered(ctx, board, since, timeout, model.EventFilter{
 				Kind: kind, Actor: actor, Task: task,
@@ -158,6 +164,20 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			page, err = s.svc.WaitEventsAll(ctx, since, timeout)
 		} else {
 			page, err = s.svc.WaitEvents(ctx, board, since, timeout)
+		}
+		if err != nil && ctx.Err() != nil {
+			// The shutdown seam: the wait context died while the wait's
+			// first snapshot read had not yet landed — the race between
+			// releaseAll (or a late attach's at-once release) and the
+			// wait's entry. Serve the committed snapshot instead of an
+			// error: returning the current state is the wait contract's
+			// own exit, so a shutting-down server answers a held
+			// connection with a clean 200, never a 5xx. The request
+			// context is still alive (Shutdown drains; it does not
+			// cancel), and the store is open until the drain ends.
+			page, err = s.svc.EventsSnapshot(r.Context(), model.EventFilter{
+				Board: board, Since: since, Kind: kind, Actor: actor, Task: task,
+			})
 		}
 	} else {
 		// Waiter cap (LIA-254): the board scope already holds
