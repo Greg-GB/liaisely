@@ -106,8 +106,14 @@ func TestPremisePRClosed(t *testing.T) {
 	}
 }
 
-// The own-artifact law: a ref the row's OWN artifacts cover belongs to
-// the merged-pr/terminal-prs family — premise-pr never marks it.
+// The own-artifact law, family side: a ref the row's OWN artifacts cover
+// AND carries a terminal fact of its own — the merged-pr family fires
+// (the fact rides the row's own artifact) and premise-pr never marks.
+// NOTE: this shape CANNOT see the own-skip break — the merged-pr class
+// checks before premise-pr, so a broken skip is masked here. The skip
+// itself is pinned by TestPremisePRReadyRowOwnArtifactAtCreation (the
+// unmasked shape: the PR family silent, premise-pr the first class to
+// compute).
 func TestPremisePRSkipsOwnArtifacts(t *testing.T) {
 	e := newEnv(t, model.W1Default)
 	key := e.add(t, "own row PR #7", func(s *model.TaskSpec) {
@@ -137,6 +143,54 @@ func TestPremisePRSkipsOwnArtifacts(t *testing.T) {
 	}
 }
 
+// The own-artifact law, UNMASKED shape (the cross-review idiom): a
+// READY row created WITH its own kind-"pr" artifact (artifact at
+// creation — the review-row shape), its text naming the same ref, and
+// the terminal fact riding ANOTHER row. The PR family is silent here:
+// the row's own artifact carries no fact (the fact lives on the source
+// row), and pr-stalled computes only for active rows — so premise-pr is
+// the FIRST class to compute, and the own-skip is the only guard. The
+// row must not mark: a false mark would tell the owner to record an
+// artifact the row already holds. This is the only pin that sees the
+// skip break (drill: drop the own-skip and this test goes red; the
+// family-side test above stays green — the merged-pr class masks the
+// break there).
+func TestPremisePRReadyRowOwnArtifactAtCreation(t *testing.T) {
+	e := newEnv(t, model.W1Default)
+	// The fact holder: a source row with the terminal fact on ref 7.
+	src := e.add(t, "source row", nil).Key
+	e.move(t, src, "ready", "", "setup")
+	if _, err := e.core.ClaimTask(e.ctx(), e.board, src, "src-actor"); err != nil {
+		t.Fatalf("claim source: %v", err)
+	}
+	arts := []model.Artifact{{Kind: "pr", Ref: "7"}}
+	v := e.task(t, src).Version
+	if _, err := e.core.PatchTask(e.ctx(), e.board, src, TaskPatch{Artifacts: &arts}, &v, "src-actor"); err != nil {
+		t.Fatalf("patch artifact: %v", err)
+	}
+	if _, err := e.core.ReportPollerPRFact(e.ctx(), e.board, src,
+		model.PRFactReport{PR: "7", State: model.PRStateMerged, MergedAt: &premiseMergedAt, MergeCommit: "deadbeef"}); err != nil {
+		t.Fatalf("report fact: %v", err)
+	}
+	// The review-row shape: created WITH the artifact (never claimed,
+	// ready throughout), text naming the same ref in both idioms.
+	rev := e.addAs(t, "Cross-review PR #7 — the gate", "setup", func(s *model.TaskSpec) {
+		s.Description = "PR: https://github.com/Greg-GB/liaisely/pull/7 — see also PR #7 in prose."
+		s.Artifacts = []model.Artifact{{Kind: "pr", Ref: "7"}}
+	}).Key
+	e.move(t, rev, "ready", "", "setup")
+
+	e.sweep(t)
+	if got := markText(t, e, rev); got != "" {
+		t.Fatalf("a ready row holding its own artifact must not premise-mark (the own-skip is the only guard in this shape): %q", got)
+	}
+	// The source row's family mark stands (its own artifact merged).
+	want := "merged-pr: PR 7 merged 2026-01-02T03:04:05Z (artifact set by assignee), row still in in_progress"
+	if got := markText(t, e, src); got != want {
+		t.Fatalf("source mark:\n got %q\nwant %q", got, want)
+	}
+}
+
 // Undeterminable marks nothing: no fact, an open fact, and an error
 // fact all keep the mark off (the premise may still be alive).
 func TestPremisePRUndeterminable(t *testing.T) {
@@ -163,12 +217,24 @@ func TestPremisePRUndeterminable(t *testing.T) {
 		model.PRFactReport{PR: "11", ErrorClass: "rate-limited"}); err != nil {
 		t.Fatalf("report error fact: %v", err)
 	}
+	// The citing row for the error fact: its text names the ref, it
+	// holds NO artifact — so the class computes, the fact lookup runs,
+	// and the error-class fact (no state) must keep the mark off (the
+	// error facet, exercised on a citing row: the skip branch is shared
+	// with the open facet, but the error fact's shape is its own).
+	citeErr := e.addAs(t, "waiting on PR #11", "setup", func(s *model.TaskSpec) {
+		s.Description = "PR #11 has not been observed yet"
+	}).Key
+	e.move(t, citeErr, "ready", "", "setup")
 	e.sweep(t)
 	if got := markText(t, e, noFact); got != "" {
 		t.Fatalf("a ref with no fact must not mark: %q", got)
 	}
 	if got := markText(t, e, src); got != "" {
 		t.Fatalf("an open fact must not mark: %q", got)
+	}
+	if got := markText(t, e, citeErr); got != "" {
+		t.Fatalf("an error-class fact is not a terminal observation — a citing row must not mark: %q", got)
 	}
 }
 

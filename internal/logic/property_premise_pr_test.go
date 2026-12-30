@@ -85,6 +85,9 @@ func TestPropertyPremisePR(t *testing.T) {
 	// OWN artifact covers it — premise-pr must never mark it (the
 	// merged-pr/terminal-prs family owns the ref; pr-stalled is its
 	// resident mark while the row's own artifact stays unobserved).
+	// NOTE: p3 is CLAIMED, so the PR family masks the own-skip here
+	// (pr-stalled checks before premise-pr) — the unmasked shape is
+	// p4's.
 	p3 := e.addAs(t, "own row PR #7", "setup", func(s *model.TaskSpec) {
 		s.Description = "see PR #7"
 	}).Key
@@ -98,9 +101,25 @@ func TestPropertyPremisePR(t *testing.T) {
 		t.Fatalf("patch p3 artifact: %v", err)
 	}
 
-	keys := []string{src, p1, p2, p3}
+	// The own-artifact row, UNMASKED (T-5): the cross-review shape —
+	// created WITH its own artifact (artifact at creation), text names
+	// ref 7, and the terminal facts live on the source row alone. While
+	// p4 sits READY the PR family is silent (no own fact; pr-stalled is
+	// active-only) — premise-pr is the first class to compute and the
+	// own-skip is the only guard, so invariant C on p4 is the pin that
+	// sees the skip break. (The walk's claim/release churn moves p4
+	// through in_progress too — pr-stalled masks there, C still holds;
+	// the ready phase is where the drill bites.)
+	p4 := e.addAs(t, "cross-review row PR #7", "setup", func(s *model.TaskSpec) {
+		s.Description = "PR: https://github.com/Greg-GB/liaisely/pull/7"
+		s.Artifacts = []model.Artifact{{Kind: "pr", Ref: "7"}}
+	}).Key
+	e.move(t, p4, "ready", "", "setup")
+
+	keys := []string{src, p1, p2, p3, p4}
 	markTicks := 0
 	clearObserved := 0
+	ownSkipObserved := 0
 	prevMarked := false
 	for step := 0; step < 40; step++ {
 		switch rng.Intn(6) {
@@ -180,6 +199,24 @@ func TestPropertyPremisePR(t *testing.T) {
 				t.Fatalf("step %d: row %s changed mark across a no-change sweep", step, k)
 			}
 		}
+		// The own-skip side observed (the both-sides convention on the
+		// own-artifact law): p4 sits READY with a terminal fact on its
+		// cited ref — premise-pr computed on the row and the own-skip
+		// suppressed it (invariant C already asserted the mark is
+		// absent; this counter proves the state was REACHED, so the
+		// pin is live and not vacuous on this seed).
+		if e.task(t, p4).Status == "ready" {
+			fs, ferr := store.ListPRFactsForBoard(e.ctx(), e.core.db, e.board)
+			if ferr != nil {
+				t.Fatalf("pr facts: %v", ferr)
+			}
+			for _, f := range fs {
+				if f.PRRef == "7" && (f.State == model.PRStateMerged || f.State == model.PRStateClosed) {
+					ownSkipObserved++
+					break
+				}
+			}
+		}
 		// Both sides of the law, observed on the premise row.
 		marked := strings.HasPrefix(markText(t, e, p1), MarkPremisePR)
 		if marked {
@@ -196,6 +233,9 @@ func TestPropertyPremisePR(t *testing.T) {
 	if clearObserved == 0 {
 		t.Fatalf("the walk never cleared a mark: the clear side of the invariant is unpinned (change the seed)")
 	}
+	if ownSkipObserved == 0 {
+		t.Fatalf("the walk never observed the own-skip suppressing a mark on the ready own-artifact row: the own-skip side of the invariant is unpinned (change the seed)")
+	}
 }
 
 // checkPremisePRWalk asserts the walk's invariants after a sweep:
@@ -208,8 +248,10 @@ func TestPropertyPremisePR(t *testing.T) {
 //     knows its planted refs, so the check never reuses the engine's
 //     text extraction);
 //   - (C) the plain row (p2) never marks; the source and own-artifact
-//     rows (src, p3) never carry the premise-pr class (the
-//     own-artifact law: their refs are their own artifacts).
+//     rows (src, p3, p4) never carry the premise-pr class (the
+//     own-artifact law: their refs are their own artifacts — p4 is the
+//     UNMASKED shape: ready with its own artifact at creation, the PR
+//     family silent, the own-skip the only guard).
 func (e *env) checkPremisePRWalk(t *testing.T, keys []string, before map[string][2]string) {
 	t.Helper()
 	facts, err := store.ListPRFactsForBoard(e.ctx(), e.core.db, e.board)
