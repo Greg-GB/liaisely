@@ -197,9 +197,18 @@ init` dumps the current effective setup into the file — the explicit
 act: it refuses an existing file (no overwrite in v1), prints the path
 and key count, never a value, and with nothing set it is a named error
 (no placeholder template in v1). A missing file is a silent no-op; an
-unparseable one warns on stderr and is ignored — a bad file must never
-break a working env-only setup (the tokenFile refusal is the one
-exception: it is a broken *declaration*, not an unparseable file).
+unparseable one (invalid JSON, or a non-string entry inside the declared
+`env` object) warns on stderr and is ignored — a bad file must never
+break a working env-only setup. **Shared-file tolerance**: `$LIAISELY_CONFIG`
+may name a file another consumer also reads — the pi extension keeps its
+`config.json` there, with watcher keys of its own (`boards`, `watch`,
+`wake_filter`, `receipts_row`). A top-level section that is neither a
+scalar nor the declared `env` object (any other object, an array, a null)
+is **skipped, not rejected**: the CLI's own keys are scalars, so skipping
+keeps the shared connection settings (`url`, `token`, `agent`,
+`tokenFile`) working instead of discarding the whole file with an
+"unparseable config" warning on every call (the tokenFile refusal stays
+the one broken-*declaration* exception: it is surfaced, never swallowed).
 
 ### `serve` flags
 
