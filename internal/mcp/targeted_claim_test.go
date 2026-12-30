@@ -103,11 +103,15 @@ func TestTargetedClaimMCP(t *testing.T) {
 		t.Fatalf("targeted claim: %+v", cr)
 	}
 
-	// Idempotence precedes targeting: while holding LIA-2, a key claim of
-	// ANYTHING returns the held task with held=true (the heartbeat law).
-	wantText(t, call(t, cs, "task_claim", map[string]any{"key": "LIA-1"}), &cr)
+	// The keyed law: a keyed claim never substitutes. While holding
+	// LIA-2, a key claim of LIA-1 fails loudly — cap pressure names the
+	// held row and the cap, and LIA-1 stays in the pool.
+	assertEnvCode(t, call(t, cs, "task_claim", map[string]any{"key": "LIA-1"}), model.CodeForbiddenTransition)
+	// ...while a key claim of the caller's OWN hold heartbeats it
+	// (held=true, TTL refreshed).
+	wantText(t, call(t, cs, "task_claim", map[string]any{"key": "LIA-2"}), &cr)
 	if !cr.Held || cr.Task == nil || cr.Task.Key != "LIA-2" {
-		t.Fatalf("held claim beats targeting: %+v", cr)
+		t.Fatalf("own-hold heartbeat: %+v", cr)
 	}
 
 	// Back to the pool: release the held row.

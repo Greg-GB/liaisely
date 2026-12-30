@@ -348,9 +348,10 @@ func TestRestContract(t *testing.T) {
 	st, data = e.do(t, "POST", "/api/v1/boards/"+bkey+"/tasks/"+tc.Key+"/done", itHeaders("worker3"), nil)
 	wantEnv(t, st, data, http.StatusConflict, model.CodeNoteRequired)
 
-	// Claim a task in the start role → NOT_READY. A FRESH agent:
-	// ClaimTask returns the caller's held task first, and worker3 already
-	// holds C (the done probe above).
+	// Claim a task in the start role → NOT_READY. A FRESH agent: the
+	// keyed law answers for the NAMED row — a fresh agent's claim of D
+	// reaches the ready-role check and refuses NOT_READY (an agent that
+	// already holds a row would refuse at the cap instead).
 	st, data = e.do(t, "POST", "/api/v1/boards/"+bkey+"/tasks", itHeaders(itAgent),
 		jsonBody(t, map[string]any{"title": "D"}))
 	var td model.Task

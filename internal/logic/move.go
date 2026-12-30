@@ -497,20 +497,20 @@ func (c *Core) planMove(ctx context.Context, tx *sql.Tx, t *store.TaskRow, wf *m
 				// Per-agent cap on held tasks (LIA-46). The claim primitive's
 				// held-check runs before any move, so a plain claim never reaches
 				// here while holding — the cap binds the raw move path (task move
-				// / REST PATCH / task_move). Expired claims were reaped before
-				// this plan, so "assignee + active status" IS the held set.
+				// / REST PATCH / task_move) and the keyed claim under cap pressure
+				// (the keyed law: the refusal is the loud failure). Expired
+				// claims were reaped before this plan, so "assignee + active
+				// status" IS the held set — MINUS the merge-wait rows (the
+				// the slot law: a row parked on the owner's merge is
+				// board-owned and occupies no slot).
 				capN := claimMaxHeld(wf)
-				held, _, err := store.ListTasks(ctx, tx, t.Board, model.TaskFilter{Status: wf.Claim.To, Assignee: actor}, capN, 0)
+				held, err := store.HeldClaimsOf(ctx, tx, t.Board, actor, wf.Claim.To)
 				if err != nil {
 					return nil, model.Internalf("count held tasks: %v", err)
 				}
 				if len(held) >= capN {
-					keys := make([]string, len(held))
-					for i, h := range held {
-						keys[i] = h.Key
-					}
 					return f(model.CodeForbiddenTransition,
-						"agent already holds "+strconv.Itoa(len(held))+" active task(s) ("+strings.Join(keys, ", ")+"); cap is max_held="+strconv.Itoa(capN)+" — finish or hand them over first")
+						"agent already holds "+strconv.Itoa(len(held))+" active task(s) ("+strings.Join(held, ", ")+"); cap is max_held="+strconv.Itoa(capN)+" — finish or hand them over first")
 				}
 				a := actor
 				pm.patch.Assignee = &a

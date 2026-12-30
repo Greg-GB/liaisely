@@ -117,17 +117,33 @@ move — rides them identically.
 
 - `claim.from` must be THE ready status, `claim.to` the active one
   (workflow validation pins this). `ttl_min` is 1..1440 (W1/W2 default 30).
-- **Held** = assignee + active status. The per-agent cap is `max_held`
-  (absent/0 = the engine default of one — the one-at-a-time claim law). The
-  cap binds the raw move path; the claim primitive's held-check runs first,
-  so a plain claim never reaches the cap while holding.
+- **Held** = assignee + active status, MINUS the merge-waiting rows (a
+  row waiting on the owner's merge is board-owned: it occupies no claim
+  slot — see the reaper bullet below). The per-agent cap is `max_held`
+  (absent/0 = the engine default of one — the one-at-a-time claim law).
+  The cap binds the raw move path and the keyed claim under cap pressure;
+  the claim primitive's held-check runs first, so a plain pool claim never
+  reaches the cap while holding a slot-occupying row.
 - **Heartbeat:** re-claiming your own held task refreshes the TTL and
   records no event. Claiming while holding another task is idempotent: it
   returns the held row (`held: true`), never a second claim.
+- **The keyed law:** a keyed claim (claim by key) always answers for the
+  row it NAMES — it heartbeats the named row only when that row is the
+  caller's own active hold; otherwise it claims the named row, and under
+  cap pressure the move law's `FORBIDDEN_TRANSITION` refusal fires,
+  naming the held rows and the cap. A keyed claim never returns a row
+  other than the one it named — the response always names the row acted
+  on, or the call fails loudly.
 - **The reaper** returns expired claims to the ready role — EXCEPT a
   merge-waiting row (an active row whose PR artifact's poller fact observes
   the open state): a lapse never fires while the row waits on the owner's
-  merge.
+  merge. The merge-waiting row is BOARD-OWNED: the exemption stands on the
+  mark alone, so the row occupies no claim slot (the held-check never
+  returns it; the cap excludes it) and an agent holding one can claim new
+  work beside it. Every successful claim transaction re-arms the caller's
+  merge-waiting rows' stored expiry — the claim IS the liveness signal, so
+  the close-flow guarantee (a merged row never lapses before the agent can
+  close it on the merged wake) holds without the row pinning the agent.
 - **The attempt ceiling** (`claim.max_attempts`, board setting): a row that
   flaps past it is force-blocked `[ops]` inside the claim transaction, with
   the reason naming the count. The claim did not happen; the board shows

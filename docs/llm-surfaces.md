@@ -290,8 +290,13 @@ the event log records the exemption and its end. The mark is
 engine-written, never agent-set. The exemption follows the fact: it
 clears when the fact goes terminal or the row leaves the active role,
 and the normal TTL applies again from the STORED expiry, which is never
-nulled. Consequence for the agent loop: a merge-waiting row is HELD and
-heartbeated, never blocked `[ops]`.
+nulled. Consequence for the agent loop: a merge-waiting row is
+BOARD-OWNED — the exemption stands on the mark alone, so it occupies no
+claim slot: an agent holding one can claim new work beside it (the
+held-check never returns it; the cap excludes it), and every successful
+claim transaction re-arms its stored expiry — the claim IS the liveness
+signal, so a merged row never lapses before the agent can close it on
+the merged wake. It is never blocked `[ops]`.
 
 The failure side of the act has its own marker: a merge attempt that
 fails writes an `auto-merge-failed` attention event — attention-only:

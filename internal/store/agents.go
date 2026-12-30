@@ -333,6 +333,14 @@ func ActiveHeldTasks(ctx context.Context, db Queryer, agent string, now time.Tim
 // stands, so a heartbeat that lands after the stored expiry must still
 // find the merge-wait row (and re-arm its stored expiry) rather than
 // claim a new task beside it.
+//
+// The hold-INCLUSIVE view — the roster, the stats, and the review reflex
+// ask "what is this agent tied to", and a merge-wait row is part of the
+// answer. The CLAIM PRIMITIVE does not use this function: the slot
+// law makes a merge-wait row board-owned (it occupies no claim
+// slot), so the claim paths go through HeldClaimsOf and the claim
+// transaction re-arms the merge-wait rows' stored expiry (the re-arm
+// law, claim.go).
 func HeldTaskOf(ctx context.Context, db Queryer, board, agent, activeStatus string, now time.Time) (string, error) {
 	var key string
 	err := db.QueryRowContext(ctx,
@@ -347,6 +355,35 @@ func HeldTaskOf(ctx context.Context, db Queryer, board, agent, activeStatus stri
 		return "", err
 	}
 	return key, nil
+}
+
+// HeldClaimsOf returns the keys of an agent's SLOT-OCCUPYING holds: the
+// active-status rows assigned to the agent that are NOT awaiting-merge
+// (the slot law — a merge-wait row is board-owned: the
+// reaper's exemption stands on the mark alone, so the row needs no
+// heartbeat to stand and occupies no claim slot). Ordered by id, like
+// HeldTaskOf. Expired claims are reaped before every call site's plan,
+// so "assignee + active status + unmarked" IS the held set (the same
+// assumption the cap check always made).
+func HeldClaimsOf(ctx context.Context, db Queryer, board, agent, activeStatus string) ([]string, error) {
+	rows, err := db.QueryContext(ctx,
+		`SELECT key FROM tasks WHERE board = ? AND assignee = ? AND status = ?
+		  AND awaiting_merge_since IS NULL
+		  ORDER BY id`,
+		board, agent, activeStatus)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		out = append(out, key)
+	}
+	return out, rows.Err()
 }
 
 // BlockedTaskOf returns the key of a blocked row assigned to the agent,

@@ -2,10 +2,27 @@
 
 // claim.go — the claim contract: the loop primitive.
 //
-//	claim is idempotent: if the caller already holds an active task, return
-//	that task (and refresh its TTL — claim doubles as the heartbeat).
-//	Otherwise atomically claim the best ready task (priority desc, then
-//	oldest created) and move it to the active status with a TTL.
+//	claim is idempotent: if the caller already holds a SLOT-OCCUPYING
+//	active task, return that task (and refresh its TTL — claim doubles as
+//	the heartbeat). Otherwise atomically claim the best ready task
+//	(priority desc, then oldest created) and move it to the active status
+//	with a TTL.
+//
+// The slot law: an awaiting-merge row is BOARD-OWNED — the
+// reaper's exemption stands on the mark alone, so the row occupies no
+// claim slot and the held-check does not return it. An agent holding a
+// merge-wait row can claim new work beside it; every successful claim
+// transaction RE-ARMS the caller's merge-wait rows (their stored expiry
+// refreshes — the claim IS the liveness signal, and the close-flow
+// guarantee holds: a merged row never lapses before the agent can close
+// it on the merged wake).
+//
+// The keyed claim (ClaimTask) never substitutes: the named row is
+// heartbeated only when it IS the caller's own active hold; otherwise
+// the named row is claimed — and at cap pressure the move law's
+// FORBIDDEN_TRANSITION refusal fires, naming the held rows and the cap
+// (the keyed law: a keyed call must never return a row other than the one it
+// named).
 //
 // Reap: expired claims return to the ready role with a claim-expired event.
 // Reaping runs LAZILY inside every write transaction on the board (so any
@@ -109,12 +126,23 @@ func (c *Core) Claim(ctx context.Context, board, actor, label string, caps []str
 		if _, err := c.reapClaimsTx(ctx, tx, b, wf, now, &seqs); err != nil {
 			return err
 		}
-		// 1. Held task → heartbeat (idempotent path).
-		heldKey, err := store.HeldTaskOf(ctx, tx, board, actor, wf.Claim.To, now)
+		// The re-arm (the slot law's companion): the claim IS the
+		// liveness signal — re-stamp the stored expiry of every merge-wait
+		// row the caller holds, so the close-flow guarantee (a merged row
+		// never lapses before the agent can close it on the merged wake)
+		// holds without the row occupying the claim slot.
+		if err := c.rearmAwaitingMergeTx(ctx, tx, b, wf, actor, now); err != nil {
+			return err
+		}
+		// 1. Held task → heartbeat (idempotent path). Slot-occupying
+		// holds only (the slot law): a merge-wait row is board-owned and
+		// never answers a claim — its re-arm rode with the claim above.
+		heldKeys, err := store.HeldClaimsOf(ctx, tx, board, actor, wf.Claim.To)
 		if err != nil {
 			return model.Internalf("held task lookup: %v", err)
 		}
-		if heldKey != "" {
+		if len(heldKeys) > 0 {
+			heldKey := heldKeys[0]
 			t, err := store.GetTaskByBoardKey(ctx, tx, board, heldKey)
 			if err != nil || t == nil {
 				return model.Internalf("held task %s vanished: %v", heldKey, err)
@@ -210,10 +238,17 @@ func (c *Core) Claim(ctx context.Context, board, actor, label string, caps []str
 //
 // Semantics, mirroring the idempotent claim contract:
 //
-//  1. If the caller already holds an active task on the board, that task is
-//     returned with held=true (heartbeat, TTL refreshed) — one-at-a-time.
+//  1. If the named task IS the caller's own active hold, it is returned
+//     with held=true (heartbeat, TTL refreshed — for a merge-wait row
+//     this is the explicit re-arm). A keyed claim NEVER returns another
+//     row (the keyed law): under cap pressure the move law's
+//     FORBIDDEN_TRANSITION refusal fires instead, naming the held rows
+//     and the cap — the response always names the row acted on, or the
+//     call fails loudly.
 //  2. Otherwise the named task must sit in the ready role with all blockers
 //     terminal; it is claimed atomically (ready → active, TTL stamped).
+//     A merge-wait hold beside it occupies no slot (the slot
+//     law), and this transaction re-arms the caller's merge-wait rows.
 //  3. Otherwise, if the named task has reached the board's attempt ceiling
 //     (its claim-event count in the durable log is at least
 //     claim.max_attempts), the engine force-blocks it [ops] — the attempt
@@ -249,16 +284,29 @@ func (c *Core) ClaimTask(ctx context.Context, board, key, actor string) (*model.
 		if _, err := c.reapClaimsTx(ctx, tx, b, wf, now, &seqs); err != nil {
 			return err
 		}
-		// 1. Held task → heartbeat (same idempotence as Claim).
-		heldKey, err := store.HeldTaskOf(ctx, tx, board, actor, wf.Claim.To, now)
-		if err != nil {
-			return model.Internalf("held task lookup: %v", err)
+		// The re-arm (the pool path's companion): the claim IS the
+		// liveness signal — every merge-wait row the caller holds gets its
+		// stored expiry re-stamped by this transaction (the slot law's
+		// close-flow guarantee).
+		if err := c.rearmAwaitingMergeTx(ctx, tx, b, wf, actor, now); err != nil {
+			return err
 		}
-		if heldKey != "" {
-			t, err := store.GetTaskByBoardKey(ctx, tx, board, heldKey)
-			if err != nil || t == nil {
-				return model.Internalf("held task %s vanished: %v", heldKey, err)
-			}
+		// 1. The named row.
+		t, err := store.GetTaskByBoardKey(ctx, tx, board, key)
+		if err != nil {
+			return model.Internalf("load task %s: %v", key, err)
+		}
+		if t == nil {
+			return taskNotFound(board, key)
+		}
+		// 2. The named row is the caller's own active hold → heartbeat
+		// (the keyed idempotence; for a merge-wait row this IS the
+		// explicit re-arm). The keyed law: a keyed claim heartbeats
+		// ONLY the named row — never another held row. Under cap pressure
+		// the claim path's planMove refusal fires instead, naming the
+		// held rows and the cap: the response always names the row acted
+		// on, or the call fails loudly.
+		if t.Status == wf.Claim.To && t.Assignee == actor {
 			pm, err := c.planMove(ctx, tx, t, wf, t.Status, "", actor, now, moveOpts{})
 			if err != nil {
 				return err
@@ -266,7 +314,7 @@ func (c *Core) ClaimTask(ctx context.Context, board, key, actor string) (*model.
 			if _, err := c.applyMoveTx(ctx, tx, b, t, pm, now); err != nil {
 				return err
 			}
-			fresh, err := store.GetTaskByBoardKey(ctx, tx, board, heldKey)
+			fresh, err := store.GetTaskByBoardKey(ctx, tx, board, key)
 			if err != nil || fresh == nil {
 				return model.Internalf("reload held task: %v", err)
 			}
@@ -277,14 +325,7 @@ func (c *Core) ClaimTask(ctx context.Context, board, key, actor string) (*model.
 			out = &model.ClaimResult{Task: m, Held: true}
 			return nil
 		}
-		// 2. Claim the named task.
-		t, err := store.GetTaskByBoardKey(ctx, tx, board, key)
-		if err != nil {
-			return model.Internalf("load task %s: %v", key, err)
-		}
-		if t == nil {
-			return taskNotFound(board, key)
-		}
+		// 3. Claim the named task.
 		readySt, ok := wf.ByRole(model.RoleReady)
 		if !ok {
 			return model.Internalf("workflow has no ready role")
@@ -354,6 +395,41 @@ func (c *Core) ClaimTask(ctx context.Context, board, key, actor string) (*model.
 	}
 	c.publishAfterCommit(ctx, seqs)
 	return out, nil
+}
+
+// rearmAwaitingMergeTx re-stamps the stored expiry of every merge-wait
+// row the actor holds (the slot law's companion). Under the slot
+// law a merge-wait row occupies no claim slot and the held-check does not
+// return it — but the close-flow guarantee (a merged row never lapses
+// before the agent can close it on the merged wake,
+// TestAwaitingMergeLateHeartbeat) needs the stored expiry to track the
+// agent's liveness: when the exemption ends (the fact goes terminal, the
+// mark clears), the normal TTL applies from the STORED expiry. The claim
+// IS the liveness signal: every successful claim transaction runs this,
+// through the same heartbeat write path (the stored expiry refreshes, no
+// event, the mark stands). A refused claim rolls back with the
+// transaction — a refusal is not liveness.
+func (c *Core) rearmAwaitingMergeTx(ctx context.Context, tx *sql.Tx, b *store.BoardRow, wf *model.Workflow, actor string, now time.Time) error {
+	rows, err := store.ActiveClaimedRows(ctx, tx, b.Key, wf.Claim.To)
+	if err != nil {
+		return model.Internalf("active rows: %v", err)
+	}
+	for _, t := range rows {
+		if t.Assignee != actor || t.AwaitingMergeSince == nil {
+			continue
+		}
+		// The same-status heartbeat move (planMove's active-role case):
+		// the row is the actor's own active hold, so the assignee law
+		// passes and the move is the TTL refresh.
+		pm, err := c.planMove(ctx, tx, t, wf, t.Status, "", actor, now, moveOpts{})
+		if err != nil {
+			return err
+		}
+		if _, err := c.applyMoveTx(ctx, tx, b, t, pm, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // reapClaimsTx syncs the board's awaiting-merge marks and returns its

@@ -535,7 +535,10 @@ func (a *App) cmdTaskGet(args []string) int {
 
 // cmdTaskClaim claims a SPECIFIC task (REST parity: POST .../claim). Unlike
 // top-level `claim` (which takes the best ready task), this names the task.
-// Idempotence follows the same contract: a held task is returned first.
+// The keyed law: the call answers for the NAMED row — it heartbeats the
+// row only when it is the caller's own active hold (held=true), otherwise
+// it claims the named row; under cap pressure the refusal names the held
+// rows and the cap. A keyed claim never returns another row.
 func (a *App) cmdTaskClaim(args []string) int {
 	fs := flag.NewFlagSet("task claim", flag.ContinueOnError)
 	db := fs.String("db", defaultDB, "local DB file")

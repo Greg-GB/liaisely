@@ -393,11 +393,13 @@ def build_tools(c: BoardClient) -> list:
         task_key = args.get("key")
         if task_key:
             # Keyed claim: the named row (the engine's fail-loud envelope —
-            # NOT_ASSIGNEE, held-row conflict — passes through untouched).
+            # NOT_ASSIGNEE, the cap refusal naming the held rows — passes
+            # through untouched; a keyed claim never substitutes).
             return c.call("POST", f"/api/v1/boards/{_q(key)}/tasks/{_q(task_key)}/claim",
                           agent=args.get("agent"))
         # Board-level claim: the best ready task (or task:null when none).
-        # Idempotent — a held task is returned with TTL refreshed (heartbeat).
+        # Idempotent — a slot-occupying held task is returned with TTL
+        # refreshed (heartbeat); a merge-wait row is board-owned (no slot).
         return c.call("POST", f"/api/v1/boards/{_q(key)}/claim", agent=args.get("agent"))
 
     def task_release(args):
@@ -733,7 +735,11 @@ def build_tools(c: BoardClient) -> list:
          schema("Claim the best ready task, or the named row when key is given "
                 "(keyed claim; the engine's fail-loud envelope passes through "
                 "untouched). Idempotent: a held task is returned with its TTL "
-                "refreshed — it doubles as your heartbeat. Returns task:null "
+                "refreshed — it doubles as your heartbeat. A keyed claim "
+                "answers for the NAMED row: it heartbeats the row only when "
+                "it is your own active hold, otherwise it claims that row — "
+                "under cap pressure the refusal names the held rows and the "
+                "cap, never another row. Returns task:null "
                 "when nothing is ready (pool claim only), which is a success, "
                 "not an error.",
                 merge(BOARD, AGENT, {
