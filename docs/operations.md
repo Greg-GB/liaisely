@@ -515,6 +515,25 @@ healthz ok, full `who` and the board intact, replay still gapless
 (hot + archived == the event high-water mark). WAL + the schema-v4 `seq_meta`
 counter survive a hard kill; no manual step needed on recovery.
 
+**Graceful shutdown:** `serve` stops on SIGTERM inside the container's
+stop-signal window — held event long-polls are woken at shutdown, not
+awaited. The drain (`http.Server.Shutdown`) lets in-flight requests
+finish and never cancels their contexts, so a 55 s hold blocked it past
+a 10 s grace period: redeploys used to end in `WARN StopSignal SIGTERM
+failed to stop container ... resorting to SIGKILL` (measured pre-fix:
+SIGTERM → exit at 30 s, the held connection severed, the drain bound
+expiring with `graceful shutdown incomplete`). The shutdown seam: the
+events long-poll registers its wait context's cancel with the waiter
+pool at admission; shutdown wakes every held waiter (`releaseAll`)
+before the drain, the wait loop's own cancellation exit returns the
+committed snapshot as a success — a clean 200, empty page — and the
+connection drains. Measured post-fix: SIGTERM → exit under 1 s, the
+held long-poll answered 200; a restart on the post-shutdown database
+passed the boot gate and answered normally. The 30 s drain bound stays
+as a backstop for anything else in flight, and the wait contract is
+unchanged for clients: a woken poll re-polls against the restarted
+server.
+
 ## 13. Failure mode: database integrity (the boot gate + healthz)
 
 The whole board is one SQLite file. A torn write or a dying disk must

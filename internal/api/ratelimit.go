@@ -180,37 +180,107 @@ const defaultWaiterCap = 32
 // leave releases it. Scopes are bounded (they are board keys), and
 // leave deletes a zeroed scope, so the map never grows past the board
 // count plus the global one.
+//
+// The shutdown seam (the SIGTERM clean-shutdown fix): an admitted waiter
+// ATTACHES a release function — the cancel func of its wait context.
+// releaseAll calls every attached release and empties the registry, and
+// admissions refuse once it has fired: the held long-polls wake (the
+// wait loop returns the committed snapshot as a SUCCESS — the wait
+// contract's own exit), so a graceful shutdown DRAINS them instead of
+// waiting out holds that outlive the container's grace period. The
+// defect this fixes: every redeploy ended in SIGKILL because a 55 s
+// hold outlived the 10 s stop-signal window.
 type waiterPool struct {
-	mu     sync.Mutex
-	cap    int
-	counts map[string]int
+	mu       sync.Mutex
+	cap      int
+	counts   map[string]int
+	entries  map[*waiterEntry]struct{}
+	released bool
+}
+
+// waiterEntry is one admitted long-poll. The release function is
+// registered by attach (the pool's lock guards it) and called only by
+// releaseAll — a waiter that leaves normally is simply removed; its own
+// deferred cancel handles its context.
+type waiterEntry struct {
+	scope   string
+	release func()
 }
 
 func newWaiterPool(cap int) *waiterPool {
-	return &waiterPool{cap: cap, counts: map[string]int{}}
+	return &waiterPool{cap: cap, counts: map[string]int{}, entries: map[*waiterEntry]struct{}{}}
 }
 
 // tryEnter admits one waiter for scope and reports whether it may hold
 // a connection. A scope at the cap (or over — a test may shrink the cap
-// after admission) refuses.
-func (p *waiterPool) tryEnter(scope string) bool {
+// after admission) refuses, and so does a released pool (a shutdown in
+// flight: a new long-poll degrades to the snapshot branch, the same
+// path a full cap takes). The entry is the waiter's leave handle.
+func (p *waiterPool) tryEnter(scope string) (*waiterEntry, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.counts[scope] >= p.cap {
-		return false
+	if p.released || p.counts[scope] >= p.cap {
+		return nil, false
 	}
 	p.counts[scope]++
-	return true
+	e := &waiterEntry{scope: scope}
+	p.entries[e] = struct{}{}
+	return e, true
 }
 
-// leave releases a waiter admitted by tryEnter; a zeroed scope is
-// deleted (the map stays board-bounded).
-func (p *waiterPool) leave(scope string) {
+// attach registers the waiter's release function under the pool's lock.
+// If the pool was already released (a shutdown fired between the
+// admission and this call), the release fires at once: the waiter must
+// not hold a connection into the drain.
+func (p *waiterPool) attach(e *waiterEntry, release func()) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.counts[scope] <= 1 {
-		delete(p.counts, scope)
+	if _, ok := p.entries[e]; !ok || p.released {
+		release()
+		return
+	}
+	e.release = release
+}
+
+// leave releases the admission; a zeroed scope is deleted (the map stays
+// board-bounded). Releasing an entry the pool already cleared (a
+// releaseAll raced the waiter's return) is a no-op — no double-decrement.
+func (p *waiterPool) leave(e *waiterEntry) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.entries[e]; !ok {
+		return
+	}
+	delete(p.entries, e)
+	e.release = nil
+	if p.counts[e.scope] <= 1 {
+		delete(p.counts, e.scope)
 	} else {
-		p.counts[scope]--
+		p.counts[e.scope]--
+	}
+}
+
+// releaseAll wakes every held waiter: each attached release (the wait
+// context's cancel func) is called and the registry is emptied; later
+// admissions refuse (tryEnter) so no new hold joins the drain. Called on
+// shutdown, before the graceful drain. Safe to call twice. The releases
+// fire OUTSIDE the lock — a cancel func signals a context, but holding
+// the pool's mutex through a callback is the lock-ordering trap this
+// codebase does not carry.
+func (p *waiterPool) releaseAll() {
+	p.mu.Lock()
+	releases := make([]func(), 0, len(p.entries))
+	for e := range p.entries {
+		if e.release != nil {
+			releases = append(releases, e.release)
+		}
+		e.release = nil
+	}
+	p.entries = map[*waiterEntry]struct{}{}
+	p.counts = map[string]int{}
+	p.released = true
+	p.mu.Unlock()
+	for _, release := range releases {
+		release()
 	}
 }

@@ -1079,6 +1079,15 @@ func (s *Server) Run(ctx context.Context) error {
 	var runErr error
 	select {
 	case <-ctx.Done():
+		// The shutdown seam (the SIGTERM clean-shutdown fix): wake every
+		// held long-poll BEFORE the drain. Shutdown lets in-flight
+		// requests finish and never cancels their contexts, so a 55 s
+		// hold would block the drain past the container's stop-signal
+		// window — the SIGKILL every redeploy used to end in. The wait
+		// loop returns the committed snapshot as a success on context
+		// cancellation, so the held connections drain promptly and the
+		// 30 s bound below stays a backstop, not the usual path.
+		s.waiters.releaseAll()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		runErr = srv.Shutdown(shutdownCtx)
