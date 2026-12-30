@@ -14,8 +14,10 @@ import (
 // consistent lowercase set (a key K seeds LIAISELY_<K>, uppercased, regardless of the key's
 // own case), the optional nested "env" object holds VERBATIM env var names
 // (the prefix-less LLM_* vars), the reserved "config" key is ignored, a
-// missing file is a no-op, an unparseable file (bad JSON or a shape that
-// does not fit) warns without crashing or filling, and every healthy path
+// missing file is a no-op, an unparseable file (bad JSON or a declared-
+// contract violation — a non-string entry in the "env" object) warns
+// without crashing or filling, unknown non-scalar sections are TOLERATED
+// (TestLoadConfigFileSharedConfigTolerance), and every healthy path
 // returns a nil error (only a broken tokenFile declaration refuses —
 // TestLoadConfigFileTokenFile).
 func TestLoadConfigFile(t *testing.T) {
@@ -117,9 +119,11 @@ func TestLoadConfigFile(t *testing.T) {
 		t.Fatalf("absent file must not fill, got %q", got)
 	}
 
-	// Unparseable files: warn, no crash, nothing filled. The invalid
-	// JSON and the two shape violations (an object under a non-"env"
-	// key; a non-string entry in the "env" object) all trip the same law.
+	// Unparseable files: warn, no crash, nothing filled. Invalid JSON and
+	// the declared-contract violation (a non-string entry in the "env"
+	// object) trip the same law. NOTE: a non-scalar section under a key
+	// the CLI does not declare is NO LONGER one of these — the shared-
+	// config law skips it (TestLoadConfigFileSharedConfigTolerance).
 	for _, spec := range []struct {
 		name    string
 		body    string
@@ -130,11 +134,6 @@ func TestLoadConfigFile(t *testing.T) {
 		body:    `{not json`,
 		probe:   "LIAISELY_TOKEN",
 		wantGet: "LIAISELY_TOKEN",
-	}, {
-		name:    "object under a non-env key",
-		body:    `{"url":{"nested":true}}`,
-		probe:   "LIAISELY_URL",
-		wantGet: "LIAISELY_URL",
 	}, {
 		name:    "non-string entry in the env section",
 		body:    `{"env":{"LLM_MODEL":123}}`,
@@ -206,6 +205,128 @@ func TestLoadConfigFileScalarCoercion(t *testing.T) {
 	}
 	if got := os.Getenv("LIAISELY_TIMEOUT"); got != "30" {
 		t.Fatalf("top-level number must coerce to its string form, got %q", got)
+	}
+}
+
+// TestLoadConfigFileSharedConfigTolerance pins the shared-config tolerance:
+// $LIAISELY_CONFIG may name a file another consumer also reads — the pi
+// extension's config.json carries watcher keys (boards, wake_filter,
+// receipts_row) whose non-scalar sections used to discard the whole file
+// with an "unparseable config" warning on EVERY CLI call (the noise the
+// row reported: it masked real warnings). The CLI's own keys are scalars,
+// so an unknown non-scalar section is SKIPPED, not a rejection: the shared
+// connection settings (url, board, agent, tokenFile) keep working, no
+// warning prints, and the declared contract still refuses — broken JSON
+// warns, and a non-string entry in the "env" object is a shape violation
+// (pinned in TestLoadConfigFile).
+func TestLoadConfigFileSharedConfigTolerance(t *testing.T) {
+	const touched = "LIAISELY_CONFIG LIAISELY_URL LIAISELY_TOKEN LIAISELY_BOARD LIAISELY_AGENT LIAISELY_BOARDS LIAISELY_WATCH LIAISELY_WAKE_FILTER LIAISELY_RECEIPTS_ROW LIAISELY_EXTRA"
+	saved := map[string]string{}
+	for _, e := range strings.Fields(touched) {
+		saved[e] = os.Getenv(e)
+		os.Unsetenv(e)
+	}
+	defer func() {
+		for _, e := range strings.Fields(touched) {
+			if v := saved[e]; v == "" {
+				os.Unsetenv(e)
+			} else {
+				os.Setenv(e, v)
+			}
+		}
+	}()
+
+	dir := t.TempDir()
+	writeCfg := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		os.Setenv("LIAISELY_CONFIG", p)
+		return p
+	}
+
+	// The pi extension's shape: the shared connection keys + the
+	// watcher's sections. The tokenFile rides along (the extension's own
+	// secret home — the same key the CLI reserves), the array sections
+	// are skipped, the boolean coerces, and NOT ONE warning prints.
+	tokFile := filepath.Join(dir, "tok.txt")
+	if err := os.WriteFile(tokFile, []byte("ext-tok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeCfg("ext.json", `{"url":"http://cfg","board":"probe","agent":"pi","tokenFile":"tok.txt","boards":["probe","cursus"],"watch":true,"wake_filter":["comment","claim"],"receipts_row":"LIA-993"}`)
+	c := runCaptured(t, func() int {
+		if err := loadConfigFile(); err != nil {
+			t.Errorf("the shared config must load, not refuse: %v", err)
+		}
+		return 0
+	})
+	if strings.Contains(c.stderr, "unparseable") {
+		t.Fatalf("a shared config must not warn: %s", c.stderr)
+	}
+	for key, want := range map[string]string{
+		"LIAISELY_URL":   "http://cfg",
+		"LIAISELY_BOARD": "probe",
+		"LIAISELY_AGENT": "pi",
+		"LIAISELY_TOKEN": "ext-tok",
+		"LIAISELY_WATCH": "true",
+	} {
+		if got := os.Getenv(key); got != want {
+			t.Fatalf("%s = %q, want %q", key, got, want)
+		}
+	}
+	// The skipped sections must NOT leak into vars: an array is not a
+	// value the generic mapping can carry.
+	if got := os.Getenv("LIAISELY_BOARDS"); got != "" {
+		t.Fatalf("a skipped array section must not fill, got %q", got)
+	}
+	if got := os.Getenv("LIAISELY_WAKE_FILTER"); got != "" {
+		t.Fatalf("a skipped array section must not fill, got %q", got)
+	}
+
+	// An object under a non-env key: skipped (the old law rejected the
+	// whole file over it). Nothing fills, nothing warns.
+	os.Unsetenv("LIAISELY_URL")
+	writeCfg("obj.json", `{"url":{"nested":true}}`)
+	c = runCaptured(t, func() int {
+		if err := loadConfigFile(); err != nil {
+			t.Errorf("a skipped section must not refuse: %v", err)
+		}
+		return 0
+	})
+	if strings.Contains(c.stderr, "unparseable") {
+		t.Fatalf("a skipped section must not warn: %s", c.stderr)
+	}
+	if got := os.Getenv("LIAISELY_URL"); got != "" {
+		t.Fatalf("a skipped section must not fill, got %q", got)
+	}
+
+	// Arrays and nulls under unknown keys: the same skip.
+	writeCfg("arr.json", `{"extra":["a",1,null],"nil":null}`)
+	c = runCaptured(t, func() int {
+		if err := loadConfigFile(); err != nil {
+			t.Errorf("array/null sections must not refuse: %v", err)
+		}
+		return 0
+	})
+	if strings.Contains(c.stderr, "unparseable") {
+		t.Fatalf("array/null sections must not warn: %s", c.stderr)
+	}
+	if got := os.Getenv("LIAISELY_EXTRA"); got != "" {
+		t.Fatalf("an array section must not fill, got %q", got)
+	}
+
+	// The tolerance does not soften the declared contract: broken JSON
+	// still warns (the warning path stays pinned).
+	writeCfg("bad.json", `{not json`)
+	c = runCaptured(t, func() int {
+		if err := loadConfigFile(); err != nil {
+			t.Errorf("broken JSON must warn, not refuse: %v", err)
+		}
+		return 0
+	})
+	if !strings.Contains(c.stderr, "unparseable") {
+		t.Fatalf("broken JSON must still warn: %q", c.stderr)
 	}
 }
 

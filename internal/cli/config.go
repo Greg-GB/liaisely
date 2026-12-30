@@ -40,9 +40,21 @@ func configPath() string {
 // object "env" (case-insensitive) holds VERBATIM env var names for the
 // vars without the LIAISELY_ prefix. It returns (nil, nil) when the file
 // is absent (env-only setup is normal) and (nil, err) when it exists but
-// does not fit the shape: a top-level value that is neither a string nor
-// the "env" object, a non-string entry in the "env" object, or invalid
-// JSON.
+// breaks the DECLARED contract: invalid JSON, or a non-string entry
+// inside the "env" object.
+//
+// Tolerance (the shared-config law): a top-level section that is neither
+// a scalar nor the declared "env" object — an object, an array, a null —
+// is SKIPPED, not a rejection. The path in $LIAISELY_CONFIG is shared
+// with other consumers (the pi extension's config.json carries watcher
+// keys — boards, watch, wake_filter, receipts_row — whose non-scalar
+// sections used to discard the whole file, printing "unparseable config"
+// on every single CLI call and masking real warnings). The CLI's own
+// keys are scalars, so an unknown non-scalar section can hold nothing
+// this parser could have used: skipping keeps the shared connection
+// settings (url, token, agent, tokenFile) working, which is the point of
+// a shared file. A genuinely broken declaration still refuses at its own
+// gate (the tokenFile law below), and broken JSON still warns.
 func readConfigMap(path string) (map[string]string, map[string]string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -70,7 +82,10 @@ func readConfigMap(path string) (map[string]string, map[string]string, error) {
 			m[k] = strconv.FormatFloat(val, 'f', -1, 64)
 		case map[string]any:
 			if !strings.EqualFold(k, "env") {
-				return nil, nil, fmt.Errorf("nested object %q is not a string value (only the \"env\" section may be an object)", k)
+				// Another consumer's section (the shared-config law,
+				// above): the CLI's own keys are scalars, so skip it
+				// rather than discard the whole file.
+				continue
 			}
 			envSection = make(map[string]string, len(val))
 			for ek, ev := range val {
@@ -81,7 +96,10 @@ func readConfigMap(path string) (map[string]string, map[string]string, error) {
 				envSection[ek] = s
 			}
 		default:
-			return nil, nil, fmt.Errorf("top-level %q is not a string or the \"env\" object", k)
+			// Arrays, nulls, and any other non-scalar under a key the
+			// CLI does not declare: the same skip (the shared-config
+			// law, above).
+			continue
 		}
 	}
 	return m, envSection, nil
