@@ -4222,6 +4222,10 @@
             },
             "description": "The task's checklist (the steps feature, PR 1): an ordered list of {text, state} steps (pending | done | cancelled) \u2014 agent-declared data, exactly like the risk level (the engine stores, returns, and validates the shape; it never enforces order or completeness). Settable at creation and by the assignee through PATCH (replaced whole; an empty list clears). Omitted when empty."
           },
+          "working_memory": {
+            "type": "string",
+            "description": "The row's living current-state note (the agent's mid-work progress, carried across sessions so a re-claimed row is not a cold start): agent-declared, mutable, assignee-only through PATCH (empty string clears). It rides the task into the wake payload (the briefing carries the whole task). Null/absent while unset; omitted from the JSON when nil. Bounded by the board's free-text cap (over the cap = BAD_REQUEST)."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -5607,6 +5611,10 @@
               "$ref": "#/components/schemas/Step"
             },
             "description": "The checklist (the steps feature, PR 1): replaced whole \u2014 absent = unchanged, empty list = clear (back to no checklist). Assignee only; the engine validates the shape (a malformed step = BAD_REQUEST, naming the offending element, never silently dropped)."
+          },
+          "working_memory": {
+            "type": "string",
+            "description": "The row's living current-state note (the agent's mid-work progress, carried across sessions so a re-claimed row is not a cold start): absent = unchanged, empty string = clear (back to absent). Assignee only (the assignee keeps the row's mid-work state); the engine bounds the length (over the board's free-text cap = BAD_REQUEST)."
           },
           "version": {
             "type": "integer",
@@ -7629,6 +7637,10 @@
               "$ref": "#/components/schemas/Step"
             },
             "description": "The checklist (the steps feature, PR 1): replaced whole \u2014 absent = unchanged, empty list = clear (back to no checklist). Assignee only; the engine validates the shape (a malformed step = BAD_REQUEST, naming the offending element, never silently dropped)."
+          },
+          "working_memory": {
+            "type": "string",
+            "description": "The row's living current-state note (the agent's mid-work progress, carried across sessions so a re-claimed row is not a cold start): absent = unchanged, empty string = clear (back to absent). Assignee only (the assignee keeps the row's mid-work state); the engine bounds the length (over the board's free-text cap = BAD_REQUEST)."
           }
         }
       },

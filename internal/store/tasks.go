@@ -76,11 +76,16 @@ type TaskRow struct {
 	// creation and by the assignee via the patch surface (replaced
 	// whole; an empty list clears). An empty slice on a pre-v38 row
 	// by construction.
-	Steps     []model.Step
-	CreatedAt time.Time
-	UpdatedAt time.Time
-	Version   int
-	BlockedBy []string // keys, stable order
+	Steps []model.Step
+	// WorkingMemory — the row's living current-state note:
+	// the agent's mid-work progress, agent-declared and mutable,
+	// assignee-only via the patch surface. NULL = absent (a pre-v41 row
+	// reads as absent by construction); the wire omits it when nil.
+	WorkingMemory *string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	Version       int
+	BlockedBy     []string // keys, stable order
 	// Ordered — the ordered-container flag (M13, LIA-342): creating a
 	// child of an ordered parent auto-blocks it on the newest existing
 	// sibling. Schema v16 column, NOT NULL DEFAULT 0.
@@ -117,7 +122,7 @@ const taskCols = `id, board, key, title, description, status, priority, assignee
 	blocked_status, blocked_reason, created_by, updated_by, a2a_id, created_at,
 	updated_at, version, attention_reason, attention_since, awaiting_merge_since,
 	last_gate_refusal, due, ordered, cost, recurrence_json, recurrence_runs,
-	recurrence_next_due, risk, review_decision_json, steps_json`
+	recurrence_next_due, risk, review_decision_json, steps_json, working_memory`
 
 func scanTask(s scanner) (*TaskRow, error) {
 	var t TaskRow
@@ -145,13 +150,14 @@ func scanTask(s scanner) (*TaskRow, error) {
 		updatedAt        string
 		risk             string
 		stepsJSON        string
+		workingMemory    sql.NullString
 	)
 	err := s.Scan(&t.ID, &t.Board, &t.Key, &t.Title, &t.Description, &t.Status,
 		&t.Priority, &t.Assignee, &t.Reviewer, &labels, &artifacts, &paths, &parentID,
 		&claimEx, &blockedSt, &blockedRsn, &t.CreatedBy, &t.UpdatedBy, &a2aID,
 		&createdAt, &updatedAt, &t.Version, &attentionRsn, &attentionSnce,
 		&awaitingMergeSnc, &lastGateRfsn, &due, &ordered, &cost, &recurrenceJSON,
-		&recurrenceRuns, &recurrenceNext, &risk, &reviewDecision, &stepsJSON)
+		&recurrenceRuns, &recurrenceNext, &risk, &reviewDecision, &stepsJSON, &workingMemory)
 	if err != nil {
 		return nil, err
 	}
@@ -188,6 +194,7 @@ func scanTask(s scanner) (*TaskRow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("task %d steps: %w", t.ID, err)
 	}
+	t.WorkingMemory = nullStr(workingMemory)
 	if t.CreatedAt, err = parseText(createdAt); err != nil {
 		return nil, err
 	}
@@ -881,8 +888,14 @@ type TaskFieldsPatch struct {
 	// the row's work shape); the engine validates the shape on the
 	// logic side.
 	Steps *[]model.Step
-	Actor string
-	Now   time.Time
+	// WorkingMemory — the row's living current-state note:
+	// nil = unchanged, a non-nil pointer to "" clears it back to absent
+	// (NULL). Assignee-settable, like risk and steps (the assignee keeps
+	// the row's mid-work state); the engine bounds the length on the
+	// logic side.
+	WorkingMemory *string
+	Actor         string
+	Now           time.Time
 }
 
 // UpdateTaskFields applies the field patch and bumps version + updated_at
@@ -967,8 +980,20 @@ func UpdateTaskFields(ctx context.Context, tx *sql.Tx, id int64, p TaskFieldsPat
 			return err
 		}
 	}
+	if p.WorkingMemory != nil {
+		// Empty string clears (NULL = absent); any other value stores
+		// verbatim. NULL is the absent value (a pre-v41 row reads as
+		// absent by construction).
+		var v any
+		if *p.WorkingMemory != "" {
+			v = *p.WorkingMemory
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE tasks SET working_memory = ? WHERE id = ?", v, id); err != nil {
+			return err
+		}
+	}
 	if p.Priority == nil && p.Reviewer == nil && p.Labels == nil && p.Paths == nil && p.Artifacts == nil && p.Due == nil &&
-		p.Title == nil && p.Description == nil && p.Risk == nil && p.Steps == nil {
+		p.Title == nil && p.Description == nil && p.Risk == nil && p.Steps == nil && p.WorkingMemory == nil {
 		return nil // nothing changed: no version bump, no event
 	}
 	if _, err := tx.ExecContext(ctx,

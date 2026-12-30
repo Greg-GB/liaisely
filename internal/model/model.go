@@ -352,6 +352,17 @@ type Task struct {
 	// assignee through the patch surface (replaced whole; an empty
 	// list clears). Omitted from JSON when empty.
 	Steps []Step `json:"steps,omitempty"`
+	// WorkingMemory — the row's living current-state note:
+	// the agent's mid-work progress ("what I tried / what's left"),
+	// agent-declared and mutable, settable by the assignee through the
+	// patch surface (the standing assignee-only class with artifacts,
+	// paths, risk, and steps). It rides the task into the wake payload
+	// (the briefing carries the whole task, and the row is never shed),
+	// so a row released or lapsed and re-claimed hands the next claimer
+	// the thread instead of a cold start. nil = absent (the wire omits
+	// it); a patch carrying the empty string clears it back to absent.
+	// Omitted from JSON when nil.
+	WorkingMemory *string `json:"working_memory,omitempty"`
 	// Due — the task's own schedule (LIA-248): nil = unscheduled. The
 	// wire form is an ISO-8601 (RFC3339) string; the attention sweep
 	// marks an active-role row past its due (docs/llm-surfaces.md

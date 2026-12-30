@@ -257,8 +257,12 @@ type patchTaskBody struct {
 	// Steps — the checklist (the steps feature, PR 1): replaced whole;
 	// absent = unchanged, empty list = clear (back to no checklist).
 	// Assignee only.
-	Steps   *[]model.Step `json:"steps,omitempty"`
-	Version *int          `json:"version"`
+	Steps *[]model.Step `json:"steps,omitempty"`
+	// WorkingMemory — the row's living current-state note:
+	// absent = unchanged, empty string = clear (back to absent).
+	// Assignee only.
+	WorkingMemory *string `json:"working_memory,omitempty"`
+	Version       *int    `json:"version"`
 }
 
 // actionBody is the shared body for the single-task actions. `note` is the
@@ -786,18 +790,19 @@ func (s *Server) patchTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := logic.TaskPatch{
-		Status:      body.Status,
-		Note:        body.Note,
-		Priority:    body.Priority,
-		Reviewer:    body.Reviewer,
-		Labels:      body.Labels,
-		Paths:       body.Paths,
-		Artifacts:   body.Artifacts,
-		Due:         body.Due,
-		Title:       body.Title,
-		Description: body.Description,
-		Risk:        body.Risk,
-		Steps:       body.Steps,
+		Status:        body.Status,
+		Note:          body.Note,
+		Priority:      body.Priority,
+		Reviewer:      body.Reviewer,
+		Labels:        body.Labels,
+		Paths:         body.Paths,
+		Artifacts:     body.Artifacts,
+		Due:           body.Due,
+		Title:         body.Title,
+		Description:   body.Description,
+		Risk:          body.Risk,
+		Steps:         body.Steps,
+		WorkingMemory: body.WorkingMemory,
 	}
 	t, err := s.svc.PatchTask(r.Context(), r.PathValue("key"), r.PathValue("taskkey"), p, body.Version, ctxAgent(r.Context()))
 	if err != nil {

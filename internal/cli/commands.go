@@ -645,13 +645,14 @@ func (a *App) cmdTaskPatch(args []string) int {
 	title := fs.String("title", "", "amend the title (the text amend: unclaimed, artifact-free rows only)")
 	desc := fs.String("desc", "", "amend the description (the text amend; the CLI cannot express 'clear the description' — use the REST face with description=\"\")")
 	riskS := fs.String("risk", "", "risk level: low|medium|high; assignee only; the CLI cannot express 'clear the risk' (same as labels — use the REST face with risk=\"\")")
+	workingMemory := fs.String("working-memory", "", "the row's living current-state note (the agent's mid-work progress, carried across sessions); assignee only; the CLI cannot express 'clear it' (use the REST face with working_memory=\"\")")
 	if err := parseInterleaved(fs, args); err != nil {
 		return parseExit(err)
 	}
 	if fs.NArg() != 1 || *version < 0 ||
-		(*artifacts == "" && *steps == "" && *priority < 0 && *reviewer == "" && len(labels) == 0 && len(paths) == 0 && *dueS == "" && *title == "" && *desc == "" && *riskS == "") {
+		(*artifacts == "" && *steps == "" && *priority < 0 && *reviewer == "" && len(labels) == 0 && len(paths) == 0 && *dueS == "" && *title == "" && *desc == "" && *riskS == "" && *workingMemory == "") {
 		a.failf(model.CodeBadRequest,
-			"task patch: <key> --version <n> plus at least one of --artifacts <json> / --steps <json> / --priority N / --reviewer A / --label L / --path G / --due T / --title S / --desc S / --risk L")
+			"task patch: <key> --version <n> plus at least one of --artifacts <json> / --steps <json> / --priority N / --reviewer A / --label L / --path G / --due T / --title S / --desc S / --risk L / --working-memory S")
 		return 1
 	}
 	p := logic.TaskPatch{}
@@ -706,6 +707,10 @@ func (a *App) cmdTaskPatch(args []string) int {
 	if *riskS != "" {
 		rk := *riskS
 		p.Risk = &rk
+	}
+	if *workingMemory != "" {
+		wm := *workingMemory
+		p.WorkingMemory = &wm
 	}
 	if err := a.open(*db); err != nil {
 		return a.fail(err)

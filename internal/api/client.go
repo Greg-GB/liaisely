@@ -1014,15 +1014,20 @@ func (c *Remote) patch(ctx context.Context, board, key string, p logic.TaskPatch
 		// Risk — the risk level (M13, LIA-575): pointer, nil = untouched
 		// (the LIA-221 law: a dropped field here would silently turn a
 		// remote `task patch --risk` into an empty patch).
-		Risk    *string `json:"risk,omitempty"`
-		Version *int    `json:"version"`
+		Risk *string `json:"risk,omitempty"`
+		// WorkingMemory — the row's living current-state note:
+		// the same law as risk — a dropped field here would silently turn
+		// a remote `task patch` carrying working memory into an empty
+		// patch.
+		WorkingMemory *string `json:"working_memory,omitempty"`
+		Version       *int    `json:"version"`
 	}{
 		Status: p.Status, Note: p.Note,
 		Priority: p.Priority, Reviewer: p.Reviewer, Labels: p.Labels,
 		Paths: p.Paths, Artifacts: p.Artifacts,
 		Steps: p.Steps, Due: p.Due,
 		Title: p.Title, Description: p.Description,
-		Risk: p.Risk, Version: ifVersion,
+		Risk: p.Risk, WorkingMemory: p.WorkingMemory, Version: ifVersion,
 	}
 	var out model.Task
 	if err := c.do(ctx, http.MethodPatch, "/api/v1/boards/"+url.PathEscape(board)+"/tasks/"+url.PathEscape(key), body, &out); err != nil {

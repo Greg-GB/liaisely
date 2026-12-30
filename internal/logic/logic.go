@@ -596,6 +596,7 @@ func (c *Core) taskToModel(ctx context.Context, q store.Queryer, t *store.TaskRo
 		Cost:            t.Cost,
 		Risk:            t.Risk,
 		Steps:           t.Steps,
+		WorkingMemory:   t.WorkingMemory,
 		CreatedBy:       t.CreatedBy,
 		UpdatedBy:       t.UpdatedBy,
 		A2AID:           t.A2AID,

@@ -432,7 +432,7 @@ func (h *Host) addTools(s *mcp.Server) {
 
 	add[patchIn, any](h, s, &mcp.Tool{
 		Name:        "task_patch",
-		Description: `Patch a task's fields in one call — any subset, one transaction: status (the full move law applies, including the review gate, the evidence note, and the reason required for blocking), priority (0..5), reviewer (no self-review: it must differ from the acting agent and from the task's assignee; empty string clears), labels, paths (the declared scope — assignee-only), steps (the checklist — assignee-only; an ordered list of {text, state} steps — pending|done|cancelled — replaced whole, an empty list clears), artifacts (the PR artifact — the wire the PR observation loop runs on; assignee-only; kind pr points at the GitHub PR), due (ISO-8601; empty string clears), title/description (the amend — only while the row is unclaimed and artifact-free). if_version is REQUIRED (the if_version law: read the version from your last read, pass it back; on VERSION_CONFLICT re-read and retry). A non-assignee setting artifacts, paths, risk or steps gets NOT_ASSIGNEE (including on an unclaimed row). Response: {"task": {...}} — the patched task under the "task" key.`,
+		Description: `Patch a task's fields in one call — any subset, one transaction: status (the full move law applies, including the review gate, the evidence note, and the reason required for blocking), priority (0..5), reviewer (no self-review: it must differ from the acting agent and from the task's assignee; empty string clears), labels, paths (the declared scope — assignee-only), steps (the checklist — assignee-only; an ordered list of {text, state} steps — pending|done|cancelled — replaced whole, an empty list clears), working_memory (the row's living current-state note — assignee-only; the agent's mid-work progress carried across sessions; empty string clears), artifacts (the PR artifact — the wire the PR observation loop runs on; assignee-only; kind pr points at the GitHub PR), due (ISO-8601; empty string clears), title/description (the amend — only while the row is unclaimed and artifact-free). if_version is REQUIRED (the if_version law: read the version from your last read, pass it back; on VERSION_CONFLICT re-read and retry). A non-assignee setting artifacts, paths, risk, steps or working memory gets NOT_ASSIGNEE (including on an unclaimed row). Response: {"task": {...}} — the patched task under the "task" key.`,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in patchIn) (*mcp.CallToolResult, any, error) {
 		agent, cerr := h.requireActor(ctx, in.Agent)
 		if cerr != nil {
@@ -447,7 +447,7 @@ func (h *Host) addTools(s *mcp.Server) {
 			Reviewer: in.Reviewer, Labels: in.Labels, Paths: in.Paths,
 			Artifacts: in.Artifacts, Due: in.Due,
 			Title: in.Title, Description: in.Description,
-			Steps: in.Steps,
+			Steps: in.Steps, WorkingMemory: in.WorkingMemory,
 		}, in.IfVersion, agent)
 		if err != nil {
 			return errResult(err), nil, nil
@@ -1328,21 +1328,22 @@ type subtreeMoveIn struct {
 // the engine (§18.3) — the if_version law; nil is a canonical
 // BAD_REQUEST, a stale one a VERSION_CONFLICT.
 type patchIn struct {
-	Board       *string           `json:"board,omitempty" jsonschema:"board key"`
-	Key         string            `json:"key" jsonschema:"task key (e.g. abc-7)"`
-	Status      string            `json:"status,omitempty" jsonschema:"target status key (the full move law applies; see board_workflow)"`
-	Note        string            `json:"note,omitempty" jsonschema:"note: the evidence for a done move, the reason for a block (required by the law where it gates)"`
-	Priority    *int              `json:"priority,omitempty" jsonschema:"priority 0..5"`
-	Reviewer    *string           `json:"reviewer,omitempty" jsonschema:"reviewer agent (no self-review: must differ from the acting agent and the task's assignee; empty string clears)"`
-	Labels      *[]string         `json:"labels,omitempty" jsonschema:"labels, replaced whole (absent = unchanged)"`
-	Paths       *[]string         `json:"paths,omitempty" jsonschema:"declared scope, repo-relative path globs, replaced whole (empty list clears back to the default scope; assignee-only)"`
-	Artifacts   *[]model.Artifact `json:"artifacts,omitempty" jsonschema:"deliverable references, replaced whole (empty list clears; assignee-only). kind pr: ref = the PR number, url optional; kinds plan/markdown/diff carry the deliverable inline in body"`
-	Steps       *[]model.Step     `json:"steps,omitempty" jsonschema:"the checklist, replaced whole (empty list clears; assignee-only): an ordered list of {text, state} steps (state: pending | done | cancelled) — agent-declared data, exactly like the risk level; the engine validates the shape (at most 100 steps, a non-empty line of text per step, a known state)"`
-	Due         *string           `json:"due,omitempty" jsonschema:"schedule, ISO-8601 (RFC3339) instant (absent = unchanged; empty string = clear)"`
-	Title       *string           `json:"title,omitempty" jsonschema:"title amend (only while the row is unclaimed and artifact-free; a provided empty title is refused)"`
-	Description *string           `json:"description,omitempty" jsonschema:"description amend (only while the row is unclaimed and artifact-free; empty string clears)"`
-	IfVersion   *int              `json:"if_version" jsonschema:"expected task version (REQUIRED — optimistic concurrency)"`
-	Agent       *string           `json:"agent,omitempty" jsonschema:"acting agent identity"`
+	Board         *string           `json:"board,omitempty" jsonschema:"board key"`
+	Key           string            `json:"key" jsonschema:"task key (e.g. abc-7)"`
+	Status        string            `json:"status,omitempty" jsonschema:"target status key (the full move law applies; see board_workflow)"`
+	Note          string            `json:"note,omitempty" jsonschema:"note: the evidence for a done move, the reason for a block (required by the law where it gates)"`
+	Priority      *int              `json:"priority,omitempty" jsonschema:"priority 0..5"`
+	Reviewer      *string           `json:"reviewer,omitempty" jsonschema:"reviewer agent (no self-review: must differ from the acting agent and the task's assignee; empty string clears)"`
+	Labels        *[]string         `json:"labels,omitempty" jsonschema:"labels, replaced whole (absent = unchanged)"`
+	Paths         *[]string         `json:"paths,omitempty" jsonschema:"declared scope, repo-relative path globs, replaced whole (empty list clears back to the default scope; assignee-only)"`
+	Artifacts     *[]model.Artifact `json:"artifacts,omitempty" jsonschema:"deliverable references, replaced whole (empty list clears; assignee-only). kind pr: ref = the PR number, url optional; kinds plan/markdown/diff carry the deliverable inline in body"`
+	Steps         *[]model.Step     `json:"steps,omitempty" jsonschema:"the checklist, replaced whole (empty list clears; assignee-only): an ordered list of {text, state} steps (state: pending | done | cancelled) — agent-declared data, exactly like the risk level; the engine validates the shape (at most 100 steps, a non-empty line of text per step, a known state)"`
+	WorkingMemory *string           `json:"working_memory,omitempty" jsonschema:"the row's living current-state note (the agent's mid-work progress, carried across sessions so a re-claimed row is not a cold start; assignee-only; empty string clears; the engine bounds the length)"`
+	Due           *string           `json:"due,omitempty" jsonschema:"schedule, ISO-8601 (RFC3339) instant (absent = unchanged; empty string = clear)"`
+	Title         *string           `json:"title,omitempty" jsonschema:"title amend (only while the row is unclaimed and artifact-free; a provided empty title is refused)"`
+	Description   *string           `json:"description,omitempty" jsonschema:"description amend (only while the row is unclaimed and artifact-free; empty string clears)"`
+	IfVersion     *int              `json:"if_version" jsonschema:"expected task version (REQUIRED — optimistic concurrency)"`
+	Agent         *string           `json:"agent,omitempty" jsonschema:"acting agent identity"`
 }
 
 // releaseIn is the input for task_release (M10): the voluntary release of
