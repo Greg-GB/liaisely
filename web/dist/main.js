@@ -2016,8 +2016,9 @@ async function start() {
         refreshRoster();
     }, 15000));
     refreshers.push(window.setInterval(() => {
-        refreshTasks();
-        refreshStats();
+        // board freshness is the feed's job (event-driven refresh on
+        // every batch); the timer keeps only the attention badge, which
+        // the feed never refreshes.
         void refreshAttention(); // the attention badge's cadence (LIA-563)
     }, 30000));
 }
