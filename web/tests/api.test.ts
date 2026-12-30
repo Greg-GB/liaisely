@@ -230,7 +230,7 @@ test("reads: the exact route of every read method", async () => {
   assert.deepEqual(got, [
     "GET /api/v1/boards",
     "GET /api/v1/boards/board%20key",
-    "GET /api/v1/boards/b/tasks?limit=50",
+    "GET /api/v1/boards/b/tasks?limit=50&include_terminal=true",
     "GET /api/v1/boards/b/tasks/LIA%207",
     "GET /api/v1/boards/b/tasks/LIA%207/comments",
     "GET /api/v1/events?board=b&since=42&timeout=25",
@@ -350,7 +350,7 @@ test("the write surface is exactly create/comment/move/claim/approve/reject + th
   const spec: Array<[string, (c: Client) => Promise<unknown>]> = [
     ["GET /api/v1/boards", (c) => c.listBoards()],
     ["GET /api/v1/boards/b", (c) => c.getBoard("b")],
-    ["GET /api/v1/boards/b/tasks?limit=200", (c) => c.listTasks("b", 200)],
+    ["GET /api/v1/boards/b/tasks?limit=200&include_terminal=true", (c) => c.listTasks("b", 200)],
     ["GET /api/v1/boards/b/tasks/search?q=q&limit=200", (c) => c.searchTasks("b", "q")],
     ["GET /api/v1/boards/b/documents/search?q=q&limit=50", (c) => c.searchDocuments("b", "q")], // the doc search box (LIA-694)
     ["POST /api/v1/boards/b/documents", (c) => c.createDocument("b", { title: "t", body: "b" })],
