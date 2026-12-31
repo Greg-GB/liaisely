@@ -377,31 +377,32 @@ func TestPollerSweepNoURLUsesConfiguredRepo(t *testing.T) {
 	}
 }
 
-// A URL that is not a github.com PR URL is a data anomaly: the
-// configured repo stands (the no-URL law extended), and the anomaly is
-// logged — the row keeps being observed, never silently blind.
-func TestPollerSweepUnparseableURLFallsBack(t *testing.T) {
+// A foreign forge's URL is that forge's ref (the forge law, LIA-1449):
+// the configured repo must NOT answer for it — PR numbering is
+// per-forge, so a same-numbered GitHub PR would misreport against the
+// row (the LIA-1443 shape: a mirror PR observed as GitHub's same-
+// numbered PR). The skip is named (the resolveRepo warn log), never
+// silent. The gitlab merge_requests shape stands for ANY non-github.com
+// host naming a repo. URLs that name NO repo still fall through (the
+// no-URL law — the repo_test.go table pins that face).
+func TestPollerSweepForeignForgeURLSkipped(t *testing.T) {
 	e := newPenvBase(t)
 	e.patchArtifactURL(t, "42", "https://gitlab.com/acme/bbb/-/merge_requests/42")
 
 	var hits atomic.Int64
 	e.attachWith(t, "acme/aaa", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/acme/aaa/pulls/42" {
-			t.Errorf("unexpected path %q", r.URL.Path)
-		}
-		hits.Add(1)
+		hits.Add(1) // any query at all is the failure: the foreign ref must never reach GitHub
 		w.WriteHeader(http.StatusOK)
 		io.WriteString(w, openBody)
 	})
 
 	e.p.sweep(e.ctx)
 
-	rows := e.facts(t)
-	if len(rows) != 1 || rows[0].State != model.PRStateOpen {
-		t.Fatalf("facts: %+v", rows)
+	if hits.Load() != 0 {
+		t.Fatalf("hits = %d, want 0 (a foreign forge's ref must never query the configured repo)", hits.Load())
 	}
-	if hits.Load() != 1 {
-		t.Fatalf("configured repo reads = %d, want 1", hits.Load())
+	if rows := e.facts(t); len(rows) != 0 {
+		t.Fatalf("facts = %d rows, want 0 (the skip is by design — no observation, error or state)", len(rows))
 	}
 }
 

@@ -12,6 +12,19 @@
 // every historical row and unset board carries, byte-for-byte the
 // pre-cross-repo behavior — never an error class, never a silent skip.
 //
+// The forge law sits ABOVE the precedence chain: the
+// poller's client speaks GitHub's API, so an artifact URL naming a
+// repo on ANOTHER host (the deployment's Gitea mirrors, a GitHub
+// Enterprise, an ssh remote off github.com) is that forge's ref — and
+// PR numbering is per-forge: the same number on GitHub is a DIFFERENT
+// PR. Such a ref is skipped (named on the log, never silent), never
+// re-interpreted against GitHub through the fall-through — the
+// per-forge collision would report a same-numbered GitHub PR's facts
+// against the row (the evidence: a Gitea mirror PR observed
+// as GitHub's PR #1, "merged" 18 days before it existed). Observing
+// the foreign forge itself (Gitea reads) is the follow-up: the
+// artifact ref stays numeric, the URL disambiguates the forge.
+//
 // The chain is read LIVE per observation (the binding rides the
 // sweep's ref read, a join to boards): repointing a board needs no
 // restart, and a board that binds nothing reads exactly the old shape.
@@ -69,21 +82,88 @@ func repoFromURL(raw string) (repo string, num int, ok bool) {
 // from the artifact ref is a data anomaly — the ref is the fact's
 // identity (the engine validates it on write) and stands; the anomaly is
 // logged for the operator, once per occurrence.
-func resolveRepo(configured string, r store.PRArtifactRef, log *slog.Logger) string {
+//
+// The forge law answers FIRST: a URL naming a repo on a
+// non-GitHub host is that forge's ref — foreign=true marks it and the
+// repo is empty. The caller SKIPS the observation (no GET, no report,
+// no policy act, no interval steer — nothing was read, nothing failed):
+// PR numbering is per-forge, so re-interpreting the foreign number on
+// GitHub (the fall-through) reports a same-numbered GitHub PR's facts
+// against the row. The skip is named on the log, never silent.
+func resolveRepo(configured string, r store.PRArtifactRef, log *slog.Logger) (repo string, foreign bool) {
 	if r.URL != "" {
-		repo, num, ok := repoFromURL(r.URL)
-		if ok {
+		if host, path, ok := urlHostPath(r.URL); ok && !isGitHubForge(host) && namesRepoPath(path) {
+			log.Warn("github poller: artifact url names a foreign forge — observation skipped (pr numbering is per-forge)",
+				"board", r.Board, "task", r.Task, "pr", r.PR, "host", host)
+			return "", true
+		}
+		if repo, num, ok := repoFromURL(r.URL); ok {
 			if strconv.Itoa(num) != r.PR {
 				log.Warn("github poller: artifact url pr number differs from the ref — the ref is the fact identity",
 					"board", r.Board, "task", r.Task, "ref", r.PR, "url-repo", repo, "url-pr", num)
 			}
-			return repo
+			return repo, false
 		}
 		log.Warn("github poller: artifact url is not a github pr url — falling through to the board binding / configured repo",
 			"board", r.Board, "task", r.Task, "pr", r.PR)
 	}
 	if r.BoardRepo != "" {
-		return r.BoardRepo
+		return r.BoardRepo, false
 	}
-	return configured
+	return configured, false
+}
+
+// urlHostPath splits a git remote URL into (host, path) for the two
+// shapes this package's URL law already names: http(s) URLs and
+// scp-like ssh (git@host:path — the originMatchesRepo form). ok=false
+// for anything else (an unparseable URL, no host, or the ssh:// form
+// with a port — the fall-through law's domain). The host is
+// lowercased: a forge comparison must not hinge on case.
+func urlHostPath(raw string) (host, path string, ok bool) {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return "", "", false
+	}
+	if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+		p, err := url.Parse(u)
+		if err != nil || p.Hostname() == "" {
+			return "", "", false
+		}
+		return strings.ToLower(p.Hostname()), p.Path, true
+	}
+	// scp-like ssh: git@host:path — the colon form; no slash before
+	// the colon (a user@host carrying a port would have one; the
+	// ssh:// form falls through, as today).
+	if i := strings.LastIndex(u, ":"); i >= 0 && !strings.Contains(u[:i], "/") {
+		hostPart := u[:i]
+		if at := strings.LastIndex(hostPart, "@"); at >= 0 {
+			hostPart = hostPart[at+1:]
+		}
+		if hostPart == "" || u[i+1:] == "" {
+			return "", "", false
+		}
+		return strings.ToLower(hostPart), u[i+1:], true
+	}
+	return "", "", false
+}
+
+// isGitHubForge reports whether a host is the poller's forge — the two
+// github.com shapes repoFromURL names, case-insensitive (GitHub's
+// owner/repo are, and so is the host).
+func isGitHubForge(host string) bool {
+	return host == "github.com" || host == "www.github.com"
+}
+
+// namesRepoPath reports whether a URL path names an owner/repo shape:
+// at least two non-empty segments (the repo root or a PR path under
+// it). A foreign URL naming NO repo shape (a bare host, a one-segment
+// path) is not a forge identity — the fall-through law stands for it.
+func namesRepoPath(path string) bool {
+	segments := 0
+	for _, s := range strings.Split(strings.Trim(path, "/"), "/") {
+		if s != "" {
+			segments++
+		}
+	}
+	return segments >= 2
 }

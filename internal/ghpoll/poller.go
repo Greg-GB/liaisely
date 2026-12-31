@@ -541,7 +541,15 @@ func (p *Poller) check(ctx context.Context, r store.PRArtifactRef) {
 		p.log.Warn("github poller: non-numeric pr ref", "board", r.Board, "task", r.Task, "ref", r.PR)
 		return
 	}
-	repo := resolveRepo(p.repo, r, p.log)
+	repo, foreign := resolveRepo(p.repo, r, p.log)
+	if foreign {
+		// The collision law: the ref lives on the URL's
+		// forge and the client speaks GitHub's — a foreign forge's ref
+		// is skipped by design. No GET, no report (error or state), no
+		// policy act, no interval steer: nothing was read, nothing
+		// failed. The skip is named on the resolveRepo log line.
+		return
+	}
 	pr, rate, err := p.client.GetPull(ctx, repo, ref)
 	if err != nil {
 		pe := IsPollError(err)
