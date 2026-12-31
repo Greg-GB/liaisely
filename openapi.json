@@ -4024,6 +4024,28 @@
           }
         }
       },
+      "EvidenceEntry": {
+        "type": "object",
+        "description": "One structured done-evidence entry: a closed-vocabulary status plus the evidence text as written (the criterion and, when the agent writes one, the why - the engine does not split them; the reviewer reads both).",
+        "required": [
+          "status",
+          "text"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "met",
+              "not-met"
+            ],
+            "description": "The entry's status (the closed vocabulary - the shape law; the engine validates it at parse time, so a stored entry always carries a legal status)."
+          },
+          "text": {
+            "type": "string",
+            "description": "The evidence text as written: the criterion and, when the agent writes one, the why (non-empty; the engine does not split them - the reviewer reads both)."
+          }
+        }
+      },
       "Task": {
         "type": "object",
         "description": "A board task. Timestamps are UTC RFC3339. `version` is the optimistic-concurrency token (bumped on every mutation).",
@@ -4188,6 +4210,13 @@
             "type": "number",
             "nullable": true,
             "description": "The agent's cost report for the row, in the board's reporting unit (the unit the workflow's attention.cost_bound setting is expressed in); null/absent while unreported. Arrives on the done or handover NOTE's pinned `cost:` field (the note is the evidence surface - one law, quickstart); the value is the row's cost SO FAR (cumulative - a later report overwrites). Engine-written from the note; the patch surface never carries it."
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceEntry"
+            },
+            "description": "The structured done-evidence (the note is the evidence surface - one law, quickstart): the closing note's pinned `evidence:` lines, one per entry (`evidence: met — <text>` / `evidence: not-met — <text>`, the separator is the em dash character), parsed and shape-checked once at the move. The engine checks the SHAPE (a legal status, the separator, non-empty text), never the TRUTH - the reviewer still judges. A malformed line never refuses the move (evidence is data, not a gate): it is flagged (a board comment names it) and not stored. Engine-written from the note; the patch surface never carries it. Null/absent while unreported; omitted from the JSON when nil."
           },
           "ordered": {
             "type": "boolean",

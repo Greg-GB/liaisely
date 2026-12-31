@@ -330,6 +330,23 @@ W2 = W1 plus `review.gated_by: reviewer`:
   the value rides the row's `cost` field, the attention sweep's
   cost-bound mark, and the board's stats rollup while the board's cost
   bound is set.
+- **The structured done-evidence** (optional): the closing note may
+  carry evidence lines, one per entry, each line exactly
+  `evidence: <status> — <text>` with the status from the closed
+  vocabulary (`met` | `not-met`): the text is the criterion and, when
+  the agent writes one, the why as one string (the engine does not
+  split them). The engine checks the SHAPE (a legal status token, the
+  em-dash separator, non-empty text), never the TRUTH — the reviewer
+  still judges whether the evidence addresses the row's acceptance
+  criteria. Well-formed lines are stored structured on the row's
+  `evidence` field (the pinned-note-field pattern the `cost:` report
+  carries — one law: the note is the evidence surface); a malformed
+  line never refuses the move (evidence is data, not a gate — the
+  cost precedent): the move lands and one board comment on the row
+  names the offending lines. The surface is the terminal move's note
+  only (the handover note is not an evidence surface — the evidence
+  belongs to the end verdict). A note without evidence lines reports
+  nothing (the pre-feature world, byte-for-byte).
 - **Reflexes** run in the same transaction as the move that triggers them:
   finishing a task releases its blocked dependents from the start role
   (`backlog → ready`, event actor `board`, `reflex: "board"`).

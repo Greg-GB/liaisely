@@ -93,6 +93,8 @@ func checkEnum(t *testing.T, where string, specVals, goVals []string) {
 //     the highest-drift surface: every new engine event is a new kind)
 //   - Step.state <-> the model.StepState* constants (the checklist's
 //     closed state vocabulary — the steps feature, PR 1)
+//   - EvidenceEntry.status <-> the model.EvidenceStatus* constants (the
+//     structured done-evidence's closed status vocabulary — met | not-met)
 func TestOpenAPIConstants(t *testing.T) {
 	checkEnum(t, "HealthCheck.name", specEnum(t, "HealthCheck", "name"), []string{
 		string(model.HealthCheckDBIntegrity),
@@ -188,5 +190,14 @@ func TestOpenAPIConstants(t *testing.T) {
 		model.StepStatePending,
 		model.StepStateDone,
 		model.StepStateCancelled,
+	})
+
+	// The structured done-evidence's status vocabulary (the evidence
+	// feature): the same two-direction law — a status the engine knows
+	// must be in the spec's enum, and a spec value the engine cannot
+	// emit is refused.
+	checkEnum(t, "EvidenceEntry.status", specEnum(t, "EvidenceEntry", "status"), []string{
+		model.EvidenceStatusMet,
+		model.EvidenceStatusNotMet,
 	})
 }

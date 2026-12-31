@@ -901,10 +901,28 @@ func (c *Core) moveTaskTx(ctx context.Context, tx *sql.Tx, b *store.BoardRow, wf
 	// the row's cost SO FAR (cumulative — a later report
 	// overwrites). A non-terminal move never reports (done and
 	// handover are the two report surfaces).
+	//
+	// The structured done-evidence rides the SAME hook (the note is
+	// the evidence surface — one law): the note's pinned
+	// `evidence:` lines are parsed once here — well-formed lines are
+	// stored structured (in note order); malformed attempts are
+	// collected for the flag the move posts after it lands
+	// (flag-not-refuse: evidence is data, not a gate — the move is
+	// never refused over an evidence line). The handover note is NOT
+	// an evidence surface: the evidence belongs to the end verdict
+	// (the successor reports at done — the cumulative law the cost
+	// report carries).
+	var evidenceMalformed []string
 	if pm.patch.Status != t.Status {
 		if toSt, ok := wf.Status(pm.patch.Status); ok && toSt.Role == model.RoleEnd && note != "" {
 			if cost, reported := parseCostNote(note); reported {
 				pm.patch.Cost = &cost
+			}
+			if entries, malformed := parseEvidenceNote(note); len(entries) > 0 || len(malformed) > 0 {
+				if len(entries) > 0 {
+					pm.patch.Evidence = &entries
+				}
+				evidenceMalformed = malformed
 			}
 		}
 	}
@@ -927,6 +945,27 @@ func (c *Core) moveTaskTx(ctx context.Context, tx *sql.Tx, b *store.BoardRow, wf
 	}
 	if pm.reflexSeq > 0 {
 		*seqs = append(*seqs, pm.reflexSeq)
+	}
+	// The evidence flag (flag-not-refuse): the move has landed; a
+	// note that carried malformed evidence attempts gets ONE
+	// board-actor comment naming them on the row's thread (the
+	// audit surface — no mention: the flag is for the reviewer and
+	// owner reading the row, not a wake). Same transaction: the
+	// flag and the move are atomic — the flag never outlives the
+	// move it flags.
+	if len(evidenceMalformed) > 0 {
+		id, err := store.AddComment(ctx, tx, t.ID, boardActor, evidenceFlagBody(evidenceMalformed), "", now)
+		if err != nil {
+			return nil, err
+		}
+		cseq, err := c.appendEventTx(ctx, tx, b, t.ID, string(model.EventCommented), boardActor,
+			map[string]any{"comment_id": id}, now)
+		if err != nil {
+			return nil, err
+		}
+		if cseq > 0 {
+			*seqs = append(*seqs, cseq)
+		}
 	}
 	if pm.patch.Status != t.Status {
 		if toSt, _ := wf.Status(pm.patch.Status); toSt.Role == model.RoleEnd {

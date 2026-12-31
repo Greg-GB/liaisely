@@ -101,6 +101,16 @@ type TaskRow struct {
 	// the row's cost SO FAR (cumulative — a later report overwrites).
 	// Engine-written from the note, never agent-patched.
 	Cost *float64
+	// Evidence — the structured done-evidence (the evidence feature):
+	// the closing note's pinned `evidence:` lines, parsed and
+	// shape-checked once at the move (the pinned-note-field pattern
+	// extended to acceptance criteria — the `cost:` report the
+	// precedent). nil = absent (a pre-v42 row reads as absent by
+	// construction); engine-written from the note, never agent-patched.
+	// A malformed evidence line never refuses the move (flag-not-refuse):
+	// it is flagged and not stored, so a stored entry always carries a
+	// legal status and non-empty text (the shape invariant).
+	Evidence []model.EvidenceEntry
 	// Recurrence — the engine-native recurrence declaration (LIA-452),
 	// stored as the JSON text as created (creation-time-only, immutable
 	// after); nil = no declaration = today's row by construction.
@@ -122,7 +132,8 @@ const taskCols = `id, board, key, title, description, status, priority, assignee
 	blocked_status, blocked_reason, created_by, updated_by, a2a_id, created_at,
 	updated_at, version, attention_reason, attention_since, awaiting_merge_since,
 	last_gate_refusal, due, ordered, cost, recurrence_json, recurrence_runs,
-	recurrence_next_due, risk, review_decision_json, steps_json, working_memory`
+	recurrence_next_due, risk, review_decision_json, steps_json, working_memory,
+	evidence_json`
 
 func scanTask(s scanner) (*TaskRow, error) {
 	var t TaskRow
@@ -151,13 +162,14 @@ func scanTask(s scanner) (*TaskRow, error) {
 		risk             string
 		stepsJSON        string
 		workingMemory    sql.NullString
+		evidenceJSON     sql.NullString
 	)
 	err := s.Scan(&t.ID, &t.Board, &t.Key, &t.Title, &t.Description, &t.Status,
 		&t.Priority, &t.Assignee, &t.Reviewer, &labels, &artifacts, &paths, &parentID,
 		&claimEx, &blockedSt, &blockedRsn, &t.CreatedBy, &t.UpdatedBy, &a2aID,
 		&createdAt, &updatedAt, &t.Version, &attentionRsn, &attentionSnce,
 		&awaitingMergeSnc, &lastGateRfsn, &due, &ordered, &cost, &recurrenceJSON,
-		&recurrenceRuns, &recurrenceNext, &risk, &reviewDecision, &stepsJSON, &workingMemory)
+		&recurrenceRuns, &recurrenceNext, &risk, &reviewDecision, &stepsJSON, &workingMemory, &evidenceJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -195,6 +207,12 @@ func scanTask(s scanner) (*TaskRow, error) {
 		return nil, fmt.Errorf("task %d steps: %w", t.ID, err)
 	}
 	t.WorkingMemory = nullStr(workingMemory)
+	if evidenceJSON.Valid {
+		t.Evidence, err = decodeJSONEvidence(evidenceJSON.String)
+		if err != nil {
+			return nil, fmt.Errorf("task %d evidence: %w", t.ID, err)
+		}
+	}
 	if t.CreatedAt, err = parseText(createdAt); err != nil {
 		return nil, err
 	}
@@ -674,9 +692,14 @@ type StatusPatch struct {
 	// Cost — the cost report (LIA-445): the done/handover note's pinned
 	// `cost:` field, applied in the same write transaction; nil leaves
 	// it untouched (a report only ever overwrites — the cumulative law).
-	Cost  *float64
-	Actor string
-	Now   time.Time
+	Cost *float64
+	// Evidence — the structured done-evidence (the evidence feature):
+	// the closing note's parsed `evidence:` lines, applied in the same
+	// write transaction; nil leaves it untouched (a report only ever
+	// overwrites — the cumulative law the cost report carries).
+	Evidence *[]model.EvidenceEntry
+	Actor    string
+	Now      time.Time
 }
 
 // UpdateStatus applies the patch and bumps version + updated_at.
@@ -747,6 +770,15 @@ func UpdateStatus(ctx context.Context, tx *sql.Tx, id int64, p StatusPatch) erro
 	}
 	if p.Cost != nil {
 		if _, err := tx.ExecContext(ctx, "UPDATE tasks SET cost = ? WHERE id = ?", *p.Cost, id); err != nil {
+			return err
+		}
+	}
+	if p.Evidence != nil {
+		evidenceJSON, err := encodeJSON(*p.Evidence)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE tasks SET evidence_json = ? WHERE id = ?", evidenceJSON, id); err != nil {
 			return err
 		}
 	}
