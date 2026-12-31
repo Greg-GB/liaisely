@@ -717,7 +717,7 @@ export default function (pi: ExtensionAPI) {
     name: "liaisely_task",
     label: "Board: Task",
     description:
-      "Read a task (key) — returns the task plus its last 20 comments and last 20 events, the resume context; or list tasks (status/assignee/label filters, cursor pagination). The default list read is open-only — terminal (done/cancelled) rows are excluded; include_terminal=true returns all rows.",
+      "Read a task (key) — returns the task plus its last 20 comments, the resume context (the full thread pages through liaisely_comments; the event stream is liaisely_wait); or list tasks (status/assignee/label filters, cursor pagination). The default list read is open-only — terminal (done/cancelled) rows are excluded; include_terminal=true returns all rows.",
     parameters: Type.Object({
       board: boardParam,
       key: Type.Optional(Type.String({ description: "Task key to read (e.g. LIA-42); omit to list" })),
@@ -739,7 +739,19 @@ export default function (pi: ExtensionAPI) {
           undefined,
           signal,
         );
-        return textResult(compactJson(data, 12000), { data });
+        // The resume context is task + thread: the REST getTask face serves
+        // the slim row (the engine computes the full pack but writes only the
+        // task), so the last-20 comments ride a second read of the comments
+        // endpoint — the same page the full-thread tool pages (newest first).
+        const commentsPage = (await call(
+          cfg,
+          "GET",
+          boardPath(board) + `/tasks/${encodeURIComponent(params.key)}/comments?limit=20`,
+          undefined,
+          signal,
+        )) as { items?: unknown[] } | null;
+        const pack = { task: data, comments: commentsPage?.items ?? [] };
+        return textResult(compactJson(pack, 12000), { data: pack });
       }
       const qs = new URLSearchParams();
       if (params.status) qs.set("status", params.status);
@@ -814,6 +826,117 @@ export default function (pi: ExtensionAPI) {
     },
     renderResult(result, _opts, theme) {
       return new Text(theme.fg("success", String((result.content[0] as { text?: string })?.text ?? "")), 0, 0);
+    },
+  });
+
+  // The read surface for comment threads: a comment body reaches an agent
+  // only through this read (or a wake that carries it), so the thread must
+  // be pageable from the extension. The engine's comments endpoint already
+  // serves it — newest first, integer-offset cursor — this tool is the face.
+  pi.registerTool({
+    name: "liaisely_comments",
+    label: "Board: Comments",
+    description:
+      "Read a task's comment thread: one page, newest first (the latest comment leads). Page law (the engine's): default 50, max 200 per page; cursor is the integer offset from next_cursor (non-negative) — pass it to read the next page. The task read carries only the last 20; this tool pages the full thread. Each item: {id, comment_seq, task, author, body, at?, created_at}.",
+    parameters: Type.Object({
+      board: boardParam,
+      key: Type.String({ description: "Task key to read the thread of (the key from a list read)" }),
+      limit: Type.Optional(Type.Number({ description: "Page size (default 50, max 200)" })),
+      cursor: Type.Optional(Type.String({ description: "Page cursor from next_cursor (integer offset)" })),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      const qs = new URLSearchParams();
+      if (params.limit !== undefined) qs.set("limit", String(params.limit));
+      if (params.cursor) qs.set("cursor", params.cursor);
+      const q = qs.toString();
+      const data = await call(
+        cfg,
+        "GET",
+        boardPath(board) + `/tasks/${encodeURIComponent(params.key)}/comments${q ? `?${q}` : ""}`,
+        undefined,
+        signal,
+      );
+      return textResult(compactJson(data, 12000), { data });
+    },
+
+    renderCall(args, theme) {
+      const a = args as { key?: string; cursor?: string };
+      return new Text(
+        theme.fg("toolTitle", "board comments") + theme.fg("accent", ` ${a.key ?? ""}`) + (a.cursor ? theme.fg("muted", ` @${a.cursor}`) : ""),
+        0,
+        0,
+      );
+    },
+    renderResult(_result, _opts, theme) {
+      return new Text(theme.fg("muted", "comments read"), 0, 0);
+    },
+  });
+
+  // The read surface for board documents: list + fetch. Creation/update
+  // stay on the engine's write face — the extension reads. The engine
+  // enforces the pinned-document law on the read (a stored sha that no
+  // longer matches the body is a named sha-mismatch refusal, never a
+  // silent serve).
+  pi.registerTool({
+    name: "liaisely_doc",
+    label: "Board: Doc",
+    description:
+      "Read board documents: omit dockey to list (creation order, newest last; default 50, max 200 per page; cursor is the integer offset from next_cursor); pass dockey to fetch one document — title, body, sha, labels, and revisions. A board doc read needs no wake that carries the body — this is the read path.",
+    parameters: Type.Object({
+      board: boardParam,
+      dockey: Type.Optional(Type.String({ description: "Document key to fetch (from a list read); omit to list documents" })),
+      limit: Type.Optional(Type.Number({ description: "List page size (default 50, max 200)" })),
+      cursor: Type.Optional(Type.String({ description: "List page cursor from next_cursor (integer offset)" })),
+    }),
+
+    async execute(_id, params, signal) {
+      const board = await getBoard(params.board);
+      if (params.dockey) {
+        const data = await call(
+          cfg,
+          "GET",
+          boardPath(board) + `/documents/${encodeURIComponent(params.dockey)}`,
+          undefined,
+          signal,
+        );
+        return textResult(compactJson(data, 12000), { data });
+      }
+      const qs = new URLSearchParams();
+      if (params.limit !== undefined) qs.set("limit", String(params.limit));
+      if (params.cursor) qs.set("cursor", params.cursor);
+      const q = qs.toString();
+      const data = (await call(
+        cfg,
+        "GET",
+        boardPath(board) + `/documents${q ? `?${q}` : ""}`,
+        undefined,
+        signal,
+      )) as { items?: Array<Record<string, unknown>>; next_cursor?: string | null };
+      const items = data.items ?? [];
+      if (items.length === 0) return textResult("No documents.", { count: 0 });
+      const text =
+        items
+          .map((d) => {
+            const labels = Array.isArray(d.labels) && d.labels.length ? ` [${(d.labels as string[]).join(", ")}]` : "";
+            return `${String(d.key ?? "")}  ${String(d.title ?? "")}  (${String(d.owner ?? "?")}, v${String(d.version ?? "?")})${labels}`;
+          })
+          .join("\n") + (data.next_cursor ? `\nnext_cursor: ${data.next_cursor}` : "");
+      return textResult(text, { count: items.length, next_cursor: data.next_cursor ?? null });
+    },
+
+    renderCall(args, theme) {
+      const a = args as { dockey?: string };
+      return new Text(
+        theme.fg("toolTitle", "board doc") + theme.fg("accent", a.dockey ? ` ${a.dockey}` : " (list)"),
+        0,
+        0,
+      );
+    },
+    renderResult(result, _opts, theme) {
+      const n = (result.details as { count?: number })?.count;
+      return new Text(theme.fg("muted", n !== undefined ? `${n} doc(s)` : "read"), 0, 0);
     },
   });
 

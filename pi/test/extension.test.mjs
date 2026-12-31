@@ -3,10 +3,11 @@
 // Three layers, mirroring the hermes suite's "real scratch board" pattern:
 //   1. the config resolver (pure): fail-closed per missing key, the config
 //      file, env-over-file precedence, bad JSON, unreadable token file
-//   2. tool registration: all 19 tools, render smoke
+//   2. tool registration: all 21 tools, render smoke
 //   3. the live work loop: a temp DB, `liaisely serve` on loopback with a
 //      throwaway token — single-board auto-resolve, create -> ready ->
 //      claim -> comment -> patch -> block -> unblock -> done -> verify,
+//      comment-thread + board-doc reads (paging law + doc list/fetch),
 //      who/wait/attention/summary, board + workflow reads, and the
 //      multi-board ambiguity refusal
 //
@@ -28,6 +29,15 @@ function check(name, cond, detail = "") {
   else {
     failures++;
     console.error(`FAIL ${name}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+
+/** Parse tool text as JSON, falling back to {} — a failed parse fails the check, never crashes the suite. */
+function safeJson(text) {
+  try {
+    return JSON.parse(text ?? "");
+  } catch {
+    return {};
   }
 }
 
@@ -277,14 +287,14 @@ const { resolveConfig, parseWatchFlag, parseWakeFilter } = jiti(path.resolve(her
     "liaisely_claim", "liaisely_done", "liaisely_move", "liaisely_release",
     "liaisely_patch", "liaisely_block", "liaisely_unblock",
     "liaisely_approve", "liaisely_reject", "liaisely_task", "liaisely_comment",
-    "liaisely_pr_report",
+    "liaisely_comments", "liaisely_doc", "liaisely_pr_report",
     "liaisely_wait", "liaisely_who", "liaisely_attention", "liaisely_summary",
     "liaisely_board", "liaisely_workflow",
     "liaisely_create",
   ];
   check(
-    `registration: all 19 tools (${names.length} found)`,
-    names.length === 19 && expected.every((n) => names.includes(n)),
+    `registration: all 21 tools (${names.length} found)`,
+    names.length === 21 && expected.every((n) => names.includes(n)),
     names.join(","),
   );
 }
@@ -375,6 +385,47 @@ const { resolveConfig, parseWatchFlag, parseWakeFilter } = jiti(path.resolve(her
     const commented = runDrive(work, "liaisely_comment", { key, body: "working on it (test)" });
     check("work loop: comment", commented.out?.ok === true, commented.out?.error ?? commented.raw);
 
+    // The read surface (comment threads): the task read merges the last-20
+    // comments (the resume context its description promises), and
+    // liaisely_comments serves the thread with the engine's page law.
+    const taskThread = runDrive(work, "liaisely_task", { key });
+    check(
+      "read surface: task read merges the comment thread (resume context)",
+      taskThread.out?.ok === true && /working on it \(test\)/.test(taskThread.out?.text ?? ""),
+      taskThread.out?.error ?? taskThread.out?.text,
+    );
+    const threadRead = runDrive(work, "liaisely_comments", { key });
+    check(
+      "read surface: liaisely_comments returns the thread",
+      threadRead.out?.ok === true && /working on it \(test\)/.test(threadRead.out?.text ?? ""),
+      threadRead.out?.error ?? threadRead.out?.text,
+    );
+
+    // Paging law (newest first, integer-offset cursor): two more comments
+    // make the thread pageable; limit=2 reads the newest page and the
+    // cursor read returns the rest.
+    runDrive(work, "liaisely_comment", { key, body: "paging: second" });
+    runDrive(work, "liaisely_comment", { key, body: "paging: first" });
+    const page1 = runDrive(work, "liaisely_comments", { key, limit: 2 });
+    const p1 = safeJson(page1.out?.text);
+    check(
+      "read surface: comments page 1 is newest-first with a cursor",
+      page1.out?.ok === true &&
+        p1.items?.[0]?.body === "paging: first" &&
+        p1.items?.[1]?.body === "paging: second" &&
+        p1.next_cursor != null,
+      page1.out?.error ?? page1.out?.text,
+    );
+    const page2 = runDrive(work, "liaisely_comments", { key, limit: 2, cursor: p1.next_cursor });
+    const p2 = safeJson(page2.out?.text);
+    check(
+      "read surface: the cursor read returns the next page (offset law)",
+      page2.out?.ok === true &&
+        p2.items?.[0]?.body === "working on it (test)" &&
+        !/paging: first/.test(page2.out?.text ?? ""),
+      page2.out?.error ?? page2.out?.text,
+    );
+
     // The patch surface: the review-submission shape (the kind-pr artifact
     // wire + the label) lands as a wholesale field replace.
     const patched = runDrive(work, "liaisely_patch", {
@@ -426,6 +477,38 @@ const { resolveConfig, parseWatchFlag, parseWakeFilter } = jiti(path.resolve(her
       boardRead.out?.ok === true && /"statuses"/.test(boardRead.out?.text ?? ""),
       boardRead.out?.error ?? boardRead.out?.text,
     );
+
+    // The read surface (board documents): a doc is created REST-direct
+    // (doc creation stays on the engine's write face — the extension
+    // reads), then read back through liaisely_doc: list + fetch. Hygiene:
+    // loopback + throwaway fixture values only.
+    {
+      const boardsRes = await fetch(`${url}/api/v1/boards`, { headers: { Authorization: `Bearer ${personal}` } });
+      const boardsJson = await boardsRes.json().catch(() => ({}));
+      const boardKey = boardsJson.items?.[0]?.key ?? "";
+      const docRes = await fetch(`${url}/api/v1/boards/${encodeURIComponent(boardKey)}/documents`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${personal}` },
+        body: JSON.stringify({ title: "scratch: charter doc", body: "The scratch charter body (fixture)." }),
+      });
+      const docJson = await docRes.json().catch(() => ({}));
+      const dockey = docJson.document?.key ?? "";
+      check("read surface: scratch doc created (REST-direct fixture)", docRes.ok && Boolean(dockey), `status=${docRes.status}`);
+      const docList = runDrive(work, "liaisely_doc", {});
+      check(
+        "read surface: liaisely_doc lists documents",
+        docList.out?.ok === true && /scratch: charter doc/.test(docList.out?.text ?? ""),
+        docList.out?.error ?? docList.out?.text,
+      );
+      const docGet = runDrive(work, "liaisely_doc", { dockey });
+      check(
+        "read surface: liaisely_doc fetches one doc (body + sha)",
+        docGet.out?.ok === true &&
+          /scratch charter body/.test(docGet.out?.text ?? "") &&
+          /"sha"/.test(docGet.out?.text ?? ""),
+        docGet.out?.error ?? docGet.out?.text,
+      );
+    }
 
     const wfGet = runDrive(work, "liaisely_workflow", {});
     const wf = wfGet.out?.details?.workflow;

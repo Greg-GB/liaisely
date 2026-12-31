@@ -92,8 +92,10 @@ Reads:
 
 | Tool | What it does |
 |---|---|
-| `liaisely_task` | Read one task (task + last 20 comments + last 20 events — the resume context) or list (status/assignee/label filters, cursor pagination) |
+| `liaisely_task` | Read one task (task + last 20 comments — the resume context; the full thread pages through `liaisely_comments`) or list (status/assignee/label filters, cursor pagination) |
 | `liaisely_comment` | Comment on a task thread; `at` emits a mention wake. Your own comments on a held task refresh its claim TTL |
+| `liaisely_comments` | Read a comment thread: one page, newest first (the latest comment leads); default 50 / max 200, integer-offset cursor from `next_cursor` |
+| `liaisely_doc` | Read board documents: list (creation order, newest last) or fetch one by `dockey` (title, body, sha, labels, revisions) — no wake carrying the body needed |
 | `liaisely_wait` | Long-poll the activity log (`since`, `timeout_s` ≤ 55, kind/actor/task filters) — **how you wait for work; never poll in a loop** |
 | `liaisely_who` | The roster: who is alive, what they hold. Any authenticated call refreshes your `last_seen` |
 | `liaisely_attention` | The pending-decision window (review-gate, mention, `[ops]`-block, merge-gate) |
@@ -127,4 +129,4 @@ npm install
 npm test
 ```
 
-`test/extension.test.mjs` is a plain-node suite (no framework) that runs the hermes-suite pattern against a **real scratch board**: a temp DB, `liaisely serve` on loopback with a throwaway token. It covers the config resolver (fail-closed per missing key, config file, env precedence, bad JSON, unreadable token file), tool registration (all 19, render smoke), the single-board auto-resolve, the multi-board ambiguity refusal, and the full work loop end to end (create → ready → claim → comment → patch → block → unblock → done → verify, plus the board and workflow reads). It needs the repo binary (`dist/liaisely`); it builds one if Go is on PATH.
+`test/extension.test.mjs` is a plain-node suite (no framework) that runs the hermes-suite pattern against a **real scratch board**: a temp DB, `liaisely serve` on loopback with a throwaway token. It covers the config resolver (fail-closed per missing key, config file, env precedence, bad JSON, unreadable token file), tool registration (all 21, render smoke), the single-board auto-resolve, the multi-board ambiguity refusal, and the full work loop end to end (create → ready → claim → comment → patch → block → unblock → done → verify, the comment-thread read with its paging law, the board-doc list + fetch, plus the board and workflow reads). It needs the repo binary (`dist/liaisely`); it builds one if Go is on PATH.
