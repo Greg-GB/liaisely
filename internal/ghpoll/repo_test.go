@@ -34,9 +34,9 @@ func TestResolveRepoForgeLaw(t *testing.T) {
 	}{
 		{"github pr url names its repo", "https://github.com/o/r/pull/5", "b/r", "o/r", false},
 		{"github www shape", "https://www.github.com/o/r/pull/5", "", "o/r", false},
-		{"gitea mirror url (the LIA-1443 shape) is foreign", "http://gitea.example.com:3000/greg/liaisely/pulls/1", "Greg-GB/liaisely", "", true},
-		{"gitea repo-root url is foreign", "http://gitea.example.com:3000/greg/liaisely", "Greg-GB/liaisely", "", true},
-		{"gitea ssh remote is foreign", "git@gitea.example.com:greg/liaisely.git", "Greg-GB/liaisely", "", true},
+		{"gitea mirror url (the LIA-1443 shape) is foreign", "http://gitea.example.com:3000/o/r/pulls/1", "Greg-GB/liaisely", "", true},
+		{"gitea repo-root url is foreign", "http://gitea.example.com:3000/o/r", "Greg-GB/liaisely", "", true},
+		{"gitea ssh remote is foreign", "git@gitea.example.com:o/r.git", "Greg-GB/liaisely", "", true},
 		{"github enterprise host is foreign (the client cannot reach it)", "https://git.example.com/o/r/pull/2", "b/r", "", true},
 		{"bare foreign host names no repo — falls through", "http://gitea.example.com:3000", "b/r", "b/r", false},
 		{"github repo-root url falls through (unchanged law)", "https://github.com/o/r", "b/r", "b/r", false},
@@ -64,7 +64,7 @@ func TestResolveRepoForgeLaw(t *testing.T) {
 // written (the skip is by design, not a failure).
 func TestForeignForgeRefSkipsObservation(t *testing.T) {
 	e := newPenvBase(t)
-	e.patchArtifactURL(t, "1", "http://gitea.example.com:3000/greg/liaisely/pulls/1")
+	e.patchArtifactURL(t, "1", "http://gitea.example.com:3000/o/r/pulls/1")
 	e.attach(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		io.WriteString(w, openBody) // a query here would be answered — the hits counter catches it
