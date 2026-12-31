@@ -20,7 +20,7 @@ import (
 
 // TestResolveRepoForgeLaw pins resolveRepo's three-way outcome over the
 // URL shapes the deployment actually carries (the LIA-1443 evidence's
-// Gitea mirror URL, the acta convention's pulls/N shape, the ssh remote
+// Gitea mirror URL, the pulls/N shape, the ssh remote
 // shape, the github.com shapes, and the unclaimed URLs the fall-through
 // law governs).
 func TestResolveRepoForgeLaw(t *testing.T) {
