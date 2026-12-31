@@ -288,6 +288,11 @@ var schemaObjects = []schemaObject{
 	// `cost:` report the precedent). JSON array of {status, text}
 	// entries; NULL = absent.
 	columnObject("tasks", "evidence_json", 42),
+	// v43 — the Gitea observation's fact-repo column (layer 2 of the
+	// forge law — pi's note 2): the observed forge's repo
+	// identity for Gitea observations; '' = unrecorded (the GitHub
+	// observations, every historical row).
+	columnObject("pr_facts", "repo", 43),
 }
 
 // verifySchemaObjects checks the manifest at version: every object

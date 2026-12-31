@@ -221,9 +221,28 @@ assignee stays in the durable event log and delivers on revival.
     "merged" 18 days before the Gitea PR existed). No GET, no fact, no
     policy act — and the merge act is GitHub-only by construction (the
     Merger writes GitHub; a foreign forge's merge endpoint is not the
-    Merger's to reach). Observing the foreign forge itself (Gitea reads)
-    is the follow-up: the artifact ref stays numeric, the URL
-    disambiguates the forge.
+    Merger's to reach). Observing the foreign forge itself is the next
+    clause: the artifact ref stays numeric, the URL disambiguates the
+    forge.
+  - **The Gitea observation (layer 2 — BUILT):** the
+    follow-up above landed on the host->forge RESOLUTION boundary (pi's
+    design read on the forge-law thread): a foreign-forge ref is
+    observed through the Gitea read client ONLY when its URL's
+    host(:port) names the configured Gitea endpoint
+    (`LIAISELY_GITEA_URL` + `LIAISELY_GITEA_TOKEN`, all-or-nothing, the
+    token READ-ONLY by law — the observation client has no write
+    methods). A non-matching foreign host (a random gitlab.com) stays
+    skipped — a Gitea client NEVER queries an arbitrary foreign host.
+    The fact carries the Gitea repo (the forge explicit on the fact,
+    distinguishable from a same-numbered GitHub fact — the `repo`
+    column, schema v43). The merge act NEVER rides this path
+    (Policy.consider() skips every foreign ref — GitHub-only by
+    construction), a Gitea failure steers NOTHING (the interval and the
+    liveness stamp stay the GitHub poller's), and zero Gitea config =
+    byte-for-byte the layer-1 skip. What is still NOT built:
+    forge-qualified artifact refs (a schema change — revisit if forges
+    multiply), the Gitea check-run and diff halves (Gitea's shapes
+    differ; the PR JSON carries neither), and any Gitea write.
   - A URL that names NO repo (a bare host, a non-PR github.com path)
     falls through to the board binding / the configured repo with a warn
     log, never a silent skip. The artifact ref is the fact's identity —

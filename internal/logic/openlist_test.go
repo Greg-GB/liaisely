@@ -36,6 +36,18 @@ func makeTerminal(t *testing.T, e *env, title string) string {
 	return key
 }
 
+// makeDone walks a task to a done (end-role) row. done RequiresNote, so the
+// move carries one; W1Default's review gate is off (GatedBy none), so no
+// approval stands between in_progress and done.
+func makeDone(t *testing.T, e *env, title string) string {
+	t.Helper()
+	key := e.add(t, title, nil).Key
+	e.move(t, key, "ready", "", "setup")
+	e.claim(t, "bob")
+	e.move(t, key, "done", "finished", "bob")
+	return key
+}
+
 // TestListTasksOpenOnly pins both directions of the LIA-1270 default on
 // the per-board list face: the all-rows read (the opt-out, and the law
 // the internal rollup reads rely on) includes the terminal row; the
@@ -90,6 +102,52 @@ func TestListTasksOpenOnlyStatusFilter(t *testing.T) {
 		if it.Status == "cancelled" || it.Status == "done" {
 			t.Errorf("open-only+status read included terminal row %s (%s)", it.Key, it.Status)
 		}
+	}
+}
+
+// TestListTasksOpenOnlyTerminalStatusFilter pins that an explicit terminal
+// status filter wins over the open-only default. Filtering by done (or
+// cancelled) under OpenOnly must return those rows, not the empty set the
+// self-contradicting "status = done AND status NOT IN (done, cancelled)"
+// query produced. The open-only default still excludes terminal rows when
+// no status filter is set.
+func TestListTasksOpenOnlyTerminalStatusFilter(t *testing.T) {
+	e := newEnv(t, model.W1Default)
+	openA := e.add(t, "open-a", nil).Key
+	e.move(t, openA, "ready", "", "setup")
+	done := makeDone(t, e, "done-row")
+	cancelled := makeTerminal(t, e, "cancelled-row")
+
+	doneRows, err := e.core.ListTasks(e.ctx(), e.board, model.TaskFilter{OpenOnly: true, Status: "done"}, 50, 0)
+	if err != nil {
+		t.Fatalf("list done: %v", err)
+	}
+	if !hasTaskKey(doneRows.Items, done) {
+		t.Errorf("status=done under OpenOnly is missing the done row %s (got %d rows)", done, len(doneRows.Items))
+	}
+	for _, it := range doneRows.Items {
+		if it.Key != done {
+			t.Errorf("status=done under OpenOnly returned non-done row %s (%s)", it.Key, it.Status)
+		}
+	}
+
+	cancelledRows, err := e.core.ListTasks(e.ctx(), e.board, model.TaskFilter{OpenOnly: true, Status: "cancelled"}, 50, 0)
+	if err != nil {
+		t.Fatalf("list cancelled: %v", err)
+	}
+	if !hasTaskKey(cancelledRows.Items, cancelled) {
+		t.Errorf("status=cancelled under OpenOnly is missing the cancelled row %s", cancelled)
+	}
+
+	openOnly, err := e.core.ListTasks(e.ctx(), e.board, model.TaskFilter{OpenOnly: true}, 50, 0)
+	if err != nil {
+		t.Fatalf("list open-only: %v", err)
+	}
+	if hasTaskKey(openOnly.Items, done) || hasTaskKey(openOnly.Items, cancelled) {
+		t.Errorf("open-only default with no status filter leaked a terminal row")
+	}
+	if !hasTaskKey(openOnly.Items, openA) {
+		t.Errorf("open-only default dropped the open row %s", openA)
 	}
 }
 

@@ -504,6 +504,47 @@ func TestResolveGitHubConfig(t *testing.T) {
 	}
 }
 
+// TestResolveGiteaConfig pins the Gitea observation knobs' law
+// (LIA-1453, LIA-1449 layer 2): both unset = OFF (the zero values — no
+// client, the layer-1 skip byte-for-byte); both set = the endpoint +
+// the read-only token (trimmed); a PARTIAL set or a malformed URL is
+// the named error (the all-or-nothing law — the app-credential
+// precedent: a partial credential can never work, and it must say so
+// at boot, never silently default).
+func TestResolveGiteaConfig(t *testing.T) {
+	cases := []struct {
+		name    string
+		url     string
+		token   string
+		wantURL string
+		wantTok string
+		wantErr bool
+	}{
+		{"unset, zero config", "", "", "", "", false},
+		{"both set", "http://gitea.example.com:3000", "ro-tok", "http://gitea.example.com:3000", "ro-tok", false},
+		{"whitespace trimmed", "  http://forge.example:3000  ", "  ro-tok  ", "http://forge.example:3000", "ro-tok", false},
+		{"whitespace-only pair is unset", "   ", "   ", "", "", false},
+		{"url only: partial set", "http://forge.example:3000", "", "", "", true},
+		{"token only: partial set", "", "ro-tok", "", "", true},
+		{"non-http scheme", "ftp://forge.example", "ro-tok", "", "", true},
+		{"no host", "http://", "ro-tok", "", "", true},
+		{"unparseable url", "http://%nope", "ro-tok", "", "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("LIAISELY_GITEA_URL", tc.url)
+			t.Setenv("LIAISELY_GITEA_TOKEN", tc.token)
+			gotURL, gotTok, err := resolveGiteaConfig()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("resolveGiteaConfig() err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err == nil && (gotURL != tc.wantURL || gotTok != tc.wantTok) {
+				t.Fatalf("resolveGiteaConfig() = (%q, %q), want (%q, %q)", gotURL, gotTok, tc.wantURL, tc.wantTok)
+			}
+		})
+	}
+}
+
 // TestUsageDocumentsGitHubCredential pins the documented env surface of
 // the serve help (this change removed LIAISELY_GITHUB_MERGE_TOKEN —
 // single-credential mode, LIA-208, is the only PAT mode): the usage

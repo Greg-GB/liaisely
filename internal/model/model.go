@@ -2159,6 +2159,12 @@ type PRFact struct {
 	LastReported time.Time  `json:"last_reported"`
 	ReportedBy   string     `json:"reported_by"`
 	ErrorClass   string     `json:"error_class,omitempty"`
+	// Repo is the observed forge's repo identity (layer 2 of the forge
+	// law): the Gitea observation path stamps the Gitea repo so the
+	// fact stays distinguishable from a same-numbered GitHub fact. ''
+	// = unrecorded (the GitHub observations, every historical row —
+	// the wire omits it, byte-for-byte).
+	Repo string `json:"repo,omitempty"`
 	// ReviewVerdict / ReviewNote (M11, LIA-128, §8): the reviewer agent's
 	// judgment (pass|fail) beside the state, with the note reference to
 	// the findings. '' while unreported; orthogonal to state — a state or error
@@ -2246,6 +2252,18 @@ type PRFactReport struct {
 	MergedAt    *time.Time `json:"merged_at,omitempty"`
 	MergeCommit string     `json:"merge_commit,omitempty"`
 	ErrorClass  string     `json:"error_class,omitempty"`
+	// Repo is the observed forge's repo identity (layer 2 of the forge
+	// law — pi's note 2 on the forge-law thread): the Gitea
+	// observation path stamps the Gitea repo (the owner/repo path) so the
+	// fact stays distinguishable from a same-numbered GitHub fact. ''
+	// = unrecorded — the GitHub observations (the single-forge
+	// construction) leave it empty and the wire omits it (omitempty:
+	// a GitHub fact's bytes are unchanged, byte-for-byte). Poller path
+	// only, the check half's law mirrored: a face path that sets it
+	// claims an observation it did not make (refused). It rides a state
+	// observation (the forge is observed WITH the state); an error
+	// observation carries no state data and preserves the stored stamp.
+	Repo string `json:"repo,omitempty"`
 	// ReviewVerdict / ReviewNote (M11, LIA-128): a review verdict is the
 	// third observation class — pass|fail plus the reference to where the
 	// findings live. Requires ReviewNote; carries no state data.

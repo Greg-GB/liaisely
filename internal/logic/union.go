@@ -92,7 +92,7 @@ func (c *Core) ListTasksUnion(ctx context.Context, caller string, f model.TaskFi
 			if err != nil {
 				return nil, model.Internalf("list %s: %v", br.Key, err)
 			}
-			fb.StatusNotIn = appendStatusNotIn(f.StatusNotIn, terminal)
+			fb.StatusNotIn = appendStatusNotIn(f.StatusNotIn, terminal, f.Status)
 		}
 		rows, err := store.ListSnapshot(ctx, c.db, br.Key, fb)
 		if err != nil {

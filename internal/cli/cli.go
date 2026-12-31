@@ -334,6 +334,18 @@ ENV
                           thread as poller-authored comments (layered
                           on the credential: no LIAISELY_GITHUB_TOKEN,
                           no surfacing)
+   LIAISELY_GITEA_URL      serve: the Gitea observation endpoint
+                          (docs/github-integration.md §6) —
+                          a foreign-forge artifact ref is observed
+                          ONLY when its host(:port) names this
+                          endpoint (host->forge resolution); set
+                          TOGETHER with LIAISELY_GITEA_TOKEN (both, or
+                          neither); layered on the credential: no
+                          LIAISELY_GITHUB_TOKEN, no poller
+   LIAISELY_GITEA_TOKEN    serve: the Gitea observation token — MUST
+                          be read-only (the observation client has no
+                          write methods; the merge act stays
+                          GitHub-only)
   LIAISELY_GITHUB_APP_ID    serve: GitHub App credential mode
                           (docs/operations.md §3) — the app's
                           client/application ID. Set TOGETHER with
@@ -670,6 +682,29 @@ func (a *App) cmdServe(args []string) int {
 		if ghCfg.Token != "" {
 			log.Info("github poller: app credential mode supersedes the static token env (LIAISELY_GITHUB_TOKEN ignored)")
 		}
+	}
+	// The Gitea observation config (layer 2 of the forge law): the
+	// host->forge RESOLUTION boundary (pi's design read on the
+	// forge-law thread) — a foreign-forge ref is observed through the Gitea
+	// client ONLY when its host(:port) names this endpoint; non-matching
+	// foreign hosts stay skipped (the layer-1 forge law). ZERO-CONFIG-
+	// OFF: both unset = no client = byte-for-byte the layer-1 skip.
+	// ALL-OR-NOTHING: a partial set is a startup failure (the
+	// app-credential precedent above — a partial credential can never
+	// work, and it must say so at boot). The token must be READ-ONLY
+	// (token law: the observation client has no write methods; the merge
+	// act stays GitHub-only — Policy.consider() skips every foreign ref;
+	// docs/operations.md). Layered on the poller's credential opt-in: no
+	// LIAISELY_GITHUB_TOKEN/APP, no poller, whatever these say (the
+	// Issues/Comments layering law).
+	giteaURL, giteaTok, giteaErr := resolveGiteaConfig()
+	if giteaErr != nil {
+		a.failf(model.CodeBadRequest, "gitea observation config: %v", giteaErr)
+		return 1
+	}
+	if giteaURL != "" {
+		ghCfg.GiteaBaseURL = giteaURL
+		ghCfg.GiteaToken = giteaTok
 	}
 	// The auto-merge policy's operator config (M11, LIA-137, design
 	// §9 — the gate law): parsed ONLY when the policy is on (a GitHub
@@ -1153,4 +1188,26 @@ func resolveGitHubConfig() ghpoll.Config {
 		cfg.Comments = true
 	}
 	return cfg
+}
+
+// resolveGiteaConfig parses the Gitea observation knobs (layer 2 of
+// the forge law): both unset = OFF (the zero values — no client, the
+// layer-1 skip byte-for-byte); both set = the endpoint + the read-only
+// token (the URL validated http(s) with a host); a PARTIAL set or a
+// malformed URL is the named error (the all-or-nothing law — the
+// app-credential precedent: a partial credential can never work, and it
+// must say so at boot, never silently default).
+func resolveGiteaConfig() (baseURL, token string, err error) {
+	baseURL = strings.TrimSpace(os.Getenv("LIAISELY_GITEA_URL"))
+	token = strings.TrimSpace(os.Getenv("LIAISELY_GITEA_TOKEN"))
+	if (baseURL == "") != (token == "") {
+		return "", "", errors.New("LIAISELY_GITEA_URL and LIAISELY_GITEA_TOKEN must be set together (partial set)")
+	}
+	if baseURL != "" {
+		u, uerr := url.Parse(baseURL)
+		if uerr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+			return "", "", errors.New("LIAISELY_GITEA_URL: not an http(s) URL with a host")
+		}
+	}
+	return baseURL, token, nil
 }

@@ -25,7 +25,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-//go:embed schema.sql schema_v2.sql schema_v3.sql schema_v4.sql schema_v5.sql schema_v6.sql schema_v7.sql schema_v8.sql schema_v9.sql schema_v10.sql schema_v11.sql schema_v12.sql schema_v13.sql schema_v14.sql schema_v15.sql schema_v16.sql schema_v17.sql schema_v18.sql schema_v19.sql schema_v20.sql schema_v21.sql schema_v22.sql schema_v23.sql schema_v24.sql schema_v25.sql schema_v26.sql schema_v27.sql schema_v28.sql schema_v29.sql schema_v30.sql schema_v31.sql schema_v32.sql schema_v33.sql schema_v34.sql schema_v35.sql schema_v36.sql schema_v37.sql schema_v38.sql schema_v39.sql schema_v40.sql schema_v41.sql schema_v42.sql
+//go:embed schema.sql schema_v2.sql schema_v3.sql schema_v4.sql schema_v5.sql schema_v6.sql schema_v7.sql schema_v8.sql schema_v9.sql schema_v10.sql schema_v11.sql schema_v12.sql schema_v13.sql schema_v14.sql schema_v15.sql schema_v16.sql schema_v17.sql schema_v18.sql schema_v19.sql schema_v20.sql schema_v21.sql schema_v22.sql schema_v23.sql schema_v24.sql schema_v25.sql schema_v26.sql schema_v27.sql schema_v28.sql schema_v29.sql schema_v30.sql schema_v31.sql schema_v32.sql schema_v33.sql schema_v34.sql schema_v35.sql schema_v36.sql schema_v37.sql schema_v38.sql schema_v39.sql schema_v40.sql schema_v41.sql schema_v42.sql schema_v43.sql
 var schemaFS embed.FS
 
 // DB wraps the SQLite handle.
@@ -45,7 +45,7 @@ type Queryer interface {
 }
 
 // SchemaVersion is the current schema version.
-const SchemaVersion = 42
+const SchemaVersion = 43
 
 // Open opens (creating if needed) the SQLite file at path with the
 // production pragmas: WAL for durable concurrent reads, busy timeout so
@@ -150,6 +150,7 @@ func (db *DB) migrations() map[int]func(context.Context, *sql.Tx) error {
 		40: db.migrateV40,
 		41: db.migrateV41,
 		42: db.migrateV42,
+		43: db.migrateV43,
 	}
 }
 
@@ -549,6 +550,15 @@ func (db *DB) migrateV41(ctx context.Context, tx *sql.Tx) error {
 // byte-for-byte today's task shape.
 func (db *DB) migrateV42(ctx context.Context, tx *sql.Tx) error {
 	return applyMigrationFile(ctx, tx, "schema_v42.sql")
+}
+
+// migrateV43 adds the Gitea observation's fact-repo column (layer 2
+// of the forge law — pi's note 2): the observed forge's repo identity
+// for Gitea observations, ” = unrecorded (the GitHub observations,
+// every historical row — byte-for-byte today's fact shape, and the
+// wire omits the field when empty).
+func (db *DB) migrateV43(ctx context.Context, tx *sql.Tx) error {
+	return applyMigrationFile(ctx, tx, "schema_v43.sql")
 }
 
 // WriteTx runs fn inside one BEGIN IMMEDIATE transaction.
