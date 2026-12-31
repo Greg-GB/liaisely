@@ -999,7 +999,16 @@ func (p *Policy) consider(ctx context.Context, r store.PRArtifactRef, pr *Pull, 
 	// repo. Every paid gate read and the merge act run against it
 	// (GateInput.Repo) — the fallbacks are the precedence chain, never
 	// a blind override.
-	repo := resolveRepo(p.repo, r, p.log)
+	repo, foreign := resolveRepo(p.repo, r, p.log)
+	if foreign {
+		// Defense in depth (the collision law): check() skips
+		// foreign refs before any observation, so the live path never
+		// reaches here with one — and the merge act is GitHub-only by
+		// construction (the Merger writes GitHub; a foreign forge's
+		// merge endpoint is not the Merger's to reach). A foreign ref
+		// evaluates nothing, merges nothing.
+		return
+	}
 	in := &GateInput{Board: r.Board, Task: r.Task, PR: r.PR, Repo: repo, Pull: pr, Log: p.log, Files: files, FilesReadErr: filesReadErr}
 	t, err := store.GetTaskByBoardKey(ctx, p.db, r.Board, r.Task)
 	if err != nil {

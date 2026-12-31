@@ -212,10 +212,22 @@ assignee stays in the durable event log and delivers on revival.
     on that board is observed against the BOARD's repo. A board that
     binds nothing reads exactly the old shape (the configured repo
     answers — every historical row's construction, byte-for-byte).
-  - A URL that is not a github.com PR URL falls through to the board
-    binding / the configured repo with a warn log, never a silent
-    skip. The artifact ref is the fact's identity — a URL number that
-    differs from the ref is logged, the ref stands.
+  - **The forge law:** a URL naming a repo on ANOTHER host
+    (the deployment's Gitea mirrors, a GitHub Enterprise, an ssh remote
+    off github.com) is that forge's ref and is SKIPPED — named on the
+    log, never silent: PR numbering is per-forge, so the fall-through
+    would report a same-numbered GitHub PR's facts against the row (the
+    evidence: a Gitea mirror PR observed as GitHub's PR #1,
+    "merged" 18 days before the Gitea PR existed). No GET, no fact, no
+    policy act — and the merge act is GitHub-only by construction (the
+    Merger writes GitHub; a foreign forge's merge endpoint is not the
+    Merger's to reach). Observing the foreign forge itself (Gitea reads)
+    is the follow-up: the artifact ref stays numeric, the URL
+    disambiguates the forge.
+  - A URL that names NO repo (a bare host, a non-PR github.com path)
+    falls through to the board binding / the configured repo with a warn
+    log, never a silent skip. The artifact ref is the fact's identity —
+    a URL number that differs from the ref is logged, the ref stands.
   - **Discovery is board-scoped with it:** auto-link lists each
     board's EFFECTIVE repo (its binding, else the configured one —
     one list GET per distinct repo) and a PR found in repo R binds

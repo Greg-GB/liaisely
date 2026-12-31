@@ -47,7 +47,10 @@ func (p *Poller) commentSweep(ctx context.Context) {
 		// The same repo resolution as the check path (URL > board
 		// binding > configured): a cross-repo artifact's comments
 		// live in the URL's repo, never the wrong one.
-		repo := resolveRepo(p.repo, r, p.log)
+		repo, foreign := resolveRepo(p.repo, r, p.log)
+		if foreign {
+			continue // the collision law: the comment endpoints are per-forge too
+		}
 		for _, endpoint := range []string{"issue", "review"} {
 			if ctx.Err() != nil {
 				return
