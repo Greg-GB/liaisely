@@ -717,7 +717,7 @@ export default function (pi: ExtensionAPI) {
     name: "liaisely_task",
     label: "Board: Task",
     description:
-      "Read a task (key) — returns the task plus its last 20 comments, the resume context (the full thread pages through liaisely_comments; the event stream is liaisely_wait); or list tasks (status/assignee/label filters, cursor pagination). The default list read is open-only — terminal (done/cancelled) rows are excluded; include_terminal=true returns all rows.",
+      "Read a task (key) — returns the task plus its last 20 comments, the resume context (the full thread pages through liaisely_comments; the event stream is liaisely_wait); or list tasks (status/assignee/label filters, cursor pagination). The default list read is open-only — terminal (done/cancelled) rows are excluded; include_terminal=true returns all rows. Key-read wire shape: text = the merged {task, comments} pack; details.data = the task row (unchanged shape), details.comments = the thread (additive), details.comments_error = a degraded-read marker.",
     parameters: Type.Object({
       board: boardParam,
       key: Type.Optional(Type.String({ description: "Task key to read (e.g. LIA-42); omit to list" })),
@@ -743,15 +743,30 @@ export default function (pi: ExtensionAPI) {
         // the slim row (the engine computes the full pack but writes only the
         // task), so the last-20 comments ride a second read of the comments
         // endpoint — the same page the full-thread tool pages (newest first).
-        const commentsPage = (await call(
-          cfg,
-          "GET",
-          boardPath(board) + `/tasks/${encodeURIComponent(params.key)}/comments?limit=20`,
-          undefined,
-          signal,
-        )) as { items?: unknown[] } | null;
-        const pack = { task: data, comments: commentsPage?.items ?? [] };
-        return textResult(compactJson(pack, 12000), { data: pack });
+        // Degrade-in-place (cross-review): a failed comments read leaves the
+        // task half landing with a comments_error marker — the marker is what
+        // separates "no comments" from "comments unavailable", so the two are
+        // never silently confused.
+        let comments: unknown[] = [];
+        let commentsError: string | undefined;
+        try {
+          const commentsPage = (await call(
+            cfg,
+            "GET",
+            boardPath(board) + `/tasks/${encodeURIComponent(params.key)}/comments?limit=20`,
+            undefined,
+            signal,
+          )) as { items?: unknown[] } | null;
+          comments = commentsPage?.items ?? [];
+        } catch (e) {
+          commentsError = e instanceof Error ? e.message : String(e);
+        }
+        // Wire-shape law (cross-review): details.data keeps its old meaning
+        // (the task row) so a runtime consumer reading details.data.key does
+        // not break silently; the thread rides an additive details.comments,
+        // and the text leads with the merged {task, comments} pack.
+        const pack = { task: data, comments };
+        return textResult(compactJson(pack, 12000), { data, comments, comments_error: commentsError });
       }
       const qs = new URLSearchParams();
       if (params.status) qs.set("status", params.status);

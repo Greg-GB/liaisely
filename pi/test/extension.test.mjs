@@ -400,6 +400,17 @@ const { resolveConfig, parseWatchFlag, parseWakeFilter } = jiti(path.resolve(her
       threadRead.out?.ok === true && /working on it \(test\)/.test(threadRead.out?.text ?? ""),
       threadRead.out?.error ?? threadRead.out?.text,
     );
+    // Wire-shape pin (cross-review finding): details.data keeps its old
+    // meaning (the task row); the thread rides an additive details.comments.
+    const taskShape = runDrive(work, "liaisely_task", { key });
+    check(
+      "read surface: task-read wire shape (details.data = task row; details.comments additive)",
+      taskShape.out?.ok === true &&
+        taskShape.out?.details?.data?.key === key &&
+        Array.isArray(taskShape.out?.details?.comments) &&
+        taskShape.out?.details?.comments?.some((c) => c?.body === "working on it (test)"),
+      taskShape.out?.error ?? JSON.stringify(taskShape.out?.details ?? {}).slice(0, 200),
+    );
 
     // Paging law (newest first, integer-offset cursor): two more comments
     // make the thread pageable; limit=2 reads the newest page and the
@@ -722,6 +733,41 @@ const { resolveConfig, parseWatchFlag, parseWakeFilter } = jiti(path.resolve(her
   } catch {
     /* already gone */
   }
+  rmSync(tmp, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------------------
+// 3b. Degrade-in-place on the task read's comments leg — scripted fetch
+// ---------------------------------------------------------------------------
+// The task read's comments leg is dependent: a failed comments read must
+// leave the task half landing with a comments_error marker, never take the
+// whole resume-context read down (cross-review finding). Driven with a
+// scripted responder (task 200, comments 500): no board, no timing.
+{
+  const tmp = mkdtempSync(path.join(tmpdir(), "liaisely-degrade-"));
+  const file = path.join(tmp, "degrade.json");
+  writeFileSync(
+    file,
+    JSON.stringify([
+      { status: 200, body: { key: "DEGRADE-1", title: "scripted task", status: "in_progress", version: 3 } },
+      { status: 500, body: { error: { code: "SCRIPTED_FAIL", message: "scripted comments failure" } } },
+    ]),
+  );
+  const deg = runDrive(
+    { LIAISELY_URL: "http://127.0.0.1:1", LIAISELY_TOKEN: "mock", LIAISELY_FETCH_SCRIPT: file },
+    "liaisely_task",
+    { board: "mockboard", key: "DEGRADE-1" },
+  );
+  check(
+    "read surface: comments-read failure degrades in place (task lands + comments_error marker)",
+    deg.out?.ok === true &&
+      deg.out?.calls === 2 &&
+      deg.out?.details?.data?.key === "DEGRADE-1" &&
+      Array.isArray(deg.out?.details?.comments) &&
+      deg.out?.details?.comments?.length === 0 &&
+      /scripted comments failure/.test(deg.out?.details?.comments_error ?? ""),
+    deg.out?.error ?? JSON.stringify(deg.out ?? {}).slice(0, 300),
+  );
   rmSync(tmp, { recursive: true, force: true });
 }
 

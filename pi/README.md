@@ -92,7 +92,7 @@ Reads:
 
 | Tool | What it does |
 |---|---|
-| `liaisely_task` | Read one task (task + last 20 comments — the resume context; the full thread pages through `liaisely_comments`) or list (status/assignee/label filters, cursor pagination) |
+| `liaisely_task` | Read one task (text = merged `{task, comments}` pack — the resume context; `details.data` stays the task row, `details.comments` the thread additively; a failed comments read degrades in place with `details.comments_error`; the full thread pages through `liaisely_comments`) or list (status/assignee/label filters, cursor pagination) |
 | `liaisely_comment` | Comment on a task thread; `at` emits a mention wake. Your own comments on a held task refresh its claim TTL |
 | `liaisely_comments` | Read a comment thread: one page, newest first (the latest comment leads); default 50 / max 200, integer-offset cursor from `next_cursor` |
 | `liaisely_doc` | Read board documents: list (creation order, newest last) or fetch one by `dockey` (title, body, sha, labels, revisions) — no wake carrying the body needed |
