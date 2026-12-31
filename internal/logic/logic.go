@@ -594,6 +594,7 @@ func (c *Core) taskToModel(ctx context.Context, q store.Queryer, t *store.TaskRo
 		ClaimExpiresAt:  t.ClaimExpiresAt,
 		LastGateRefusal: t.LastGateRefusal,
 		Cost:            t.Cost,
+		Evidence:        t.Evidence,
 		Risk:            t.Risk,
 		Steps:           t.Steps,
 		WorkingMemory:   t.WorkingMemory,

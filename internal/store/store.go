@@ -25,7 +25,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-//go:embed schema.sql schema_v2.sql schema_v3.sql schema_v4.sql schema_v5.sql schema_v6.sql schema_v7.sql schema_v8.sql schema_v9.sql schema_v10.sql schema_v11.sql schema_v12.sql schema_v13.sql schema_v14.sql schema_v15.sql schema_v16.sql schema_v17.sql schema_v18.sql schema_v19.sql schema_v20.sql schema_v21.sql schema_v22.sql schema_v23.sql schema_v24.sql schema_v25.sql schema_v26.sql schema_v27.sql schema_v28.sql schema_v29.sql schema_v30.sql schema_v31.sql schema_v32.sql schema_v33.sql schema_v34.sql schema_v35.sql schema_v36.sql schema_v37.sql schema_v38.sql schema_v39.sql schema_v40.sql schema_v41.sql
+//go:embed schema.sql schema_v2.sql schema_v3.sql schema_v4.sql schema_v5.sql schema_v6.sql schema_v7.sql schema_v8.sql schema_v9.sql schema_v10.sql schema_v11.sql schema_v12.sql schema_v13.sql schema_v14.sql schema_v15.sql schema_v16.sql schema_v17.sql schema_v18.sql schema_v19.sql schema_v20.sql schema_v21.sql schema_v22.sql schema_v23.sql schema_v24.sql schema_v25.sql schema_v26.sql schema_v27.sql schema_v28.sql schema_v29.sql schema_v30.sql schema_v31.sql schema_v32.sql schema_v33.sql schema_v34.sql schema_v35.sql schema_v36.sql schema_v37.sql schema_v38.sql schema_v39.sql schema_v40.sql schema_v41.sql schema_v42.sql
 var schemaFS embed.FS
 
 // DB wraps the SQLite handle.
@@ -45,7 +45,7 @@ type Queryer interface {
 }
 
 // SchemaVersion is the current schema version.
-const SchemaVersion = 41
+const SchemaVersion = 42
 
 // Open opens (creating if needed) the SQLite file at path with the
 // production pragmas: WAL for durable concurrent reads, busy timeout so
@@ -149,6 +149,7 @@ func (db *DB) migrations() map[int]func(context.Context, *sql.Tx) error {
 		39: db.migrateV39,
 		40: db.migrateV40,
 		41: db.migrateV41,
+		42: db.migrateV42,
 	}
 }
 
@@ -540,6 +541,16 @@ func (db *DB) migrateV41(ctx context.Context, tx *sql.Tx) error {
 	return applyMigrationFile(ctx, tx, "schema_v41.sql")
 }
 
+// migrateV42 adds the structured-done-evidence column: the closing
+// note's pinned `evidence:` lines, parsed and shape-checked once at
+// the move (the pinned-note-field pattern extended to acceptance
+// criteria, the `cost:` report the precedent). The nullable default —
+// a pre-v42 row reads as absent (the wire omits evidence when nil),
+// byte-for-byte today's task shape.
+func (db *DB) migrateV42(ctx context.Context, tx *sql.Tx) error {
+	return applyMigrationFile(ctx, tx, "schema_v42.sql")
+}
+
 // WriteTx runs fn inside one BEGIN IMMEDIATE transaction.
 //
 // NOTE: the migration path above uses BeginTx on the pool directly; runtime
@@ -627,6 +638,22 @@ func decodeJSONSteps(s string) ([]model.Step, error) {
 	}
 	if out == nil {
 		out = []model.Step{}
+	}
+	return out, nil
+}
+
+// decodeJSONEvidence decodes the tasks.evidence_json column
+// ([]model.EvidenceEntry); empty, null, or a missing value becomes
+// nil — absent (a pre-v42 row by construction; the wire omits the
+// field when nil, the same absent-is-omitted convention as the other
+// optional task fields).
+func decodeJSONEvidence(s string) ([]model.EvidenceEntry, error) {
+	if s == "" || s == "null" {
+		return nil, nil
+	}
+	var out []model.EvidenceEntry
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

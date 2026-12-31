@@ -1,0 +1,12 @@
+-- schema v42 (the structured done-evidence: the closing note's
+-- pinned `evidence:` lines, parsed and shape-checked once at the
+-- move — the pinned-note-field pattern extended to acceptance
+-- criteria, the `cost:` report the precedent). JSON array of
+-- {status, text} entries; NULL = absent: a pre-v42 row reads as
+-- absent by construction, and the wire omits evidence when nil (the
+-- same absent-is-omitted convention as the other optional task
+-- fields). Engine-written from the note; the patch surface never
+-- carries it. A malformed evidence line never refuses the move
+-- (flag-not-refuse): it is flagged and not stored, so a stored
+-- entry always carries a legal status and non-empty text.
+ALTER TABLE tasks ADD COLUMN evidence_json TEXT;

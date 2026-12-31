@@ -282,6 +282,12 @@ var schemaObjects = []schemaObject{
 	// current-state note (the agent's mid-work progress, carried across
 	// sessions). NULL = absent.
 	columnObject("tasks", "working_memory", 41),
+	// v42 — the structured done-evidence: the closing note's pinned
+	// `evidence:` lines, parsed and shape-checked once at the move (the
+	// pinned-note-field pattern extended to acceptance criteria, the
+	// `cost:` report the precedent). JSON array of {status, text}
+	// entries; NULL = absent.
+	columnObject("tasks", "evidence_json", 42),
 }
 
 // verifySchemaObjects checks the manifest at version: every object

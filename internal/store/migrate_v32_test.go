@@ -52,9 +52,9 @@ func TestMigrateV32StaleWindow(t *testing.T) {
 	// the v31→tip forward pass (bumped with v33, LIA-677; v34,
 	// LIA-679; v36, LIA-724; v37, LIA-725; v38, the steps feature PR 1;
 	// v39, the note entity PR 1; v40, the board's GitHub repo binding;
-	// v41, the working-memory field).
-	if SchemaVersion != 41 {
-		t.Fatalf("SchemaVersion = %d, want 41", SchemaVersion)
+	// v41, the working-memory field; v42, the structured done-evidence).
+	if SchemaVersion != 42 {
+		t.Fatalf("SchemaVersion = %d, want 42", SchemaVersion)
 	}
 	var window int64
 	if err := raw.QueryRowContext(ctx,

@@ -377,6 +377,17 @@ type Task struct {
 	// overwrites). Engine-written from the note — the patch surface
 	// never carries it.
 	Cost *float64 `json:"cost,omitempty"`
+	// Evidence — the structured done-evidence (the evidence feature):
+	// the closing note's pinned `evidence:` lines, parsed and
+	// shape-checked once at the move (the note is the evidence
+	// surface — one law, like the cost report). nil = no evidence
+	// reported (the wire omits it); engine-written from the note —
+	// the patch surface never carries it. A malformed evidence line
+	// never refuses the move (evidence is data, not a gate): it is
+	// flagged (a board-actor comment names the offending lines) and
+	// not stored, so a stored entry always carries a legal status and
+	// non-empty text.
+	Evidence []EvidenceEntry `json:"evidence,omitempty"`
 	// Recurrence — the engine-native recurrence declaration (LIA-452,
 	// docs/engine-features.md): nil = no declaration = today's row,
 	// byte-for-byte. Creation-time only (immutable after the create).
