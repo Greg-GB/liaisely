@@ -424,9 +424,10 @@ never a silent wrong-repo observation. `docs/github-integration.md`
 
 **In the compose deployment**, the `liaisely` service forwards the
 credential variables (docs/install.md "Docker"): `LIAISELY_GITHUB_TOKEN`,
-`LIAISELY_GITHUB_REPO`, the issue-bridge / comment-surfacing toggles, and
-the three app-mode variables — every one unset = the zero-outbound default
-above. Keep the values in a `.env` file next to `docker/compose.yml`,
+`LIAISELY_GITHUB_REPO`, the issue-bridge / comment-surfacing toggles, the
+three app-mode variables, and the Gitea observation pair (`LIAISELY_GITEA_URL`
++ `LIAISELY_GITEA_TOKEN` — the §3 item 7 all-or-nothing pair, read-only
+token) — every one unset = the zero-outbound default above. Keep the values in a `.env` file next to `docker/compose.yml`,
 never in the repo. App mode's `LIAISELY_GITHUB_APP_KEY_FILE` names a path
 INSIDE the container: mount the PEM read-only (the §2 config-in-container
 pattern; not under `/data` — the named volume shadows it) and point the

@@ -827,6 +827,13 @@ func (c *Remote) ListTasks(ctx context.Context, board string, f model.TaskFilter
 	if cursor > 0 {
 		q.Set("cursor", strconv.Itoa(cursor))
 	}
+	// include_terminal is the wire inverse of OpenOnly (the server parses
+	// OpenOnly = include_terminal != "true"). The default read is open-only,
+	// so the param is sent only when the caller opts out of that default
+	// (OpenOnly=false) and wants the terminal rows as well.
+	if !f.OpenOnly {
+		q.Set("include_terminal", "true")
+	}
 	var out model.Page[model.Task]
 	if err := c.do(ctx, http.MethodGet, "/api/v1/boards/"+url.PathEscape(board)+"/tasks?"+q.Encode(), nil, &out); err != nil {
 		return nil, err
@@ -861,6 +868,12 @@ func (c *Remote) ListTasksUnion(ctx context.Context, caller string, f model.Task
 	}
 	if cursor > 0 {
 		q.Set("cursor", strconv.Itoa(cursor))
+	}
+	// include_terminal is the wire inverse of OpenOnly (see ListTasks):
+	// sent only when the caller opts out of the open-only default
+	// (OpenOnly=false) and wants the terminal rows as well.
+	if !f.OpenOnly {
+		q.Set("include_terminal", "true")
 	}
 	var out model.TaskUnion
 	if err := c.do(ctx, http.MethodGet, "/api/v1/boards/*/tasks?"+q.Encode(), nil, &out); err != nil {

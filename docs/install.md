@@ -95,6 +95,12 @@ into the container, never carried in env) and the auto-merge posture
 in a `.env` file next to `docker/compose.yml`. The credential kinds and
 setup: `docs/operations.md` §3; the auto-merge policy: §11.
 
+The **Gitea observation** (layer 2, optional) layers on the poller
+credential: the compose `environment:` block forwards the pair
+`LIAISELY_GITEA_URL` + `LIAISELY_GITEA_TOKEN` (all-or-nothing; the token
+MUST be read-only — `docs/operations.md` §3 item 7); unset = byte-for-byte
+the layer-1 skip.
+
 To update the running deployment, rebuild the image from current main
 (from the repo checkout — the stamp is the commit you build; the tag
 is `liaisely:latest`, so a re-release is a rebuild, not a pull):
