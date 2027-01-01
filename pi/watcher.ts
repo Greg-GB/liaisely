@@ -342,6 +342,25 @@ export type WatcherOptions = {
    */
   beatMs?: number;
   /**
+   * the watch-list re-read (opt-in): a callback that re-resolves
+   * the boards watch list from the config source (env + the LIAISELY_CONFIG
+   * file). When provided, the watcher reconciles its feeds on a timer
+   * (reconcileMs): a board the config ADDS starts being watched, a board it
+   * DROPS stops — no pi reload needed (the latent-until-reload class, killed:
+   * the acta incident was a boards-list edit that sat inert until the next
+   * session because the watch list was read once at startup). Fail-closed: a
+   * re-read error (invalid config) keeps the current feeds untouched; the
+   * reconcile never empties the watch list (the last feed stands). Absent →
+   * the reconcile is disabled (the historical static watch list).
+   */
+  reReadBoards?: () => string[];
+  /**
+   * the reconcile interval (ms; default 30000). How often reReadBoards is
+   * consulted — only when reReadBoards is provided. Floor 1000ms. Injectably
+   * small in tests.
+   */
+  reconcileMs?: number;
+  /**
    * the pid-liveness probe (default: `process.kill(pid, 0)`). Injectable
    * so the suite can pin the dead-owner steal without racing a real pid.
    */
@@ -412,6 +431,15 @@ export type Watcher = {
   drainSuppressed(): { count: number; keys: string[] };
   /** the resolved wake-filter mode ("off" | "mention"). */
   wakeFilterMode(): "off" | "mention";
+  /**
+   * run one reconcile pass NOW, instead of waiting for the next
+   * timer tick: re-read the watch list (opts.reReadBoards) and apply it
+   * (add/drop feeds). A no-op when reReadBoards is absent, the watcher is not
+   * running, or the legacy no-board shape holds. Exposed for tests
+   * (deterministic reconcile, no timer wait) and for an operator's manual
+   * "pick up my config edit now".
+   */
+  reconcileNow(): void;
 };
 
 // --- pure helpers (unit-tested) ---------------------------------------------------
@@ -460,6 +488,23 @@ export function normalizeBoards(boards?: string[], board?: string): string[] {
   if (out.length) return out;
   const one = (board ?? "").trim();
   return one ? [one] : [];
+}
+
+// The watch-list reconcile plan: the boards to ADD (in the desired
+// order, not currently watched) and the boards to REMOVE (currently watched, no
+// longer desired). A pure function — the reconcile timer computes the plan, then
+// applies it (add feed + start loop / stop feed + drop). An identical list yields
+// an empty plan (no churn). Empty/falsy entries are ignored (the legacy no-board
+// feed carries no board key).
+export function planReconcile(
+  currentBoards: string[],
+  desiredBoards: string[],
+): { add: string[]; remove: string[] } {
+  const current = (currentBoards ?? []).filter((b) => typeof b === "string" && b);
+  const desired = (desiredBoards ?? []).filter((b) => typeof b === "string" && b);
+  const add = desired.filter((b) => !current.includes(b));
+  const remove = current.filter((b) => !desired.includes(b));
+  return { add, remove };
 }
 
 export function loadCursor(dir: string, file: string): number | null {
@@ -784,6 +829,9 @@ export function createWatcher(opts: WatcherOptions): Watcher {
     cursor: number;
     baselined: boolean;
     backoff: number;
+    /** set by the reconcile when the config drops the board: the
+     *  feed's loop exits at its next iteration, and the feed leaves the array. */
+    stopped?: boolean;
   };
   const feeds: Feed[] = boards.length
     ? boards.map((b) => ({
@@ -903,6 +951,91 @@ export function createWatcher(opts: WatcherOptions): Watcher {
       beatTimer = null;
     }
   }
+
+  // --- the self-maintaining watch list ------------------------------
+  // The feeds are reconciled against the config source on a timer (when
+  // opts.reReadBoards is provided): a board the config ADDS starts being
+  // watched, a board it DROPS stops — no pi reload needed. This kills the
+  // latent-until-reload class (the acta incident: a boards-list edit sat inert
+  // until the next session, because the watch list was read once at startup and
+  // a config change could not reach a live watcher). Fail-closed: a re-read
+  // error (invalid config) keeps the current feeds untouched; the reconcile
+  // never empties the watch list (the last feed stands — an empty list is an
+  // operator fix, not a silent stop); the legacy no-board shape (a feed without
+  // a board) is left untouched. Absent reReadBoards → the reconcile is disabled
+  // and the watch list is the historical static one.
+  let reconcileTimer: ReturnType<typeof setInterval> | null = null;
+  function reconcile(): void {
+    if (stopped || !running || !opts.reReadBoards) return;
+    // The legacy no-board shape is left untouched: a feed without a board cannot
+    // be cleanly added/removed against a board list (the back-compat corner keeps
+    // its historical static behavior).
+    if (feeds.some((f) => f.board === undefined)) {
+      dbg({ reconcile: "skipped", reason: "legacy-no-board-shape" });
+      return;
+    }
+    let desired: string[];
+    try {
+      desired = normalizeBoards(opts.reReadBoards(), undefined);
+    } catch (err) {
+      // Fail-closed: an invalid config (a torn write, a bad key) keeps the
+      // current feeds — a transient config error must never drop watches.
+      dbg({ reconcile: "reread-failed", error: String(err) });
+      return;
+    }
+    const current = feeds.map((f) => f.board as string);
+    const plan = planReconcile(current, desired);
+    if (!plan.add.length && !plan.remove.length) return; // no churn
+    // Never empty the watch list: dropping the last feed would leave the watcher
+    // with nothing to poll (and break the cursor read). An empty desired list is
+    // a config the operator must fix, not a silent stop. The guard counts the
+    // POST-ADD state (feeds + adds - removes), so a REPLACEMENT — drop one board,
+    // add another, a rename — applies, while pure emptying still refuses.
+    if (feeds.length + plan.add.length - plan.remove.length <= 0) {
+      dbg({ reconcile: "refused", reason: "would-empty-watch-list", remove: plan.remove });
+      return;
+    }
+    for (const b of plan.remove) {
+      const i = feeds.findIndex((f) => f.board === b);
+      if (i >= 0) {
+        feeds[i].stopped = true; // the loop exits at its next iteration
+        feeds.splice(i, 1);
+        dbg({ reconcile: "remove", board: b });
+      }
+    }
+    for (const b of plan.add) {
+      const nf: Feed = {
+        board: b,
+        cursorFile: `watcher-cursor.${encodeURIComponent(b)}.json`,
+        cursor: 0,
+        baselined: false,
+        backoff: backoffBaseMs,
+      };
+      // A board watched before (and dropped) keeps its cursor file: resume from
+      // it. A brand-new board baselines fresh on its first poll.
+      const stored = loadCursor(stateDir, nf.cursorFile);
+      if (stored !== null) {
+        nf.cursor = stored;
+        nf.baselined = true;
+      }
+      feeds.push(nf);
+      dbg({ reconcile: "add", board: b });
+      void loop(nf); // one concurrent loop per feed, as start() does
+    }
+    dbg({ reconcile: "applied", add: plan.add, remove: plan.remove, boards: feeds.map((f) => f.board) });
+  }
+  function startReconcile(): void {
+    if (reconcileTimer || !opts.reReadBoards) return;
+    const ms = Math.max(1000, opts.reconcileMs ?? 30_000);
+    reconcileTimer = setInterval(reconcile, ms);
+  }
+  function stopReconcile(): void {
+    if (reconcileTimer) {
+      clearInterval(reconcileTimer);
+      reconcileTimer = null;
+    }
+  }
+
   const pidAlive =
     opts.pidAlive ??
     ((pid: number) => {
@@ -1176,7 +1309,7 @@ export function createWatcher(opts: WatcherOptions): Watcher {
   // serving some boards is worse than a loud stop (the context hook is
   // the pull-side backstop either way).
   async function loop(f: Feed): Promise<void> {
-    while (running && !stopped) {
+    while (running && !stopped && !f.stopped) {
       try {
         if (!leader) {
           // The fan-out law: no lock, no polling. A follower rechecks at
@@ -1212,6 +1345,7 @@ export function createWatcher(opts: WatcherOptions): Watcher {
         // double delivery).
         running = false;
         stopBeat();
+        stopReconcile();
         releaseLock();
         dbg({ board: f.board, loop: "dead", error: String(err) });
         return;
@@ -1245,12 +1379,14 @@ export function createWatcher(opts: WatcherOptions): Watcher {
         }
       }
       startBeat(); // the decoupled heartbeat (the steal-race fix)
+      startReconcile(); // the self-maintaining watch list
       for (const f of feeds) void loop(f); // one concurrent loop per feed (LIA-1243)
     },
     async stop() {
       stopped = true;
       running = false;
       stopBeat();
+      stopReconcile();
       releaseLock(); // an immediate handover; the heartbeat freeze is the fallback
     },
     cursor: () => Math.max(...feeds.map((f) => f.cursor)),
@@ -1264,5 +1400,6 @@ export function createWatcher(opts: WatcherOptions): Watcher {
       return out;
     },
     wakeFilterMode: () => wakeFilter,
+    reconcileNow: reconcile,
   };
 }
