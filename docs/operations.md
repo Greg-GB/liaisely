@@ -381,6 +381,33 @@ operator opts in) is unchanged; activation is an operator action:
    `owner/repo`, and the startup sweep re-queries every PR (a full
    re-query on restart is deliberate — GitHub's state is the source of
    truth).
+7. **Gitea observation (layer 2, opt-in).** The board's
+   private Gitea mirrors carry the PRs the nightly loop actually works
+   (the GitHub promotion is the operator's hand). With the Gitea
+   config present, a foreign-forge artifact ref whose URL's host(:port)
+   names the configured endpoint is observed through the Gitea read
+   API — the same pr-fact law (one GET, one report, the merged
+   evidence, the label faces), with the fact's repo carrying the
+   Gitea identity (`owner/repo`, distinguishable from a
+   same-numbered GitHub fact). A non-matching foreign host stays
+   skipped (the layer-1 forge law); zero config = byte-for-byte the
+   skip. **Off by default: both envs unset → no client.**
+   All-or-nothing: `LIAISELY_GITEA_URL` + `LIAISELY_GITEA_TOKEN` set
+   TOGETHER (a partial set is a startup failure); layered on the
+   poller's credential (no `LIAISELY_GITHUB_TOKEN`/App, no poller).
+   **The token must be READ-ONLY** (the token law: a Gitea token with
+   no repo-write scope — the observation client has no write methods,
+   and the merge act stays GitHub-only by construction). The launch
+   command populates it from the durable copy:
+   `LIAISELY_GITEA_TOKEN="$(cat data/gitea-ro-token)"` (the `data/`
+   pattern, item 4). **Deploy note:** the observation runs in-process
+   on `serve` — the board host must reach the Gitea endpoint (the
+   LAN-local mirrors' shape; a container needs the route). Verify
+   after the restart (item 6's log): the startup log carries
+   `gitea observation enabled` with the `endpoint` field; a
+   matched-forge ref lands as a fact with the `repo` field set, a
+   Gitea failure classes on the row and steers NOTHING (the interval
+   and the liveness stamp stay the GitHub poller's).
 
 **Several boards, different repos**: a board may bind its own repo —
 `liaisely board github-repo set --board <key> --repo <owner>/<repo>`

@@ -188,6 +188,21 @@ func (c *Core) reportPRFact(ctx context.Context, board, key string, rep model.PR
 			return nil, model.BadRequest("the no-auto label faces ride a state observation of the open PR (the sweep that takes the snapshot)")
 		}
 	}
+	if rep.Repo != "" {
+		// The fact's repo (layer 2 of the forge law): the board
+		// poller's observation of the forge the ref lives on — the
+		// Gitea path stamps it, and the host->forge resolution law
+		// (pi's design read on the forge-law thread) answers it.
+		// Poller path only, the check half's law mirrored: a face
+		// path that sets it claims an identity the board's own
+		// resolution answers, not an observation the agent made.
+		if agentGate {
+			return nil, model.BadRequest("the fact's repo is the board poller's observation of the forge (the poller path only)")
+		}
+		if !stateObs {
+			return nil, model.BadRequest("the fact's repo rides a state observation (the forge is observed WITH the state; an error observation preserves the stored stamp)")
+		}
+	}
 	if verdictObs {
 		// The verdict is the reviewer AGENT's judgment — face path only.
 		// The board's own poller (agentGate == false) reports what GitHub
@@ -332,12 +347,26 @@ func (c *Core) reportPRFact(ctx context.Context, board, key string, rep model.PR
 			row.DiffLines = old.DiffLines
 			row.AuthorsJSON = old.AuthorsJSON
 			row.HeadSHA = old.HeadSHA
+			// The forge identity (layer 2): the stamp survives every
+			// report that is not a Gitea state observation (the
+			// orthogonality law — an error/verdict/check/diff report,
+			// or a GitHub observation of another row, never clears it).
+			row.Repo = old.Repo
 		}
 		if stateObs {
 			// A state observation: set the state, keep the merged
 			// evidence, clear any failure class.
 			row.State = rep.State
 			row.ErrorClass = ""
+			// The forge identity (layer 2): the Gitea observation
+			// path stamps the observed repo (pi's note 2); the GitHub
+			// path leaves the stamp untouched (the single-forge
+			// construction — '' unless a Gitea observation set it; one
+			// artifact URL names one forge, the forge law's host
+			// classification is per-URL).
+			if rep.Repo != "" {
+				row.Repo = rep.Repo
+			}
 			if rep.State == model.PRStateMerged {
 				tm := *rep.MergedAt
 				row.MergedAt = &tm
@@ -640,6 +669,7 @@ func toModelPRFact(r *store.PRFactRow) model.PRFact {
 		FirstGreenAt: r.FirstGreenAt, LabelAtFirstGreen: r.LabelAtFirstGreen,
 		LateHoldAt: r.LateHoldAt,
 		Files:      files, DiffFiles: r.DiffFiles, DiffLines: r.DiffLines, Authors: authors,
+		Repo: r.Repo,
 	}
 }
 

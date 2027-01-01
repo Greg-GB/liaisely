@@ -341,6 +341,80 @@ func TestU21PollerPath(t *testing.T) {
 	}
 }
 
+// The fact's repo (LIA-1453, LIA-1449 layer 2 — pi's note 2,
+// the forge-law thread): the board poller's observation of the
+// forge the ref lives on. The Gitea path stamps it on a state
+// observation; the face path refuses it (poller path only — a face
+// reporter claiming the stamp claims an observation it did not make);
+// it rides a state observation (an error observation carries no state
+// data and preserves the stored stamp); the stamp survives every report
+// that is not a Gitea state observation (the orthogonality law — the
+// diff/check/verdict halves preserve it as observed).
+func TestPRFactRepoStamp(t *testing.T) {
+	e := newEnv(t, model.W1Default)
+	ctx := e.ctx()
+
+	key := e.add(t, "the repo-stamp row", nil).Key
+	e.move(t, key, "ready", "", "setup")
+	e.claim(t, "a1")
+	arts := []model.Artifact{{Kind: "pr", Ref: "7"}}
+	v := e.task(t, key).Version
+	if _, err := e.core.PatchTask(ctx, e.board, key,
+		TaskPatch{Artifacts: &arts}, &v, "a1"); err != nil {
+		t.Fatalf("patch artifacts: %v", err)
+	}
+
+	// The poller stamps the observed forge on a state observation — and
+	// the stamp rides the wire (the read surface).
+	ts := time.Now().UTC().Truncate(time.Second)
+	f, err := e.core.ReportPollerPRFact(ctx, e.board, key,
+		model.PRFactReport{PR: "7", State: model.PRStateMerged, MergedAt: &ts,
+			MergeCommit: "c1", Repo: "o/r"})
+	if err != nil {
+		t.Fatalf("poller report: %v", err)
+	}
+	if f.Repo != "o/r" {
+		t.Fatalf("wire repo = %q, want %q", f.Repo, "o/r")
+	}
+
+	// An error observation preserves the stored stamp (it carries no
+	// stamp of its own — the orthogonality law).
+	f2, err := e.core.ReportPollerPRFact(ctx, e.board, key,
+		model.PRFactReport{PR: "7", ErrorClass: model.PRErrorNotFound})
+	if err != nil {
+		t.Fatalf("error report: %v", err)
+	}
+	if f2.Repo != "o/r" {
+		t.Fatalf("stamp lost across an error observation: wire repo = %q, want %q", f2.Repo, "o/r")
+	}
+
+	// A verdict/check/diff report preserves it too (the face that
+	// re-observes without the forge).
+	f3, err := e.core.ReportPollerPRFact(ctx, e.board, key,
+		model.PRFactReport{PR: "7", State: model.PRStateOpen})
+	if err != nil {
+		t.Fatalf("state report without a repo: %v", err)
+	}
+	if f3.Repo != "o/r" {
+		t.Fatalf("stamp lost across a repo-less state observation: wire repo = %q, want %q", f3.Repo, "o/r")
+	}
+
+	// The face path refuses the stamp (poller path only — the check
+	// half's law mirrored; a1 is registered, so the registration gate
+	// passes and the repo law is what answers).
+	if _, err := e.core.ReportPRFact(ctx, e.board, key,
+		model.PRFactReport{PR: "7", State: model.PRStateOpen, Repo: "o/r"}, "a1"); e.code(t, err) != model.CodeBadRequest {
+		t.Fatal("the face path must not claim the forge stamp (poller path only)")
+	}
+
+	// A poller error observation carrying a repo is refused: the stamp
+	// rides a state observation (the forge is observed WITH the state).
+	if _, err := e.core.ReportPollerPRFact(ctx, e.board, key,
+		model.PRFactReport{PR: "7", ErrorClass: model.PRErrorNotFound, Repo: "o/r"}); e.code(t, err) != model.CodeBadRequest {
+		t.Fatal("a repo stamp without a state observation must be refused")
+	}
+}
+
 // U21c — the check observation (docs/github-integration.md, LIA-468): the
 // FOURTH observation class. The poller's reading of the bar check run
 // beside the state: one event per transition (the first observation,

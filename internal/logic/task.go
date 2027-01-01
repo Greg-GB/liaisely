@@ -786,11 +786,22 @@ func (c *Core) terminalStatuses(ctx context.Context, board string) ([]string, er
 
 // appendStatusNotIn unions the exclusion set without aliasing the base
 // slice (the union read reuses one filter across boards; a duplicate in a
-// NOT IN list is harmless, so no dedup).
-func appendStatusNotIn(base, extra []string) []string {
+// NOT IN list is harmless, so no dedup). skip names a status to leave out of
+// extra: when the caller filters by an explicit status, that status is the
+// row they asked for, so the open-only terminal exclusion must not also drop
+// it — otherwise a terminal status filter ANDs "status = done" with
+// "status NOT IN (done, cancelled)" and the read returns nothing. An empty
+// skip (no status filter) excludes the whole set, the open-work default.
+func appendStatusNotIn(base, extra []string, skip string) []string {
 	out := make([]string, 0, len(base)+len(extra))
 	out = append(out, base...)
-	return append(out, extra...)
+	for _, s := range extra {
+		if s == skip {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 func (c *Core) ListTasks(ctx context.Context, board string, f model.TaskFilter, limit, cursor int) (*model.Page[model.Task], error) {
@@ -807,7 +818,7 @@ func (c *Core) ListTasks(ctx context.Context, board string, f model.TaskFilter, 
 		if err != nil {
 			return nil, err
 		}
-		f.StatusNotIn = appendStatusNotIn(f.StatusNotIn, terminal)
+		f.StatusNotIn = appendStatusNotIn(f.StatusNotIn, terminal, f.Status)
 	}
 	rows, next, err := store.ListTasks(ctx, c.db, board, f, limit, cursor)
 	if err != nil {

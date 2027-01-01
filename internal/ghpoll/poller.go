@@ -25,6 +25,7 @@ package ghpoll
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -134,6 +135,24 @@ type Config struct {
 	// flag says.
 	Comments bool
 
+	// GiteaBaseURL and GiteaToken are the Gitea observation config
+	// (layer 2 of the forge law — the host->forge RESOLUTION
+	// boundary, pi's design read on the forge-law thread): a
+	// foreign-forge artifact ref is observed through the Gitea client
+	// ONLY when its URL's host(:port) names this endpoint; a
+	// non-matching foreign host stays skipped (the layer-1 forge law,
+	// resolveRepo). ZERO-CONFIG-OFF: both unset = no client = the
+	// layer-1 skip byte-for-byte. ALL-OR-NOTHING: the CLI refuses a
+	// partial set at startup (the app-credential precedent — a partial
+	// credential can never work). The token must be READ-ONLY (token
+	// law: the observation client has no write methods; the merge act
+	// stays GitHub-only by construction — Policy.consider() skips
+	// every foreign ref). Layered on the poller's own credential
+	// opt-in: no GitHub credential, no poller, whatever these say (the
+	// Issues/Comments layering law).
+	GiteaBaseURL string
+	GiteaToken   string
+
 	// BuildDir and BuildCmd, when BOTH set, wire the post-merge build
 	// check (LIA-1213, docs/github-integration.md §9.1): after each
 	// auto-merge the policy enqueues the merge result and the checker
@@ -165,6 +184,13 @@ type Poller struct {
 	core   *logic.Core
 	client *Client
 	policy *Policy // nil when the config carries no credential (the policy off)
+	// gitea is the Gitea observation client (layer 2 of the forge
+	// law): nil when the Gitea config is absent — then every foreign-forge
+	// ref takes the layer-1 skip, byte-for-byte. Non-nil: a foreign ref
+	// whose host(:port) names the configured forge is observed through
+	// it (the host->forge resolution boundary); a non-matching foreign
+	// host stays skipped.
+	gitea *GiteaClient
 	// build is the post-merge build check's worker (LIA-1213): nil when
 	// the operator has not opted in or the checkout failed validation
 	// (the named refusal at startup). Run starts its goroutine; the
@@ -254,11 +280,27 @@ func New(cfg Config, db store.Queryer, core *logic.Core, log *slog.Logger) *Poll
 	if noAuto == "" {
 		noAuto = NoAutoLabel
 	}
+	// The Gitea observation client (layer 2): wired ONLY when the
+	// config is complete (the CLI's all-or-nothing startup law makes a
+	// partial set unreachable here — the both-fields guard is the
+	// defense in depth, and the zero value stays the layer-1 skip).
+	var gitea *GiteaClient
+	if cfg.GiteaBaseURL != "" && cfg.GiteaToken != "" {
+		gitea = &GiteaClient{
+			BaseURL:   cfg.GiteaBaseURL,
+			Token:     cfg.GiteaToken,
+			UserAgent: "liaisely-board-poller",
+			HTTP:      &http.Client{Timeout: 10 * time.Second},
+		}
+		log.Info("gitea observation enabled — foreign refs on the configured forge are observed (host->forge resolution)",
+			"endpoint", cfg.GiteaBaseURL)
+	}
 	return &Poller{
 		db: db, core: core, client: client, policy: policy, repo: repo, log: log,
 		base: base, fast: fast, interval: base,
 		issues: cfg.Issues, issuesBoard: cfg.IssuesBoard, comments: cfg.Comments,
 		barCheckName: bars[0], noAutoLabel: noAuto,
+		gitea: gitea,
 		build: build,
 	}
 }
@@ -540,6 +582,20 @@ func (p *Poller) check(ctx context.Context, r store.PRArtifactRef) {
 		// ref is a data anomaly, not a query target.
 		p.log.Warn("github poller: non-numeric pr ref", "board", r.Board, "task", r.Task, "ref", r.PR)
 		return
+	}
+	// The layer-2 observation path: when the Gitea config
+	// is present, a foreign-forge ref whose host(:port) names the
+	// CONFIGURED Gitea forge is observed through the Gitea client (the
+	// host->forge resolution boundary, pi's design read on the
+	// forge-law thread). A non-matching foreign host falls through to the
+	// layer-1 skip below (resolveRepo names it on the log); a github.com
+	// ref never reaches this branch (giteaObsTarget refuses the GitHub
+	// forge — the host classification stays authoritative).
+	if p.gitea != nil {
+		if grepo, ok := giteaObsTarget(p.gitea.BaseURL, r.URL); ok {
+			p.checkGitea(ctx, r, grepo, ref)
+			return
+		}
 	}
 	repo, foreign := resolveRepo(p.repo, r, p.log)
 	if foreign {

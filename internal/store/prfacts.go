@@ -68,16 +68,24 @@ type PRFactRow struct {
 	DiffLines   int
 	AuthorsJSON string
 	HeadSHA     string
+	// Repo is the observed forge's repo identity (layer 2 of the forge
+	// law — pi's note 2): the Gitea observation path stamps the
+	// Gitea repo (the owner/repo path) so the fact stays distinguishable from
+	// a same-numbered GitHub fact. '' = unrecorded (the GitHub
+	// observations, every historical row — byte-for-byte). The engine
+	// preserves the stamp across every report that is not a Gitea state
+	// observation (the orthogonality law).
+	Repo string
 }
 
 // prFactSelect is the shared column list (order = PRFactRow field order).
-const prFactSelect = `board, task_key, pr_ref, state, merged_at, merge_commit, last_reported, reported_by, error_class, review_verdict, review_note, check_name, check_conclusion, no_auto_pr_label, no_auto_row_label, first_green_at, label_at_first_green, late_hold_at, files_json, diff_files, diff_lines, authors_json, head_sha`
+const prFactSelect = `board, task_key, pr_ref, state, merged_at, merge_commit, last_reported, reported_by, error_class, review_verdict, review_note, check_name, check_conclusion, no_auto_pr_label, no_auto_row_label, first_green_at, label_at_first_green, late_hold_at, files_json, diff_files, diff_lines, authors_json, head_sha, repo`
 
 func scanPRFactRow(board, taskKey, prRef, state string, mergedAt sql.NullString,
 	mergeCommit, lastReported, reportedBy, errorClass, reviewVerdict, reviewNote,
 	checkName, checkConclusion string, noAutoPRLabel, noAutoRowLabel sql.NullInt64,
 	firstGreenAt sql.NullString, labelAtFirstGreen sql.NullInt64, lateHoldAt sql.NullString,
-	filesJSON, authorsJSON, headSHA string, diffFiles, diffLines sql.NullInt64) (*PRFactRow, error) {
+	filesJSON, authorsJSON, headSHA, repo string, diffFiles, diffLines sql.NullInt64) (*PRFactRow, error) {
 	t, err := parseText(lastReported)
 	if err != nil {
 		return nil, fmt.Errorf("pr_facts last_reported: %w", err)
@@ -93,6 +101,7 @@ func scanPRFactRow(board, taskKey, prRef, state string, mergedAt sql.NullString,
 		LateHoldAt: nullTime(lateHoldAt),
 		FilesJSON:  filesJSON, DiffFiles: int(diffFiles.Int64),
 		DiffLines: int(diffLines.Int64), AuthorsJSON: authorsJSON, HeadSHA: headSHA,
+		Repo: repo,
 	}, nil
 }
 
@@ -197,7 +206,7 @@ func GetPRFact(ctx context.Context, q Queryer, board, taskKey, prRef string) (*P
 		verdict, note, checkName, checkConclusion string
 		noAutoPRLabel, noAutoRowLabel, labelAtFirstGreen sql.NullInt64
 		firstGreenAt, lateHoldAt                         sql.NullString
-		filesJSON, authorsJSON, headSHA                  string
+		filesJSON, authorsJSON, headSHA, repo            string
 		diffFiles, diffLines                             sql.NullInt64
 	)
 	err := q.QueryRowContext(ctx,
@@ -206,7 +215,7 @@ func GetPRFact(ctx context.Context, q Queryer, board, taskKey, prRef string) (*P
 		&mergeCommit, &lastReported, &reportedBy, &errCls, &verdict, &note,
 		&checkName, &checkConclusion,
 		&noAutoPRLabel, &noAutoRowLabel, &firstGreenAt, &labelAtFirstGreen, &lateHoldAt,
-		&filesJSON, &diffFiles, &diffLines, &authorsJSON, &headSHA)
+		&filesJSON, &diffFiles, &diffLines, &authorsJSON, &headSHA, &repo)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -217,7 +226,7 @@ func GetPRFact(ctx context.Context, q Queryer, board, taskKey, prRef string) (*P
 		mergeCommit, lastReported, reportedBy, errCls, verdict, note,
 		checkName, checkConclusion, noAutoPRLabel, noAutoRowLabel,
 		firstGreenAt, labelAtFirstGreen, lateHoldAt,
-		filesJSON, authorsJSON, headSHA, diffFiles, diffLines)
+		filesJSON, authorsJSON, headSHA, repo, diffFiles, diffLines)
 }
 
 // ListPRFacts returns a task's facts, by PR ref (deterministic order).
@@ -238,21 +247,21 @@ func ListPRFacts(ctx context.Context, q Queryer, board, taskKey string) ([]*PRFa
 			verdict, note, checkName, checkConclusion string
 			noAutoPRLabel, noAutoRowLabel, labelAtFirstGreen sql.NullInt64
 			firstGreenAt, lateHoldAt                         sql.NullString
-			filesJSON, authorsJSON, headSHA                  string
+			filesJSON, authorsJSON, headSHA, repo            string
 			diffFiles, diffLines                             sql.NullInt64
 		)
 		if err := rows.Scan(&boardCol, &taskKeyCol, &prRefCol, &stateCol, &mergedAt,
 			&mergeCommit, &lastReported, &reportedBy, &errCls, &verdict, &note,
 			&checkName, &checkConclusion,
 			&noAutoPRLabel, &noAutoRowLabel, &firstGreenAt, &labelAtFirstGreen, &lateHoldAt,
-			&filesJSON, &diffFiles, &diffLines, &authorsJSON, &headSHA); err != nil {
+			&filesJSON, &diffFiles, &diffLines, &authorsJSON, &headSHA, &repo); err != nil {
 			return nil, fmt.Errorf("scan pr fact: %w", err)
 		}
 		r, err := scanPRFactRow(boardCol, taskKeyCol, prRefCol, stateCol, mergedAt,
 			mergeCommit, lastReported, reportedBy, errCls, verdict, note,
 			checkName, checkConclusion, noAutoPRLabel, noAutoRowLabel,
 			firstGreenAt, labelAtFirstGreen, lateHoldAt,
-			filesJSON, authorsJSON, headSHA, diffFiles, diffLines)
+			filesJSON, authorsJSON, headSHA, repo, diffFiles, diffLines)
 		if err != nil {
 			return nil, err
 		}
@@ -285,21 +294,21 @@ func ListPRFactsForBoard(ctx context.Context, q Queryer, board string) ([]*PRFac
 			verdict, note, checkName, checkConclusion string
 			noAutoPRLabel, noAutoRowLabel, labelAtFirstGreen sql.NullInt64
 			firstGreenAt, lateHoldAt                         sql.NullString
-			filesJSON, authorsJSON, headSHA                  string
+			filesJSON, authorsJSON, headSHA, repo            string
 			diffFiles, diffLines                             sql.NullInt64
 		)
 		if err := rows.Scan(&boardCol, &taskKeyCol, &prRefCol, &stateCol, &mergedAt,
 			&mergeCommit, &lastReported, &reportedBy, &errCls, &verdict, &note,
 			&checkName, &checkConclusion,
 			&noAutoPRLabel, &noAutoRowLabel, &firstGreenAt, &labelAtFirstGreen, &lateHoldAt,
-			&filesJSON, &diffFiles, &diffLines, &authorsJSON, &headSHA); err != nil {
+			&filesJSON, &diffFiles, &diffLines, &authorsJSON, &headSHA, &repo); err != nil {
 			return nil, fmt.Errorf("scan pr fact: %w", err)
 		}
 		r, err := scanPRFactRow(boardCol, taskKeyCol, prRefCol, stateCol, mergedAt,
 			mergeCommit, lastReported, reportedBy, errCls, verdict, note,
 			checkName, checkConclusion, noAutoPRLabel, noAutoRowLabel,
 			firstGreenAt, labelAtFirstGreen, lateHoldAt,
-			filesJSON, authorsJSON, headSHA, diffFiles, diffLines)
+			filesJSON, authorsJSON, headSHA, repo, diffFiles, diffLines)
 		if err != nil {
 			return nil, err
 		}
@@ -333,8 +342,8 @@ func UpsertPRFactTx(ctx context.Context, tx *sql.Tx, r *PRFactRow) error {
 		return 0
 	}
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO pr_facts (board, task_key, pr_ref, state, merged_at, merge_commit, last_reported, reported_by, error_class, review_verdict, review_note, check_name, check_conclusion, no_auto_pr_label, no_auto_row_label, first_green_at, label_at_first_green, late_hold_at, files_json, diff_files, diff_lines, authors_json, head_sha)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO pr_facts (board, task_key, pr_ref, state, merged_at, merge_commit, last_reported, reported_by, error_class, review_verdict, review_note, check_name, check_conclusion, no_auto_pr_label, no_auto_row_label, first_green_at, label_at_first_green, late_hold_at, files_json, diff_files, diff_lines, authors_json, head_sha, repo)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(board, task_key, pr_ref) DO UPDATE SET
 		   state = excluded.state,
 		   merged_at = excluded.merged_at,
@@ -355,13 +364,15 @@ func UpsertPRFactTx(ctx context.Context, tx *sql.Tx, r *PRFactRow) error {
 		   diff_files = excluded.diff_files,
 		   diff_lines = excluded.diff_lines,
 		   authors_json = excluded.authors_json,
-		   head_sha = excluded.head_sha`,
+		   head_sha = excluded.head_sha,
+		   repo = excluded.repo`,
 		r.Board, r.TaskKey, r.PRRef, r.State, mergedAt, r.MergeCommit,
 		nowText(r.LastReported), r.ReportedBy, r.ErrorClass,
 		r.ReviewVerdict, r.ReviewNote, r.CheckName, r.CheckConclusion,
 		boolInt(r.NoAutoPRLabel), boolInt(r.NoAutoRowLabel),
 		firstGreenAt, boolInt(r.LabelAtFirstGreen), lateHoldAt,
-		r.FilesJSON, int64(r.DiffFiles), int64(r.DiffLines), r.AuthorsJSON, r.HeadSHA)
+		r.FilesJSON, int64(r.DiffFiles), int64(r.DiffLines), r.AuthorsJSON, r.HeadSHA,
+		r.Repo)
 	if err != nil {
 		return fmt.Errorf("upsert pr fact: %s: %w", r.PRRef, err)
 	}

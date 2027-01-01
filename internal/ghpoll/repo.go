@@ -167,3 +167,65 @@ func namesRepoPath(path string) bool {
 	}
 	return segments >= 2
 }
+
+// giteaObsTarget is the boundary of the forge law's layer 2 (pi's
+// design read on the forge-law thread): the
+// host->forge RESOLUTION against the configured Gitea endpoint. A
+// foreign-forge ref is observable ONLY when its URL's host(:port) names
+// the configured forge; the repo returned is the URL's owner/repo — the
+// Gitea repo the fact carries (pi's note 2: the forge explicit on the
+// fact, distinguishable from a same-numbered GitHub fact).
+//
+// ok=false — the caller falls to the layer-1 skip (resolveRepo names it
+// on the log): a non-matching foreign host (a random gitlab.com is never
+// queried through a Gitea client — the client speaks to exactly one
+// configured forge), a github.com URL (the forge law's host
+// classification stays authoritative: the GitHub forge never rides the
+// Gitea client), a URL naming no repo shape, or an unparseable endpoint.
+//
+// The match is host(:port) equality with port normalization: an absent
+// port equals the scheme's default (http 80, https 443), so
+// http://host/x and http://host:80/x name the same forge. The host is
+// case-insensitive (urlHostPath's law).
+func giteaObsTarget(giteaBase, artifactURL string) (repo string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(artifactURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" || isGitHubForge(host) {
+		return "", false
+	}
+	g, err := url.Parse(strings.TrimSpace(giteaBase))
+	if err != nil || (g.Scheme != "http" && g.Scheme != "https") || g.Hostname() == "" {
+		return "", false
+	}
+	if forgeEndpoint(u) != forgeEndpoint(g) {
+		return "", false
+	}
+	segments := []string{}
+	for _, s := range strings.Split(u.Path, "/") {
+		if s != "" {
+			segments = append(segments, s)
+		}
+	}
+	if len(segments) < 2 {
+		return "", false
+	}
+	return segments[0] + "/" + segments[1], true
+}
+
+// forgeEndpoint normalizes a URL to the host:port identity the
+// resolution boundary compares (port defaulting per scheme, host
+// lowercased).
+func forgeEndpoint(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return strings.ToLower(u.Hostname()) + ":" + port
+}
