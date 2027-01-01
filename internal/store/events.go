@@ -433,6 +433,24 @@ func LatestEngagementEvent(ctx context.Context, db Queryer, taskID int64) (*Even
 	return e, err
 }
 
+// LatestMentionEvent returns the task's latest mention event — the wake a
+// board reflex or an agent posted to a target. The attention sweep's
+// unacked-wake mark reads through it: a mention to a live target that the
+// target has not acknowledged or read past a threshold marks the row
+// wake-unacked (the delivered-but-unanswered class; the not-reached mark
+// owns the failed-delivery class). Nil when the task carries no mention.
+func LatestMentionEvent(ctx context.Context, db Queryer, taskID int64) (*Event, error) {
+	row := db.QueryRowContext(ctx,
+		`SELECT seq, board, task_id, kind, actor, data_json, at FROM events
+		  WHERE task_id = ? AND kind = 'mentioned'
+		  ORDER BY seq DESC LIMIT 1`, taskID)
+	e, err := scanEvent(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return e, err
+}
+
 // MaxEventSeqForTask returns the highest seq of any event on the task,
 // EXCLUDING the sweep's own attention-mark events (the task-patched
 // events by the board actor carrying an attention_reason) — mirroring

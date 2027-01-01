@@ -193,6 +193,7 @@ const (
 	MarkActiveStale     = "active-stale"
 	MarkReviewUnclaimed = "review-unclaimed"
 	MarkNotReached      = "not-reached"
+	MarkUnackedWake     = "wake-unacked"
 )
 
 // AttentionInterval is the sweep's tick period: it rides the reaper's
@@ -397,6 +398,10 @@ func (c *Core) desiredMark(ctx context.Context, tx *sql.Tx, b *store.BoardRow,
 		return ""
 	}
 	active, blocked, review, reviewerStale, dueOverdue, costBound, reviewUnclaimed := thresholds(wf.Attention)
+	unackedWake := time.Duration(DefaultUnackedWakeMin) * time.Minute
+	if wf.Attention.UnackedWakeMin > 0 {
+		unackedWake = time.Duration(wf.Attention.UnackedWakeMin) * time.Minute
+	}
 
 	// The PR-fact suffix is shared by the stale classes; it is computed
 	// once here (only rows carrying kind="pr" artifacts pay the query).
@@ -601,6 +606,19 @@ func (c *Core) desiredMark(ctx context.Context, tx *sql.Tx, b *store.BoardRow,
 	// stay the agents'/owner's acts.
 	if st.Role != model.RoleEnd {
 		if m := c.notReachedMark(ctx, tx, t); m != "" {
+			return withFacts(m, facts)
+		}
+	}
+	// (y) unacked-wake: the row's latest mention was DELIVERED to a live
+	// registered target that has neither acknowledged nor read it past the
+	// window — the sender-blind class. Checked after not-reached (a failed
+	// delivery is the not-reached mark's story, not an unanswered one), so
+	// the two never double-report: a delivered wake with no ack and no read
+	// from the target marks, a later ack or a read clears it, and the
+	// terminal law + the registered-agent law + the liveness law stand.
+	// MARK-ONLY.
+	if st.Role != model.RoleEnd {
+		if m := c.unackedWakeMark(ctx, tx, t, now, unackedWake); m != "" {
 			return withFacts(m, facts)
 		}
 	}
@@ -1186,6 +1204,117 @@ func (c *Core) notReachedMark(ctx context.Context, tx *sql.Tx, t *store.TaskRow)
 	}
 	return fmt.Sprintf("%s: wake to %s undelivered since %s (source %d)",
 		MarkNotReached, d.Target, e.At.UTC().Format(time.RFC3339), d.Source)
+}
+
+// DefaultUnackedWakeMin is the engine-default delivered-but-unanswered
+// window (minutes): a mention to a live target with no ack and no read
+// past this long marks the row wake-unacked. A per-board workflow
+// attention field (unacked_wake_min) overrides it (zero = this default),
+// the same pattern as the stale windows.
+const DefaultUnackedWakeMin = 15
+
+// unackedWakeMark marks a row whose wake was DELIVERED to a live registered
+// target that has neither acknowledged nor read it past the window — the
+// sender-blind gap: a mention that landed but was never answered is
+// invisible to its sender until the target happens to reply. This is the
+// delivered-but-unanswered class; the not-reached mark (notReachedMark)
+// owns the failed-delivery class and is checked first, so a failed wake is
+// never double-reported as unanswered. The window is board-configurable
+// (unacked_wake_min, zero = DefaultUnackedWakeMin). A mention older than
+// the window to a registered agent ALIVE on this board with no ack comment
+// and no read watermark from that agent since marks; a later ack comment,
+// a read that saw the mention, a dead target, a failed delivery, an
+// unresolvable target, an in-flight (fresh) mention, or a terminal row
+// marks nothing. The sweep never marks on an error.
+func (c *Core) unackedWakeMark(ctx context.Context, tx *sql.Tx, t *store.TaskRow, now time.Time, window time.Duration) string {
+	e, err := store.LatestMentionEvent(ctx, tx, t.ID)
+	if err != nil || e == nil {
+		return ""
+	}
+	// Board-authored wakes are owned by the board's own classes — the
+	// reviewer ping (review-stale / reviewer-dead / not-reached), the
+	// dead-reviewer wake, the scheduled wake. The unacked-wake mark is the
+	// AGENT sender's blind spot: a wake one agent posted to another that
+	// the target has not answered. A board wake never marks here — the
+	// mirror of notReachedMark, which marks only board-authored wakes.
+	if e.Actor == boardActor {
+		return ""
+	}
+	// A fresh mention is in flight, not unanswered: the window must have
+	// elapsed before the silence is a signal.
+	if now.Sub(e.At) < window {
+		return ""
+	}
+	var d struct {
+		At        string `json:"at"`
+		CommentID int64  `json:"comment_id"`
+	}
+	if err := json.Unmarshal([]byte(e.DataJSON), &d); err != nil || d.At == "" {
+		return ""
+	}
+	// A wake aimed at the row's OWN current reviewer is a review wake —
+	// the review classes (review-stale, reviewer-dead, not-reached) own
+	// it, and the unacked-wake mark must not duplicate or outlive them.
+	if t.Reviewer != "" && d.At == t.Reviewer {
+		return ""
+	}
+	// A failed delivery is the not-reached class's story, never relabeled
+	// as unanswered: if this mention's delivery outcome is a not-reached,
+	// the sender is not blind — the board owns the failed wake. Pair the
+	// mention with its outcome by seq (mirroring notReachedMark's
+	// LatestEngagementEvent read); a later delivered ack or a non-paired
+	// outcome does not suppress the mark.
+	if eng, gerr := store.LatestEngagementEvent(ctx, tx, t.ID); gerr == nil && eng != nil &&
+		eng.Kind == string(model.EventNotReached) {
+		var od struct {
+			Source int64 `json:"source"`
+		}
+		if json.Unmarshal([]byte(eng.DataJSON), &od) == nil && od.Source == e.Seq {
+			return ""
+		}
+	}
+	// The target must be a REAL registered agent — a decorative @ or a
+	// departed name is unresolvable history, not a pending ack. The
+	// not-reached / dead-reviewer classes own the dead or undelivered case;
+	// this mark is for a delivered wake to a real agent that has not
+	// answered.
+	agent, err := store.GetAgent(ctx, tx, d.At)
+	if err != nil || agent == nil {
+		return ""
+	}
+	// A dead target is never nagged: liveness is per-board (the
+	// reviewer-dead class's clock), and a registered-but-dead agent never
+	// acks. The dead-reviewer reflex / the not-reached class own the dead
+	// case; this mark is for a wake to a target ALIVE on this board.
+	if alive, _, lerr := boardLiveness(ctx, tx, t.Board, d.At, now); lerr != nil || !alive {
+		return ""
+	}
+	// The target's read watermark clears it: a named read that saw the
+	// mention's comment is the acknowledgment (the thread-read law) — a
+	// read is a look, not a reply, and the sender is no longer blind once
+	// the target has seen the wake.
+	if d.CommentID > 0 {
+		if reads, rerr := store.ThreadReadsForActor(ctx, tx, []int64{t.ID}, d.At); rerr == nil {
+			if wm, ok := reads[t.ID]; ok && wm >= d.CommentID {
+				return ""
+			}
+		}
+	}
+	// An ack comment from the target since the mention clears it: the
+	// target has responded, the sender is no longer blind. Comments are
+	// newest first; any author==target with CreatedAt after the mention is
+	// the ack.
+	comments, _, err := store.ListComments(ctx, tx, t.ID, 200, 0)
+	if err != nil {
+		return ""
+	}
+	for _, cm := range comments {
+		if cm.Author == d.At && cm.CreatedAt.After(e.At) {
+			return ""
+		}
+	}
+	return fmt.Sprintf("%s: @%s since %s (mention %d)",
+		MarkUnackedWake, d.At, e.At.UTC().Format(time.RFC3339), e.Seq)
 }
 
 // prFactSuffix renders the "; PR <ref> <state>…" suffix for a row carrying

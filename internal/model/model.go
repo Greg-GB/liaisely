@@ -1358,6 +1358,11 @@ type AttentionConf struct {
 	// (default 120 — two hours; the AGENTS.md review-row-stall
 	// convention's engine twin, LIA-594).
 	ReviewUnclaimedMin int `json:"review_unclaimed_min,omitempty"`
+	// UnackedWakeMin: the delivered-but-unanswered window (minutes) — a
+	// mention to a live target with no ack and no read past this long is
+	// marked wake-unacked (default 15 — DefaultUnackedWakeMin; zero = the
+	// engine default, the same pattern as the stale fields above).
+	UnackedWakeMin int `json:"unacked_wake_min,omitempty"`
 	// ReviewerStaleDays: an OPT-IN day-scale window (0/absent = OFF —
 	// unlike the minute fields above, whose zero means "engine default"):
 	// a review row with a reviewer that has had no row activity past this
