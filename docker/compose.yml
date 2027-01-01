@@ -76,6 +76,14 @@ services:
       LIAISELY_GITHUB_APP_ID: ${LIAISELY_GITHUB_APP_ID:-}
       LIAISELY_GITHUB_INSTALLATION_ID: ${LIAISELY_GITHUB_INSTALLATION_ID:-}
       LIAISELY_GITHUB_APP_KEY_FILE: ${LIAISELY_GITHUB_APP_KEY_FILE:-}
+      # Gitea observation (layer 2, docs/operations.md §3 item 7): all-or-nothing —
+      # set both or neither (a partial set is a startup failure); layered on the
+      # poller credential (no LIAISELY_GITHUB_TOKEN/App, no observation). The token
+      # must be READ-ONLY (no repo-write scope — the observation client has no
+      # write methods; the merge act stays GitHub-only by construction). Unset =
+      # no client, byte-for-byte the layer-1 skip.
+      LIAISELY_GITEA_URL: ${LIAISELY_GITEA_URL:-}
+      LIAISELY_GITEA_TOKEN: ${LIAISELY_GITEA_TOKEN:-}
     volumes:
       - liaisely-data:/data
       # App credential mode only: LIAISELY_GITHUB_APP_KEY_FILE names a
