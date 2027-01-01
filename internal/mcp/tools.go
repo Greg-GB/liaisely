@@ -1125,6 +1125,11 @@ type createIn struct {
 	// creation-time only; omitted = no declaration (byte-for-byte
 	// today). The engine spawns the due runs as children of this row.
 	Recurrence *model.Recurrence `json:"recurrence,omitempty" jsonschema:"recurrence declaration (optional; LIA-452): {period: a Go duration like '24h', plus EXACTLY ONE of until (an RFC3339 instant) or count (a positive run count)}; the engine spawns the due runs as children of this row on the serve tick; creation-time only"`
+	// ScheduledWake: the engine-native scheduled-wake declaration —
+	// {schedule, wake, skip_if_open_child, until|count}, creation-time
+	// only; omitted = no declaration (byte-for-byte today). The engine
+	// mentions the named agents on each due fire.
+	ScheduledWake *model.ScheduledWake `json:"scheduled_wake,omitempty" jsonschema:"scheduled-wake declaration (optional): {schedule: {daily_at: 'HH:MM' with tz, OR at: an RFC3339 one-shot instant}, wake: {agents: at least one agent, on_row: optional}, skip_if_open_child: bool, plus EXACTLY ONE of until or count for a recurring schedule}; the engine mentions the named agents on each due fire; creation-time only"`
 	// Children (LIA-450): the atomic multi-row create — a tree of child
 	// rows created in the SAME transaction as the root (all-or-nothing).
 	// A child's parent is its CONTAINING NODE (the tree position is the
@@ -1173,6 +1178,9 @@ func specFromCreateIn(in createIn) (model.TaskSpec, error) {
 	if in.Recurrence != nil {
 		spec.Recurrence = in.Recurrence
 	}
+	if in.ScheduledWake != nil {
+		spec.ScheduledWake = in.ScheduledWake
+	}
 	for _, ch := range in.Children {
 		cs, err := specFromCreateIn(ch)
 		if err != nil {
@@ -1214,7 +1222,35 @@ var createInSchema = func() map[string]any {
 		"due":        map[string]any{"type": "string", "description": "due (optional): ISO-8601 (RFC3339) instant, e.g. 2026-11-16T12:00:00Z; empty = unscheduled"},
 		"template":   map[string]any{"type": "string", "description": "task template name (optional; M13, LIA-457): the skeleton fills the fields you leave empty (title, description, labels) — an explicit field wins over the template; unknown template = a refusal. Built-ins: bug, feature, docs, review"},
 		"recurrence": map[string]any{"type": "object", "description": "recurrence declaration (optional; LIA-452): the engine spawns the due runs as children of this row on the serve tick; creation-time only; omitted = no declaration", "properties": map[string]any{"period": map[string]any{"type": "string", "description": "a Go duration, e.g. 24h (required)"}, "until": map[string]any{"type": "string", "description": "an RFC3339 instant (exactly one of until/count)"}, "count": map[string]any{"type": "integer", "minimum": 1, "description": "a positive run count (exactly one of until/count)"}}, "required": []string{"period"}},
-		"children":   map[string]any{"type": "array", "items": map[string]any{"$ref": "#/$defs/node"}, "description": "child rows created atomically with this one (tree; all-or-nothing); a child's parent is its containing node — the tree position is the parent; keys assigned depth-first"},
+		"scheduled_wake": map[string]any{
+			"type":        "object",
+			"description": "scheduled-wake declaration (optional): the engine mentions the named agents on each due fire; creation-time only; omitted = no declaration",
+			"properties": map[string]any{
+				"schedule": map[string]any{
+					"type":        "object",
+					"description": "the wall-clock schedule: exactly one of daily_at (recurring) or at (one-shot)",
+					"properties": map[string]any{
+						"daily_at": map[string]any{"type": "string", "description": "HH:MM — recurring daily at this wall-clock"},
+						"at":       map[string]any{"type": "string", "description": "an RFC3339 one-shot instant"},
+						"tz":       map[string]any{"type": "string", "description": "IANA tz for daily_at (default UTC)"},
+					},
+				},
+				"wake": map[string]any{
+					"type":        "object",
+					"description": "the wake a fire fans out",
+					"properties": map[string]any{
+						"agents": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "agents mentioned on fire (at least one)"},
+						"on_row": map[string]any{"type": "string", "description": "self or a task key (default self)"},
+					},
+					"required": []string{"agents"},
+				},
+				"skip_if_open_child": map[string]any{"type": "boolean", "description": "skip the fire while the previous run's child row is non-terminal"},
+				"until":              map[string]any{"type": "string", "description": "an RFC3339 instant (exactly one of until/count for a recurring schedule)"},
+				"count":              map[string]any{"type": "integer", "minimum": 1, "description": "a positive fire count (exactly one of until/count for a recurring schedule)"},
+			},
+			"required": []string{"schedule", "wake"},
+		},
+		"children": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/$defs/node"}, "description": "child rows created atomically with this one (tree; all-or-nothing); a child's parent is its containing node — the tree position is the parent; keys assigned depth-first"},
 	}
 	rootProps := map[string]any{
 		"board": map[string]any{"type": "string", "description": "board key"},

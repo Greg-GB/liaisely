@@ -632,21 +632,22 @@ func (c *Remote) CreateTask(ctx context.Context, board string, spec model.TaskSp
 // dueIn; Priority is a pointer (0 = unset).
 func specToCreateBody(spec model.TaskSpec) createTaskBody {
 	b := createTaskBody{
-		Title:       spec.Title,
-		Description: spec.Description,
-		Reviewer:    spec.Reviewer,
-		Labels:      spec.Labels,
-		Paths:       spec.Paths,
-		Artifacts:   spec.Artifacts,
-		Parent:      spec.Parent,
-		BlockedBy:   spec.BlockedBy,
-		Status:      spec.Status,
-		Due:         dueIn(spec.Due),
-		Template:    spec.Template,
-		Recurrence:  spec.Recurrence,
-		Risk:        spec.Risk,
-		Steps:       spec.Steps,
-		Ordered:     spec.Ordered,
+		Title:         spec.Title,
+		Description:   spec.Description,
+		Reviewer:      spec.Reviewer,
+		Labels:        spec.Labels,
+		Paths:         spec.Paths,
+		Artifacts:     spec.Artifacts,
+		Parent:        spec.Parent,
+		BlockedBy:     spec.BlockedBy,
+		Status:        spec.Status,
+		Due:           dueIn(spec.Due),
+		Template:      spec.Template,
+		Recurrence:    spec.Recurrence,
+		ScheduledWake: spec.ScheduledWake,
+		Risk:          spec.Risk,
+		Steps:         spec.Steps,
+		Ordered:       spec.Ordered,
 	}
 	if spec.Priority != 0 {
 		p := spec.Priority

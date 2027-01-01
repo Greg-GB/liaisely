@@ -25,7 +25,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-//go:embed schema.sql schema_v2.sql schema_v3.sql schema_v4.sql schema_v5.sql schema_v6.sql schema_v7.sql schema_v8.sql schema_v9.sql schema_v10.sql schema_v11.sql schema_v12.sql schema_v13.sql schema_v14.sql schema_v15.sql schema_v16.sql schema_v17.sql schema_v18.sql schema_v19.sql schema_v20.sql schema_v21.sql schema_v22.sql schema_v23.sql schema_v24.sql schema_v25.sql schema_v26.sql schema_v27.sql schema_v28.sql schema_v29.sql schema_v30.sql schema_v31.sql schema_v32.sql schema_v33.sql schema_v34.sql schema_v35.sql schema_v36.sql schema_v37.sql schema_v38.sql schema_v39.sql schema_v40.sql schema_v41.sql schema_v42.sql schema_v43.sql
+//go:embed schema.sql schema_v2.sql schema_v3.sql schema_v4.sql schema_v5.sql schema_v6.sql schema_v7.sql schema_v8.sql schema_v9.sql schema_v10.sql schema_v11.sql schema_v12.sql schema_v13.sql schema_v14.sql schema_v15.sql schema_v16.sql schema_v17.sql schema_v18.sql schema_v19.sql schema_v20.sql schema_v21.sql schema_v22.sql schema_v23.sql schema_v24.sql schema_v25.sql schema_v26.sql schema_v27.sql schema_v28.sql schema_v29.sql schema_v30.sql schema_v31.sql schema_v32.sql schema_v33.sql schema_v34.sql schema_v35.sql schema_v36.sql schema_v37.sql schema_v38.sql schema_v39.sql schema_v40.sql schema_v41.sql schema_v42.sql schema_v43.sql schema_v44.sql
 var schemaFS embed.FS
 
 // DB wraps the SQLite handle.
@@ -45,7 +45,7 @@ type Queryer interface {
 }
 
 // SchemaVersion is the current schema version.
-const SchemaVersion = 43
+const SchemaVersion = 44
 
 // Open opens (creating if needed) the SQLite file at path with the
 // production pragmas: WAL for durable concurrent reads, busy timeout so
@@ -151,6 +151,7 @@ func (db *DB) migrations() map[int]func(context.Context, *sql.Tx) error {
 		41: db.migrateV41,
 		42: db.migrateV42,
 		43: db.migrateV43,
+		44: db.migrateV44,
 	}
 }
 
@@ -559,6 +560,15 @@ func (db *DB) migrateV42(ctx context.Context, tx *sql.Tx) error {
 // wire omits the field when empty).
 func (db *DB) migrateV43(ctx context.Context, tx *sql.Tx) error {
 	return applyMigrationFile(ctx, tx, "schema_v43.sql")
+}
+
+// migrateV44 adds the scheduled-wake declaration columns:
+// the wake declaration, the fire counter, the next-due state, and the
+// last-fired stamp on the task row; the board flag opts a board into
+// the sweep. NULL/0 = no declaration / not opted in (byte-for-byte
+// today's row and board shape).
+func (db *DB) migrateV44(ctx context.Context, tx *sql.Tx) error {
+	return applyMigrationFile(ctx, tx, "schema_v44.sql")
 }
 
 // WriteTx runs fn inside one BEGIN IMMEDIATE transaction.

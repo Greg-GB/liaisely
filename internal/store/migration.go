@@ -293,6 +293,15 @@ var schemaObjects = []schemaObject{
 	// identity for Gitea observations; '' = unrecorded (the GitHub
 	// observations, every historical row).
 	columnObject("pr_facts", "repo", 43),
+	// v44 — the scheduled-wake declaration: the wake
+	// declaration JSON, the fire counter, the next-due state, and the
+	// last-fired stamp on the task row (NULL = no declaration);
+	// the board flag opts a board into the sweep.
+	columnObject("tasks", "scheduled_wake_json", 44),
+	columnObject("tasks", "scheduled_wake_runs", 44),
+	columnObject("tasks", "scheduled_wake_next_due", 44),
+	columnObject("tasks", "scheduled_wake_last_fired", 44),
+	columnObject("boards", "scheduled_wake", 44),
 }
 
 // verifySchemaObjects checks the manifest at version: every object

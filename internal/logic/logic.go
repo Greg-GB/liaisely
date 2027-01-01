@@ -613,6 +613,15 @@ func (c *Core) taskToModel(ctx context.Context, q store.Queryer, t *store.TaskRo
 			out.RecurrenceNextDue = t.RecurrenceNextDue
 		}
 	}
+	if t.ScheduledWakeJSON != nil {
+		var w model.ScheduledWake
+		if err := json.Unmarshal([]byte(*t.ScheduledWakeJSON), &w); err == nil {
+			out.ScheduledWake = &w
+			out.ScheduledWakeRuns = &t.ScheduledWakeRuns
+			out.ScheduledWakeNextDue = t.ScheduledWakeNextDue
+			out.ScheduledWakeLastFired = t.ScheduledWakeLastFired
+		}
+	}
 	// The review-decision record (the review-rules rollout, R1;
 	// LIA-724): nil column = no decision recorded (the pre-routing
 	// world). A non-nil empty value cannot occur — the write path

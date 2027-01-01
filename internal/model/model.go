@@ -397,13 +397,25 @@ type Task struct {
 	RecurrenceNextDue *time.Time `json:"recurrence_next_due,omitempty"`
 	// RecurrenceRuns — runs spawned so far (the engine's run counter):
 	// nil when the row carries no declaration.
-	RecurrenceRuns *int      `json:"recurrence_runs,omitempty"`
-	CreatedBy      string    `json:"created_by"`
-	UpdatedBy      string    `json:"updated_by"`
-	A2AID          *string   `json:"a2a_id,omitempty"` // A2A task UUID join (§18.5)
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
-	Version        int       `json:"version"` // optimistic concurrency token
+	RecurrenceRuns *int `json:"recurrence_runs,omitempty"`
+	// ScheduledWake — the scheduled-wake declaration: nil when the
+	// row carries no declaration.
+	ScheduledWake *ScheduledWake `json:"scheduled_wake,omitempty"`
+	// ScheduledWakeNextDue — the next fire instant for an armed declaration:
+	// nil when spent or when the row carries no declaration.
+	ScheduledWakeNextDue *time.Time `json:"scheduled_wake_next_due,omitempty"`
+	// ScheduledWakeLastFired — the previous fire's stamp (the engine's fire
+	// record): nil when never fired or when the row carries no declaration.
+	ScheduledWakeLastFired *time.Time `json:"scheduled_wake_last_fired,omitempty"`
+	// ScheduledWakeRuns — fires so far (the engine's fire counter): nil when
+	// the row carries no declaration.
+	ScheduledWakeRuns *int      `json:"scheduled_wake_runs,omitempty"`
+	CreatedBy         string    `json:"created_by"`
+	UpdatedBy         string    `json:"updated_by"`
+	A2AID             *string   `json:"a2a_id,omitempty"` // A2A task UUID join (§18.5)
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+	Version           int       `json:"version"` // optimistic concurrency token
 }
 
 // TaskState carries a task plus the workflow state the UI/agent needs around
@@ -602,12 +614,15 @@ const (
 	// board's URL-less PR artifacts are observed against. "" clears the
 	// binding back to the deployment's configured repo. The same
 	// board-level event class as stale-window-set.
-	EventGitHubRepoSet EventKind = "github-repo-set"
-	EventTaskCreated   EventKind = "task-created"
-	EventTaskMoved     EventKind = "task-moved"    // data: from, to, note?, reflex?
-	EventTaskRecurred  EventKind = "task-recurred" // data: parent, run (the LIA-452 spawn reflex: the child key is the task field)
-	EventClaimed       EventKind = "claimed"       // data: ttl_min
-	EventClaimExpired  EventKind = "claim-expired"
+	EventGitHubRepoSet        EventKind = "github-repo-set"
+	EventTaskCreated          EventKind = "task-created"
+	EventTaskMoved            EventKind = "task-moved"             // data: from, to, note?, reflex?
+	EventTaskRecurred         EventKind = "task-recurred"          // data: parent, run (the recurrence spawn reflex: the child key is the task field)
+	EventScheduledWakeFired   EventKind = "scheduled-wake-fired"   // data: parent, run (the fire reflex: the run row key is the task field)
+	EventScheduledWakeSkipped EventKind = "scheduled-wake-skipped" // data: parent, run, reason (the guard: the fire was skipped while the previous run child was open; the declaring row is the task field)
+	EventScheduledWakeMissed  EventKind = "scheduled-wake-missed"  // data: parent, late_by_hours (the missed-fire mark: a recurring fire landed more than one period late; the declaring row is the task field)
+	EventClaimed              EventKind = "claimed"                // data: ttl_min
+	EventClaimExpired         EventKind = "claim-expired"
 	// EventCeilingReset — the operator's attempt-ceiling reset (LIA-449,
 	// docs/llm-surfaces.md §4a): the human "resume" decision after the
 	// ops ceiling. data: note (the required reason). The count derivation
@@ -2468,6 +2483,10 @@ type TaskSpec struct {
 	// nil = no declaration = today's row, byte-for-byte. Validated on
 	// write; creation-time only (the patch surface never carries it).
 	Recurrence *Recurrence `json:"recurrence,omitempty"`
+	// ScheduledWake — the engine-native scheduled-wake declaration:
+	// nil = no declaration = today's row, byte-for-byte. Validated on
+	// write; creation-time only (the patch surface never carries it).
+	ScheduledWake *ScheduledWake `json:"scheduled_wake,omitempty"`
 	// Children — the atomic multi-row create (LIA-450): a tree of child
 	// specs created in the SAME transaction as the root (all-or-nothing).
 	// A child's parent is its containing node (the tree position is the

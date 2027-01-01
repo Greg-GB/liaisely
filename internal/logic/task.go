@@ -172,6 +172,11 @@ func (c *Core) createNodeTx(ctx context.Context, tx *sql.Tx, b *store.BoardRow, 
 			return fail(err)
 		}
 	}
+	if spec.ScheduledWake != nil {
+		if err := ValidateScheduledWake(spec.ScheduledWake); err != nil {
+			return fail(err)
+		}
+	}
 	startSt, ok := wf.ByRole(model.RoleStart)
 	if !ok {
 		return fail(model.Internalf("workflow has no start role"))
@@ -304,6 +309,20 @@ func (c *Core) createNodeTx(ctx context.Context, tx *sql.Tx, b *store.BoardRow, 
 		// has passed) stores NULL — armed-looking, never spawning.
 		if next, spent := RecurrenceNextDue(spec.Recurrence, now, 0); !spent {
 			row.RecurrenceNextDue = next
+		}
+	}
+	if spec.ScheduledWake != nil {
+		wj, err := json.Marshal(spec.ScheduledWake)
+		if err != nil {
+			return fail(model.Internalf("encode scheduled_wake: %v", err))
+		}
+		s := string(wj)
+		row.ScheduledWakeJSON = &s
+		// The initial schedule state: fire 1 is the first wall-clock
+		// occurrence after the arm instant. A declaration already spent
+		// at the arm instant stores NULL — armed-looking, never firing.
+		if next, spent := ScheduledWakeNextDue(spec.ScheduledWake, now, 0); !spent {
+			row.ScheduledWakeNextDue = next
 		}
 	}
 	if spec.A2AID != "" {

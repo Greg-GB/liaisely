@@ -125,6 +125,20 @@ type TaskRow struct {
 	// makes it non-derivable from the run counter — a missed period is
 	// skipped, not replayed).
 	RecurrenceNextDue *time.Time
+	// ScheduledWake — the engine-native scheduled-wake declaration,
+	// stored as the JSON text as created (creation-time-only, immutable
+	// after); nil = no declaration = today's row by construction.
+	// ScheduledWakeRuns — the engine's fire counter for an armed declaration
+	// (0 = none yet); engine-written by the sweep, never agent-set.
+	ScheduledWakeJSON *string
+	ScheduledWakeRuns int
+	// ScheduledWakeNextDue — the schedule state for an armed declaration: the
+	// next fire instant (NULL = spent or disarmed, or no declaration).
+	// Engine-written by the sweep.
+	ScheduledWakeNextDue *time.Time
+	// ScheduledWakeLastFired — the previous fire's stamp (NULL = never fired).
+	// Engine-written by the sweep.
+	ScheduledWakeLastFired *time.Time
 }
 
 const taskCols = `id, board, key, title, description, status, priority, assignee,
@@ -133,43 +147,48 @@ const taskCols = `id, board, key, title, description, status, priority, assignee
 	updated_at, version, attention_reason, attention_since, awaiting_merge_since,
 	last_gate_refusal, due, ordered, cost, recurrence_json, recurrence_runs,
 	recurrence_next_due, risk, review_decision_json, steps_json, working_memory,
-	evidence_json`
+	evidence_json, scheduled_wake_json, scheduled_wake_runs,
+	scheduled_wake_next_due, scheduled_wake_last_fired`
 
 func scanTask(s scanner) (*TaskRow, error) {
 	var t TaskRow
 	var (
-		labels           string
-		artifacts        string
-		paths            string
-		parentID         sql.NullInt64
-		claimEx          sql.NullString
-		blockedSt        sql.NullString
-		blockedRsn       sql.NullString
-		a2aID            sql.NullString
-		attentionRsn     sql.NullString
-		attentionSnce    sql.NullString
-		awaitingMergeSnc sql.NullString
-		lastGateRfsn     sql.NullString
-		due              sql.NullString
-		ordered          int
-		cost             sql.NullFloat64
-		recurrenceJSON   sql.NullString
-		recurrenceRuns   int
-		recurrenceNext   sql.NullString
-		reviewDecision   sql.NullString
-		createdAt        string
-		updatedAt        string
-		risk             string
-		stepsJSON        string
-		workingMemory    sql.NullString
-		evidenceJSON     sql.NullString
+		labels                 string
+		artifacts              string
+		paths                  string
+		parentID               sql.NullInt64
+		claimEx                sql.NullString
+		blockedSt              sql.NullString
+		blockedRsn             sql.NullString
+		a2aID                  sql.NullString
+		attentionRsn           sql.NullString
+		attentionSnce          sql.NullString
+		awaitingMergeSnc       sql.NullString
+		lastGateRfsn           sql.NullString
+		due                    sql.NullString
+		ordered                int
+		cost                   sql.NullFloat64
+		recurrenceJSON         sql.NullString
+		recurrenceRuns         int
+		recurrenceNext         sql.NullString
+		reviewDecision         sql.NullString
+		createdAt              string
+		updatedAt              string
+		risk                   string
+		stepsJSON              string
+		workingMemory          sql.NullString
+		evidenceJSON           sql.NullString
+		scheduledWakeJSON      sql.NullString
+		scheduledWakeRuns      int
+		scheduledWakeNextDue   sql.NullString
+		scheduledWakeLastFired sql.NullString
 	)
 	err := s.Scan(&t.ID, &t.Board, &t.Key, &t.Title, &t.Description, &t.Status,
 		&t.Priority, &t.Assignee, &t.Reviewer, &labels, &artifacts, &paths, &parentID,
 		&claimEx, &blockedSt, &blockedRsn, &t.CreatedBy, &t.UpdatedBy, &a2aID,
 		&createdAt, &updatedAt, &t.Version, &attentionRsn, &attentionSnce,
 		&awaitingMergeSnc, &lastGateRfsn, &due, &ordered, &cost, &recurrenceJSON,
-		&recurrenceRuns, &recurrenceNext, &risk, &reviewDecision, &stepsJSON, &workingMemory, &evidenceJSON)
+		&recurrenceRuns, &recurrenceNext, &risk, &reviewDecision, &stepsJSON, &workingMemory, &evidenceJSON, &scheduledWakeJSON, &scheduledWakeRuns, &scheduledWakeNextDue, &scheduledWakeLastFired)
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +226,10 @@ func scanTask(s scanner) (*TaskRow, error) {
 		return nil, fmt.Errorf("task %d steps: %w", t.ID, err)
 	}
 	t.WorkingMemory = nullStr(workingMemory)
+	t.ScheduledWakeJSON = nullStr(scheduledWakeJSON)
+	t.ScheduledWakeRuns = scheduledWakeRuns
+	t.ScheduledWakeNextDue = nullTime(scheduledWakeNextDue)
+	t.ScheduledWakeLastFired = nullTime(scheduledWakeLastFired)
 	if evidenceJSON.Valid {
 		t.Evidence, err = decodeJSONEvidence(evidenceJSON.String)
 		if err != nil {
@@ -314,13 +337,13 @@ func CreateTask(ctx context.Context, tx *sql.Tx, r *TaskRow, blockedBy []string)
 		`INSERT INTO tasks (board, key, title, description, status, priority, assignee,
 		   reviewer, labels_json, artifacts_json, paths_json, parent_id, created_by, updated_by,
 		   a2a_id, created_at, updated_at, version, due, ordered, recurrence_json,
-		   recurrence_runs, recurrence_next_due, risk, steps_json)
-		 VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+		   recurrence_runs, recurrence_next_due, risk, steps_json, scheduled_wake_json, scheduled_wake_runs, scheduled_wake_next_due, scheduled_wake_last_fired)
+		 VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.Board, r.Key, r.Title, r.Description, r.Status, r.Priority,
 		r.Reviewer, labels, artsJSON, pathsJSON, r.ParentID, r.CreatedBy, r.UpdatedBy,
 		r.A2AID, nowText(r.CreatedAt), nowText(r.UpdatedAt), dueValue(r.Due),
 		boolValue(r.Ordered), r.RecurrenceJSON, recurrenceRunsValue(r.RecurrenceRuns),
-		dueValue(r.RecurrenceNextDue), r.Risk, stepsJSON)
+		dueValue(r.RecurrenceNextDue), r.Risk, stepsJSON, r.ScheduledWakeJSON, recurrenceRunsValue(r.ScheduledWakeRuns), dueValue(r.ScheduledWakeNextDue), dueValue(r.ScheduledWakeLastFired))
 	if err != nil {
 		return 0, fmt.Errorf("insert task: %w", err)
 	}
