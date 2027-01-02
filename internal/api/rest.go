@@ -200,6 +200,11 @@ type createTaskBody struct {
 	// the object {period, until|count}; omitted = no declaration
 	// (byte-for-byte today). Validated on write; creation-time only.
 	Recurrence *model.Recurrence `json:"recurrence,omitempty"`
+	// ScheduledWake — the engine-native scheduled-wake declaration:
+	// the object {schedule, wake, skip_if_open_child, until|count};
+	// omitted = no declaration (byte-for-byte today). Validated on
+	// write; creation-time only.
+	ScheduledWake *model.ScheduledWake `json:"scheduled_wake,omitempty"`
 	// Risk — the risk level declared at creation (M13, LIA-575): "",
 	// "low", "medium", or "high"; absent = the low behavior. The
 	// engine validates it (anything else = the create is refused).
@@ -688,21 +693,22 @@ func specFromCreateBody(b createTaskBody) (model.TaskSpec, error) {
 		priority = *b.Priority
 	}
 	spec := model.TaskSpec{
-		Title:       b.Title,
-		Description: b.Description,
-		Priority:    priority,
-		Reviewer:    b.Reviewer,
-		Labels:      b.Labels,
-		Paths:       b.Paths,
-		Artifacts:   b.Artifacts,
-		Parent:      b.Parent,
-		BlockedBy:   b.BlockedBy,
-		Status:      b.Status,
-		Template:    b.Template,
-		Recurrence:  b.Recurrence,
-		Risk:        b.Risk,
-		Steps:       b.Steps,
-		Ordered:     b.Ordered,
+		Title:         b.Title,
+		Description:   b.Description,
+		Priority:      priority,
+		Reviewer:      b.Reviewer,
+		Labels:        b.Labels,
+		Paths:         b.Paths,
+		Artifacts:     b.Artifacts,
+		Parent:        b.Parent,
+		BlockedBy:     b.BlockedBy,
+		Status:        b.Status,
+		Template:      b.Template,
+		Recurrence:    b.Recurrence,
+		ScheduledWake: b.ScheduledWake,
+		Risk:          b.Risk,
+		Steps:         b.Steps,
+		Ordered:       b.Ordered,
 	}
 	if b.Due != nil {
 		d, err := logic.ParseDue(*b.Due)

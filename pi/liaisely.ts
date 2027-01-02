@@ -1332,6 +1332,12 @@ export default function (pi: ExtensionAPI) {
       token: cfg.token,
       agent: cfg.agent,
       boards: cfg.boards,
+      // The self-maintaining watch list: re-resolve the boards from
+      // the same source (env + LIAISELY_CONFIG) on a timer, so a boards-list
+      // edit reaches a live watcher within one cycle — no pi reload needed.
+      // resolveConfig is fail-closed; the watcher's reconcile keeps the current
+      // feeds untouched on any re-read error.
+      reReadBoards: () => resolveConfig().boards,
       wakeFilter: cfg.wakeFilter,
       build,
       receiptSink: (r) => {

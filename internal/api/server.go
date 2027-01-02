@@ -844,6 +844,12 @@ func (s *Server) Run(ctx context.Context) error {
 				} else if n > 0 {
 					s.log.Info("recurrence", "spawned", n)
 				}
+				n2, err := s.core.SpawnDueScheduledWakes(ctx)
+				if err != nil {
+					s.log.Error("scheduled-wake", "err", err)
+				} else if n2 > 0 {
+					s.log.Info("scheduled-wake", "fired", n2)
+				}
 			}
 		}
 	}()

@@ -53,9 +53,10 @@ func TestMigrateV32StaleWindow(t *testing.T) {
 	// LIA-679; v36, LIA-724; v37, LIA-725; v38, the steps feature PR 1;
 	// v39, the note entity PR 1; v40, the board's GitHub repo binding;
 	// v41, the working-memory field; v42, the structured done-evidence;
-	// v43, the Gitea observation's fact-repo column).
-	if SchemaVersion != 43 {
-		t.Fatalf("SchemaVersion = %d, want 43", SchemaVersion)
+	// v43, the Gitea observation's fact-repo column; v44, the
+	// scheduled-wake declaration LIA-1467).
+	if SchemaVersion != 44 {
+		t.Fatalf("SchemaVersion = %d, want 44", SchemaVersion)
 	}
 	var window int64
 	if err := raw.QueryRowContext(ctx,

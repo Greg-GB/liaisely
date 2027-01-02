@@ -40,6 +40,7 @@ const {
   loadCursor,
   nextCursor,
   normalizeBoards,
+  planReconcile,
   partitionBatch,
   persistCursor,
   readLockOwner,
@@ -1493,5 +1494,147 @@ test("multi-board: one leader lock, N loops — a follower polls nothing (LIA-12
   } finally {
     await w1.stop();
     await w2.stop();
+  }
+});
+
+// --- the self-maintaining watch list -------------------------------
+// The watcher reconciles its feeds against the config source on a timer (when
+// reReadBoards is provided): a board the config adds starts being watched, a
+// board it drops stops — no pi reload needed. These pin the pure plan and the
+// apply: add/drop, fail-closed re-read, the never-empty guard, and the
+// back-compat (absent reReadBoards → static watch list).
+
+test("planReconcile: an identical list yields no churn", () => {
+  const p = planReconcile(["alpha", "beta"], ["alpha", "beta"]);
+  assert.deepEqual(p, { add: [], remove: [] });
+});
+
+test("planReconcile: a desired board the watcher does not hold is added (desired order)", () => {
+  const p = planReconcile(["alpha"], ["beta", "alpha", "gamma"]);
+  assert.deepEqual(p.add, ["beta", "gamma"]);
+  assert.deepEqual(p.remove, []);
+});
+
+test("planReconcile: a held board the config dropped is removed", () => {
+  const p = planReconcile(["alpha", "beta"], ["alpha"]);
+  assert.deepEqual(p.add, []);
+  assert.deepEqual(p.remove, ["beta"]);
+});
+
+test("planReconcile: add and remove together; empty/falsy entries ignored", () => {
+  const p = planReconcile(["alpha", "beta", ""], ["alpha", "gamma", ""]);
+  assert.deepEqual(p.add, ["gamma"]);
+  assert.deepEqual(p.remove, ["beta"]);
+});
+
+// A reconcile watcher: boards=[alpha], a mutable desired list behind
+// reReadBoards, short poll/abort bounds so held long-polls clean up fast.
+function makeReconcileWatcher(board, del, stateDir, getDesired, withReRead = true) {
+  return createWatcher({
+    url: "http://stub-board",
+    token: "t",
+    agent: "pi",
+    boards: ["alpha"],
+    fetch: board.fetch,
+    deliver: del.fn,
+    longPollMs: 100,
+    timeoutMs: 250,
+    backoffBaseMs: 1,
+    backoffMaxMs: 10,
+    stateDir,
+    sleep: fastSleep,
+    ...(withReRead ? { reReadBoards: getDesired } : {}),
+  });
+}
+
+test("reconcile: a config-added board starts being watched; a dropped board stops", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const dir = tmpDir();
+  let desired = ["alpha"];
+  const w = makeReconcileWatcher(board, del, dir, () => desired);
+  try {
+    w.start();
+    assert.deepEqual(Object.keys(w.cursors()), ["alpha"], "starts watching alpha only");
+    desired = ["alpha", "beta"];
+    w.reconcileNow();
+    assert.ok("beta" in w.cursors(), "the config-added board is watched after reconcile");
+    assert.ok("alpha" in w.cursors(), "the standing board is kept");
+    desired = ["alpha"];
+    w.reconcileNow();
+    assert.ok(!("beta" in w.cursors()), "the dropped board is no longer watched");
+    assert.ok("alpha" in w.cursors(), "the standing board survives the drop");
+  } finally {
+    await w.stop();
+  }
+});
+
+test("reconcile: a re-read error is fail-closed — the current feeds stand", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const dir = tmpDir();
+  let boom = false;
+  const w = makeReconcileWatcher(board, del, dir, () => {
+    if (boom) throw new Error("bad config");
+    return ["alpha", "beta"];
+  });
+  try {
+    w.start();
+    boom = true;
+    w.reconcileNow();
+    assert.deepEqual(Object.keys(w.cursors()), ["alpha"], "a failed re-read keeps the current feeds");
+    boom = false;
+    w.reconcileNow();
+    assert.ok("beta" in w.cursors(), "a healthy re-read after the error reconciles");
+  } finally {
+    await w.stop();
+  }
+});
+
+test("reconcile: never empties the watch list — the last feed stands", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const dir = tmpDir();
+  let desired = ["alpha"];
+  const w = makeReconcileWatcher(board, del, dir, () => desired);
+  try {
+    w.start();
+    desired = []; // an empty watch list is an operator fix, not a silent stop
+    w.reconcileNow();
+    assert.deepEqual(Object.keys(w.cursors()), ["alpha"], "the last feed is never dropped");
+  } finally {
+    await w.stop();
+  }
+});
+
+test("reconcile: a replacement (drop one board, add another) applies — a rename is not emptying", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const dir = tmpDir();
+  let desired = ["alpha"];
+  const w = makeReconcileWatcher(board, del, dir, () => desired);
+  try {
+    w.start();
+    assert.deepEqual(Object.keys(w.cursors()), ["alpha"], "starts watching alpha");
+    desired = ["beta"]; // a rename: drop alpha, add beta — the list stays non-empty
+    w.reconcileNow();
+    assert.ok("beta" in w.cursors(), "the replacement board is watched");
+    assert.ok(!("alpha" in w.cursors()), "the renamed-away board is dropped");
+  } finally {
+    await w.stop();
+  }
+});
+
+test("reconcile: absent reReadBoards disables it — reconcileNow is a no-op (back-compat)", async () => {
+  const board = makeStubBoard();
+  const del = makeDeliverer();
+  const dir = tmpDir();
+  const w = makeReconcileWatcher(board, del, dir, () => ["alpha"], false);
+  try {
+    w.start();
+    w.reconcileNow(); // no-op: no reReadBoards
+    assert.deepEqual(Object.keys(w.cursors()), ["alpha"], "the static watch list is unchanged");
+  } finally {
+    await w.stop();
   }
 });

@@ -4206,6 +4206,28 @@
             "nullable": true,
             "description": "The recurrence run counter: runs spawned so far (the child count for an armed declaration); absent when the row carries no declaration. Engine-written by the spawner."
           },
+          "scheduled_wake": {
+            "type": "object",
+            "nullable": true,
+            "description": "The engine-native scheduled-wake declaration: {schedule, wake, skip_if_open_child, until|count}. Creation-time only (immutable after). The serve tick sweeps armed declarations and mentions the named agents on each due fire (the scheduled-wake-fired reflex event); absent = today's row, byte-for-byte."
+          },
+          "scheduled_wake_next_due": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "The scheduled-wake schedule state: the next fire instant for an armed declaration, anchored to the row's creation; null when spent (the count or until law ended it) or disarmed; absent when the row carries no declaration. Engine-written by the sweep."
+          },
+          "scheduled_wake_last_fired": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "The previous fire's stamp (the engine's last-fired marker); null/absent when the row has never fired or carries no declaration. Engine-written by the sweep."
+          },
+          "scheduled_wake_runs": {
+            "type": "integer",
+            "nullable": true,
+            "description": "The scheduled-wake fire counter: fires so far; absent when the row carries no declaration. Engine-written by the sweep."
+          },
           "cost": {
             "type": "number",
             "nullable": true,
@@ -5543,6 +5565,10 @@
           "recurrence": {
             "type": "object",
             "description": "The engine-native recurrence declaration: {period (a Go duration string, e.g. 24h), plus EXACTLY ONE of until (an RFC3339 instant) or count (a positive integer run count)}; neither or both = BAD_REQUEST. Creation-time only; omitted = no declaration (byte-for-byte today). Validated on write; the engine spawns the due runs as children on an opted-in board."
+          },
+          "scheduled_wake": {
+            "type": "object",
+            "description": "The engine-native scheduled-wake declaration: {schedule: {daily_at: 'HH:MM' with tz, OR at: an RFC3339 one-shot instant}, wake: {agents: at least one agent, on_row: optional}, skip_if_open_child: bool, plus EXACTLY ONE of until or count for a recurring schedule}; a recurring schedule with neither or both bounds = BAD_REQUEST. Creation-time only; omitted = no declaration (byte-for-byte today). Validated on write; the engine mentions the named agents on each due fire."
           },
           "ordered": {
             "type": "boolean",
