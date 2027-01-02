@@ -381,9 +381,9 @@ operator opts in) is unchanged; activation is an operator action:
    `owner/repo`, and the startup sweep re-queries every PR (a full
    re-query on restart is deliberate — GitHub's state is the source of
    truth).
-7. **Gitea observation (layer 2, opt-in).** The board's
-   private Gitea mirrors carry the PRs the nightly loop actually works
-   (the GitHub promotion is the operator's hand). With the Gitea
+7. **Gitea observation (layer 2, opt-in).** A board whose PRs live on a
+   self-hosted Gitea forge can have those refs observed natively instead
+   of skipped. With the Gitea
    config present, a foreign-forge artifact ref whose URL's host(:port)
    names the configured endpoint is observed through the Gitea read
    API — the same pr-fact law (one GET, one report, the merged
@@ -401,8 +401,8 @@ operator opts in) is unchanged; activation is an operator action:
    command populates it from the durable copy:
    `LIAISELY_GITEA_TOKEN="$(cat data/gitea-ro-token)"` (the `data/`
    pattern, item 4). **Deploy note:** the observation runs in-process
-   on `serve` — the board host must reach the Gitea endpoint (the
-   LAN-local mirrors' shape; a container needs the route). Verify
+   on `serve` — the board host must reach the Gitea endpoint (a
+   container needs the route). Verify
    after the restart (item 6's log): the startup log carries
    `gitea observation enabled` with the `endpoint` field; a
    matched-forge ref lands as a fact with the `repo` field set, a

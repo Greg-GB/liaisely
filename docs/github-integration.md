@@ -213,12 +213,12 @@ assignee stays in the durable event log and delivers on revival.
     binds nothing reads exactly the old shape (the configured repo
     answers — every historical row's construction, byte-for-byte).
   - **The forge law:** a URL naming a repo on ANOTHER host
-    (the deployment's Gitea mirrors, a GitHub Enterprise, an ssh remote
+    (a self-hosted Gitea, a GitHub Enterprise, an ssh remote
     off github.com) is that forge's ref and is SKIPPED — named on the
     log, never silent: PR numbering is per-forge, so the fall-through
     would report a same-numbered GitHub PR's facts against the row (the
-    evidence: a Gitea mirror PR observed as GitHub's PR #1,
-    "merged" 18 days before the Gitea PR existed). No GET, no fact, no
+    evidence: a foreign-forge PR observed as GitHub's PR #1,
+    "merged" 18 days before it existed). No GET, no fact, no
     policy act — and the merge act is GitHub-only by construction (the
     Merger writes GitHub; a foreign forge's merge endpoint is not the
     Merger's to reach). Observing the foreign forge itself is the next

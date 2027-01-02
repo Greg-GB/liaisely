@@ -19,8 +19,7 @@
 // GitHub's Bearer — Gitea's own law); the URL carries the /api/v1
 // prefix the instance serves.
 //
-// Field mapping (verified live on the instance 2026-12-31, Gitea 29.0.0,
-// the mirror's first PR): state ("open"/"closed"), merged (bool), merged_at,
+// Field mapping (the Gitea 29.0.0 PR JSON shape): state ("open"/"closed"), merged (bool), merged_at,
 // merge_commit_sha, head.sha, labels[].name, body, updated_at,
 // changed_files, mergeable. Additions/deletions are NOT in Gitea's PR
 // JSON (the files endpoint carries them — a follow-on surface, and the

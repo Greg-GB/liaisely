@@ -14,13 +14,13 @@
 //
 // The forge law sits ABOVE the precedence chain: the
 // poller's client speaks GitHub's API, so an artifact URL naming a
-// repo on ANOTHER host (the deployment's Gitea mirrors, a GitHub
+// repo on ANOTHER host (a self-hosted Gitea, a GitHub
 // Enterprise, an ssh remote off github.com) is that forge's ref — and
 // PR numbering is per-forge: the same number on GitHub is a DIFFERENT
 // PR. Such a ref is skipped (named on the log, never silent), never
 // re-interpreted against GitHub through the fall-through — the
 // per-forge collision would report a same-numbered GitHub PR's facts
-// against the row (the evidence: a Gitea mirror PR observed
+// against the row (the evidence: a foreign-forge PR observed
 // as GitHub's PR #1, "merged" 18 days before it existed). Observing
 // the foreign forge itself (Gitea reads) is the follow-up: the
 // artifact ref stays numeric, the URL disambiguates the forge.
