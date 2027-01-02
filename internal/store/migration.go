@@ -302,6 +302,11 @@ var schemaObjects = []schemaObject{
 	columnObject("tasks", "scheduled_wake_next_due", 44),
 	columnObject("tasks", "scheduled_wake_last_fired", 44),
 	columnObject("boards", "scheduled_wake", 44),
+	// v45 — the forge-side review request: the last
+	// observed requested-reviewer set on an open PR — the
+	// transition-dedupe anchor for the reviewer wake. '' = never
+	// observed (every historical row); a JSON array otherwise.
+	columnObject("pr_facts", "requested_reviewers_json", 45),
 }
 
 // verifySchemaObjects checks the manifest at version: every object

@@ -76,16 +76,26 @@ type PRFactRow struct {
 	// preserves the stamp across every report that is not a Gitea state
 	// observation (the orthogonality law).
 	Repo string
+	// RequestedReviewersJSON is the last observed requested-reviewer
+	// set on an open PR (the forge-side review request: a
+	// JSON array of the forge logins, '' = never observed (every
+	// historical row — byte-for-byte); an empty array = observed, no
+	// reviewers requested. The transition-dedupe anchor for the
+	// reviewer wake: the engine diffs the observed set against the
+	// stored one and wakes each newly added registered board agent
+	// once. Only an OPEN state observation of the poller path moves
+	// it; every other observation preserves it (the orthogonality law).
+	RequestedReviewersJSON string
 }
 
 // prFactSelect is the shared column list (order = PRFactRow field order).
-const prFactSelect = `board, task_key, pr_ref, state, merged_at, merge_commit, last_reported, reported_by, error_class, review_verdict, review_note, check_name, check_conclusion, no_auto_pr_label, no_auto_row_label, first_green_at, label_at_first_green, late_hold_at, files_json, diff_files, diff_lines, authors_json, head_sha, repo`
+const prFactSelect = `board, task_key, pr_ref, state, merged_at, merge_commit, last_reported, reported_by, error_class, review_verdict, review_note, check_name, check_conclusion, no_auto_pr_label, no_auto_row_label, first_green_at, label_at_first_green, late_hold_at, files_json, diff_files, diff_lines, authors_json, head_sha, repo, requested_reviewers_json`
 
 func scanPRFactRow(board, taskKey, prRef, state string, mergedAt sql.NullString,
 	mergeCommit, lastReported, reportedBy, errorClass, reviewVerdict, reviewNote,
 	checkName, checkConclusion string, noAutoPRLabel, noAutoRowLabel sql.NullInt64,
 	firstGreenAt sql.NullString, labelAtFirstGreen sql.NullInt64, lateHoldAt sql.NullString,
-	filesJSON, authorsJSON, headSHA, repo string, diffFiles, diffLines sql.NullInt64) (*PRFactRow, error) {
+	filesJSON, authorsJSON, headSHA, repo, requestedReviewersJSON string, diffFiles, diffLines sql.NullInt64) (*PRFactRow, error) {
 	t, err := parseText(lastReported)
 	if err != nil {
 		return nil, fmt.Errorf("pr_facts last_reported: %w", err)
@@ -101,7 +111,7 @@ func scanPRFactRow(board, taskKey, prRef, state string, mergedAt sql.NullString,
 		LateHoldAt: nullTime(lateHoldAt),
 		FilesJSON:  filesJSON, DiffFiles: int(diffFiles.Int64),
 		DiffLines: int(diffLines.Int64), AuthorsJSON: authorsJSON, HeadSHA: headSHA,
-		Repo: repo,
+		Repo: repo, RequestedReviewersJSON: requestedReviewersJSON,
 	}, nil
 }
 
@@ -204,10 +214,10 @@ func GetPRFact(ctx context.Context, q Queryer, board, taskKey, prRef string) (*P
 		mergedAt                                 sql.NullString
 		mergeCommit, lastReported, reportedBy, errCls,
 		verdict, note, checkName, checkConclusion string
-		noAutoPRLabel, noAutoRowLabel, labelAtFirstGreen sql.NullInt64
-		firstGreenAt, lateHoldAt                         sql.NullString
-		filesJSON, authorsJSON, headSHA, repo            string
-		diffFiles, diffLines                             sql.NullInt64
+		noAutoPRLabel, noAutoRowLabel, labelAtFirstGreen              sql.NullInt64
+		firstGreenAt, lateHoldAt                                      sql.NullString
+		filesJSON, authorsJSON, headSHA, repo, requestedReviewersJSON string
+		diffFiles, diffLines                                          sql.NullInt64
 	)
 	err := q.QueryRowContext(ctx,
 		`SELECT `+prFactSelect+` FROM pr_facts WHERE board = ? AND task_key = ? AND pr_ref = ?`,
@@ -215,7 +225,7 @@ func GetPRFact(ctx context.Context, q Queryer, board, taskKey, prRef string) (*P
 		&mergeCommit, &lastReported, &reportedBy, &errCls, &verdict, &note,
 		&checkName, &checkConclusion,
 		&noAutoPRLabel, &noAutoRowLabel, &firstGreenAt, &labelAtFirstGreen, &lateHoldAt,
-		&filesJSON, &diffFiles, &diffLines, &authorsJSON, &headSHA, &repo)
+		&filesJSON, &diffFiles, &diffLines, &authorsJSON, &headSHA, &repo, &requestedReviewersJSON)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -226,7 +236,7 @@ func GetPRFact(ctx context.Context, q Queryer, board, taskKey, prRef string) (*P
 		mergeCommit, lastReported, reportedBy, errCls, verdict, note,
 		checkName, checkConclusion, noAutoPRLabel, noAutoRowLabel,
 		firstGreenAt, labelAtFirstGreen, lateHoldAt,
-		filesJSON, authorsJSON, headSHA, repo, diffFiles, diffLines)
+		filesJSON, authorsJSON, headSHA, repo, requestedReviewersJSON, diffFiles, diffLines)
 }
 
 // ListPRFacts returns a task's facts, by PR ref (deterministic order).
@@ -245,23 +255,23 @@ func ListPRFacts(ctx context.Context, q Queryer, board, taskKey string) ([]*PRFa
 			mergedAt                                 sql.NullString
 			mergeCommit, lastReported, reportedBy, errCls,
 			verdict, note, checkName, checkConclusion string
-			noAutoPRLabel, noAutoRowLabel, labelAtFirstGreen sql.NullInt64
-			firstGreenAt, lateHoldAt                         sql.NullString
-			filesJSON, authorsJSON, headSHA, repo            string
-			diffFiles, diffLines                             sql.NullInt64
+			noAutoPRLabel, noAutoRowLabel, labelAtFirstGreen              sql.NullInt64
+			firstGreenAt, lateHoldAt                                      sql.NullString
+			filesJSON, authorsJSON, headSHA, repo, requestedReviewersJSON string
+			diffFiles, diffLines                                          sql.NullInt64
 		)
 		if err := rows.Scan(&boardCol, &taskKeyCol, &prRefCol, &stateCol, &mergedAt,
 			&mergeCommit, &lastReported, &reportedBy, &errCls, &verdict, &note,
 			&checkName, &checkConclusion,
 			&noAutoPRLabel, &noAutoRowLabel, &firstGreenAt, &labelAtFirstGreen, &lateHoldAt,
-			&filesJSON, &diffFiles, &diffLines, &authorsJSON, &headSHA, &repo); err != nil {
+			&filesJSON, &diffFiles, &diffLines, &authorsJSON, &headSHA, &repo, &requestedReviewersJSON); err != nil {
 			return nil, fmt.Errorf("scan pr fact: %w", err)
 		}
 		r, err := scanPRFactRow(boardCol, taskKeyCol, prRefCol, stateCol, mergedAt,
 			mergeCommit, lastReported, reportedBy, errCls, verdict, note,
 			checkName, checkConclusion, noAutoPRLabel, noAutoRowLabel,
 			firstGreenAt, labelAtFirstGreen, lateHoldAt,
-			filesJSON, authorsJSON, headSHA, repo, diffFiles, diffLines)
+			filesJSON, authorsJSON, headSHA, repo, requestedReviewersJSON, diffFiles, diffLines)
 		if err != nil {
 			return nil, err
 		}
@@ -292,23 +302,23 @@ func ListPRFactsForBoard(ctx context.Context, q Queryer, board string) ([]*PRFac
 			mergedAt                                 sql.NullString
 			mergeCommit, lastReported, reportedBy, errCls,
 			verdict, note, checkName, checkConclusion string
-			noAutoPRLabel, noAutoRowLabel, labelAtFirstGreen sql.NullInt64
-			firstGreenAt, lateHoldAt                         sql.NullString
-			filesJSON, authorsJSON, headSHA, repo            string
-			diffFiles, diffLines                             sql.NullInt64
+			noAutoPRLabel, noAutoRowLabel, labelAtFirstGreen              sql.NullInt64
+			firstGreenAt, lateHoldAt                                      sql.NullString
+			filesJSON, authorsJSON, headSHA, repo, requestedReviewersJSON string
+			diffFiles, diffLines                                          sql.NullInt64
 		)
 		if err := rows.Scan(&boardCol, &taskKeyCol, &prRefCol, &stateCol, &mergedAt,
 			&mergeCommit, &lastReported, &reportedBy, &errCls, &verdict, &note,
 			&checkName, &checkConclusion,
 			&noAutoPRLabel, &noAutoRowLabel, &firstGreenAt, &labelAtFirstGreen, &lateHoldAt,
-			&filesJSON, &diffFiles, &diffLines, &authorsJSON, &headSHA, &repo); err != nil {
+			&filesJSON, &diffFiles, &diffLines, &authorsJSON, &headSHA, &repo, &requestedReviewersJSON); err != nil {
 			return nil, fmt.Errorf("scan pr fact: %w", err)
 		}
 		r, err := scanPRFactRow(boardCol, taskKeyCol, prRefCol, stateCol, mergedAt,
 			mergeCommit, lastReported, reportedBy, errCls, verdict, note,
 			checkName, checkConclusion, noAutoPRLabel, noAutoRowLabel,
 			firstGreenAt, labelAtFirstGreen, lateHoldAt,
-			filesJSON, authorsJSON, headSHA, repo, diffFiles, diffLines)
+			filesJSON, authorsJSON, headSHA, repo, requestedReviewersJSON, diffFiles, diffLines)
 		if err != nil {
 			return nil, err
 		}
@@ -342,8 +352,8 @@ func UpsertPRFactTx(ctx context.Context, tx *sql.Tx, r *PRFactRow) error {
 		return 0
 	}
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO pr_facts (board, task_key, pr_ref, state, merged_at, merge_commit, last_reported, reported_by, error_class, review_verdict, review_note, check_name, check_conclusion, no_auto_pr_label, no_auto_row_label, first_green_at, label_at_first_green, late_hold_at, files_json, diff_files, diff_lines, authors_json, head_sha, repo)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO pr_facts (board, task_key, pr_ref, state, merged_at, merge_commit, last_reported, reported_by, error_class, review_verdict, review_note, check_name, check_conclusion, no_auto_pr_label, no_auto_row_label, first_green_at, label_at_first_green, late_hold_at, files_json, diff_files, diff_lines, authors_json, head_sha, repo, requested_reviewers_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(board, task_key, pr_ref) DO UPDATE SET
 		   state = excluded.state,
 		   merged_at = excluded.merged_at,
@@ -365,14 +375,15 @@ func UpsertPRFactTx(ctx context.Context, tx *sql.Tx, r *PRFactRow) error {
 		   diff_lines = excluded.diff_lines,
 		   authors_json = excluded.authors_json,
 		   head_sha = excluded.head_sha,
-		   repo = excluded.repo`,
+		   repo = excluded.repo,
+		   requested_reviewers_json = excluded.requested_reviewers_json`,
 		r.Board, r.TaskKey, r.PRRef, r.State, mergedAt, r.MergeCommit,
 		nowText(r.LastReported), r.ReportedBy, r.ErrorClass,
 		r.ReviewVerdict, r.ReviewNote, r.CheckName, r.CheckConclusion,
 		boolInt(r.NoAutoPRLabel), boolInt(r.NoAutoRowLabel),
 		firstGreenAt, boolInt(r.LabelAtFirstGreen), lateHoldAt,
 		r.FilesJSON, int64(r.DiffFiles), int64(r.DiffLines), r.AuthorsJSON, r.HeadSHA,
-		r.Repo)
+		r.Repo, r.RequestedReviewersJSON)
 	if err != nil {
 		return fmt.Errorf("upsert pr fact: %s: %w", r.PRRef, err)
 	}

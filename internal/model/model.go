@@ -2223,6 +2223,12 @@ type PRFact struct {
 	DiffFiles int      `json:"diff_files,omitempty"`
 	DiffLines int      `json:"diff_lines,omitempty"`
 	Authors   []string `json:"authors,omitempty"`
+	// RequestedReviewers is the last observed requested-reviewer set
+	// on an open PR (the forge-side review request: the
+	// poller's reading of the PR's requested reviewers, the
+	// transition-dedupe anchor for the reviewer wake. nil = never
+	// observed (every historical row; the wire omits the field).
+	RequestedReviewers []string `json:"requested_reviewers,omitempty"`
 }
 
 // IssueSeed is one open issue the bridge observed in the watched repo
@@ -2326,6 +2332,19 @@ type PRFactReport struct {
 	// stores it on the fact row so the next sweep's guard is a local
 	// read, not a GitHub call.
 	HeadSHA string `json:"head_sha,omitempty"`
+	// RequestedReviewers is the set of reviewers the forge shows as
+	// requested on an OPEN PR at this observation (the forge-side
+	// review request: the poller's reading of the PR's
+	// requested_reviewers field, the forge logins as the forge lists
+	// them. Rides an OPEN state observation, poller path only (the
+	// NoAuto faces' law mirrored): the engine diffs the set against
+	// the stored one and wakes each NEWLY added registered board agent
+	// once (the EventMentioned shape of the board review gate's
+	// reviewer ping). nil = not observed this report (the stored set
+	// is preserved, no diff); an empty non-nil set = observed with no
+	// reviewers requested (the stored set shrinks — a later re-request
+	// re-arms the wake).
+	RequestedReviewers []string `json:"requested_reviewers,omitempty"`
 }
 
 // PRCommentObs is one observed GitHub comment on a task's referenced PR

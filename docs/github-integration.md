@@ -124,6 +124,18 @@ never assignment" shape):
 | `pr-closed` (unmerged) on a row's artifact (R9) | the assignee | re-branch, re-file, or cancel — the agent's call; the board only informs |
 | a `[review]` task is created (board event) | the other agent at N=2 | claim the review task |
 | the check observation transitions TO `failed` (R10) | the assignee | re-run the bar, fix, push — the board only informs |
+| a row's PR artifact's `requested_reviewers` newly names a registered board agent | the newly requested agent (one wake per addition) | review the PR — the forge's request is the assignment; the board only wakes |
+
+**The review-request wake.** The poller's open-state observation also
+reads the PR's requested reviewers. The engine diffs the observed set
+against the stored anchor (`pr_facts.requested_reviewers_json`) and
+wakes each NEWLY added registered board agent exactly once — the
+dedupe is on the transition: a re-poll without a change wakes nothing,
+a removal shrinks the anchor silently, and a later re-request re-arms.
+Terminal rows and unregistered names emit nothing (the forge's reviewer
+need not be a board agent). The anchor moves only on an open-state
+observation of the poller path — every other observation preserves it
+(the orthogonality law).
 
 **The review side.** When a PR fact goes terminal, the engine's
 pr-fact write path comments every non-terminal review row that

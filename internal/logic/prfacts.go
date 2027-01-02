@@ -53,7 +53,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Greg-GB/liaisely/internal/model"
@@ -203,6 +205,21 @@ func (c *Core) reportPRFact(ctx context.Context, board, key string, rep model.PR
 			return nil, model.BadRequest("the fact's repo rides a state observation (the forge is observed WITH the state; an error observation preserves the stored stamp)")
 		}
 	}
+	if rep.RequestedReviewers != nil {
+		// The forge-side review request: the poller's
+		// reading of the PR's requested reviewers — poller path only,
+		// the NoAuto faces' law mirrored: a face path that sets it
+		// claims an observation the board's own poller makes. It rides
+		// an OPEN state observation (the review request is observed
+		// WITH the open state; a terminal PR's request list is settled
+		// history, and an error observation has no read to take).
+		if agentGate {
+			return nil, model.BadRequest("the requested reviewers are the board poller's observation of the forge (the poller path only)")
+		}
+		if !stateObs || rep.State != model.PRStateOpen {
+			return nil, model.BadRequest("the requested reviewers ride a state observation of the open PR (the review request is observed WITH the open state)")
+		}
+	}
 	if verdictObs {
 		// The verdict is the reviewer AGENT's judgment — face path only.
 		// The board's own poller (agentGate == false) reports what GitHub
@@ -274,8 +291,9 @@ func (c *Core) reportPRFact(ctx context.Context, board, key string, rep model.PR
 		}
 	}
 	var (
-		out  *model.PRFact
-		seqs []int64
+		out   *model.PRFact
+		seqs  []int64
+		woken []string // the reviewers the wake fired for (the obs hook fires post-commit)
 	)
 	err = store.WriteTx(ctx, c.db, func(tx *sql.Tx) error {
 		b, wf, err := c.boardAndWorkflow(ctx, tx, board)
@@ -352,6 +370,12 @@ func (c *Core) reportPRFact(ctx context.Context, board, key string, rep model.PR
 			// orthogonality law — an error/verdict/check/diff report,
 			// or a GitHub observation of another row, never clears it).
 			row.Repo = old.Repo
+			// The reviewer set: the stored anchor survives
+			// every report that is not an OPEN state observation of the
+			// poller path (the orthogonality law — the dedupe anchor
+			// moves only when the forge's reviewer list is re-observed
+			// on an open PR).
+			row.RequestedReviewersJSON = old.RequestedReviewersJSON
 		}
 		if stateObs {
 			// A state observation: set the state, keep the merged
@@ -391,6 +415,64 @@ func (c *Core) reportPRFact(ctx context.Context, board, key string, rep model.PR
 					(rep.NoAutoPRLabel || rep.NoAutoRowLabel) &&
 					t.Status == wf.Claim.To {
 					row.LateHoldAt = &now
+				}
+				// The forge-side review request: the observed
+				// reviewer set is the transition-dedupe anchor. The diff
+				// against the stored set names the NEWLY requested
+				// reviewers; each one that is a registered agent wakes
+				// once (the ping shape of the board review gate's
+				// reviewer ping — EventMentioned, comment_id 0). A
+				// terminal row emits nothing (nothing left to attend to);
+				// an unregistered name is skipped silently (the forge's
+				// reviewer need not be a board agent). The stored set
+				// moves to the observed one either way — a removal
+				// shrinks it, a later re-request re-arms the wake.
+				if rep.RequestedReviewers != nil {
+					observed := normalizeReviewers(rep.RequestedReviewers)
+					reviewersJSON, merr := json.Marshal(observed)
+					if merr != nil {
+						return model.Internalf("review request reviewers: %v", merr)
+					}
+					row.RequestedReviewersJSON = string(reviewersJSON)
+					storedSet := map[string]bool{}
+					if old != nil && old.RequestedReviewersJSON != "" {
+						var stored []string
+						// Undecodable stored set = never observed (never act
+						// on a guess): every observed name counts as new —
+						// over-waking a review beats missing it.
+						if json.Unmarshal([]byte(old.RequestedReviewersJSON), &stored) == nil {
+							for _, s := range stored {
+								storedSet[s] = true
+							}
+						}
+					}
+					var added []string
+					for _, r := range observed {
+						if !storedSet[r] {
+							added = append(added, r)
+						}
+					}
+					if len(added) > 0 {
+						st, ok := wf.Status(t.Status)
+						if !ok || st.Role != model.RoleEnd {
+							for _, name := range added {
+								a, aerr := store.GetAgent(ctx, tx, name)
+								if aerr != nil {
+									return model.Internalf("review request roster %s: %v", name, aerr)
+								}
+								if a == nil {
+									continue // not a registered agent: skip silently
+								}
+								seq, serr := c.appendEventTx(ctx, tx, b, t.ID, string(model.EventMentioned), actor,
+									map[string]any{"at": name, "comment_id": 0, "pr": rep.PR}, now)
+								if serr != nil {
+									return serr
+								}
+								seqs = append(seqs, seq)
+								woken = append(woken, name)
+							}
+						}
+					}
 				}
 			}
 			// A transition (including the first observation, from null)
@@ -616,6 +698,13 @@ func (c *Core) reportPRFact(ctx context.Context, board, key string, rep model.PR
 		return nil, err
 	}
 	c.publishAfterCommit(ctx, seqs)
+	// The reviewer wake's metric hook: post-commit, the
+	// Observer law (a rolled-back transaction wakes nobody).
+	for _, name := range woken {
+		if c.obs != nil {
+			c.obs.OnMention(name)
+		}
+	}
 	// The routing's PR-fact evaluation (R2): an observed PR fact can
 	// change the row's computed review class (the diff half is the
 	// routing's prime input) — re-evaluate through the R1 record path
@@ -653,12 +742,15 @@ func (c *Core) ListPRFacts(ctx context.Context, board, key string) (*model.Page[
 // visible outputs are the stamps (first green, appearance) and the
 // attention projection that reads the store row directly.
 func toModelPRFact(r *store.PRFactRow) model.PRFact {
-	var files, authors []string
+	var files, authors, reviewers []string
 	if r.FilesJSON != "" {
 		_ = json.Unmarshal([]byte(r.FilesJSON), &files)
 	}
 	if r.AuthorsJSON != "" {
 		_ = json.Unmarshal([]byte(r.AuthorsJSON), &authors)
+	}
+	if r.RequestedReviewersJSON != "" {
+		_ = json.Unmarshal([]byte(r.RequestedReviewersJSON), &reviewers)
 	}
 	return model.PRFact{
 		Task: r.TaskKey, PR: r.PRRef, State: r.State,
@@ -669,8 +761,32 @@ func toModelPRFact(r *store.PRFactRow) model.PRFact {
 		FirstGreenAt: r.FirstGreenAt, LabelAtFirstGreen: r.LabelAtFirstGreen,
 		LateHoldAt: r.LateHoldAt,
 		Files:      files, DiffFiles: r.DiffFiles, DiffLines: r.DiffLines, Authors: authors,
-		Repo: r.Repo,
+		Repo:               r.Repo,
+		RequestedReviewers: reviewers,
 	}
+}
+
+// normalizeReviewers dedupes and sorts the observed reviewer set (the
+// no-churn law's stable value: the stored anchor and the wake order
+// are deterministic regardless of the forge's list order; empty names
+// drop — a forge user with no login has nothing to wake). nil in,
+// nil out (the not-observed signal survives).
+func normalizeReviewers(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, r := range in {
+		r = strings.TrimSpace(r)
+		if r == "" || seen[r] {
+			continue
+		}
+		seen[r] = true
+		out = append(out, r)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // ListBoardPRFacts returns every fact on one board, by task key then PR
