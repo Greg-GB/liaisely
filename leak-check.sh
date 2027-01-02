@@ -33,6 +33,10 @@
 #                                       (stdin when no file): run it
 #                                       BEFORE `gh pr create`, the body
 #                                       is public the moment it returns
+#   ./leak-check.sh wording             the internal-usage wording class
+#                                       over the tracked tree (the
+#                                       semantic scrub's target set); the
+#                                       product feature is not this class
 #   ./leak-check.sh selftest            the drill: the gate must bite
 #                                       (planted key red, clean text
 #                                       green, test-file fixture exempt)
@@ -46,6 +50,13 @@
 #     to the idioms, not the word "phase" (engine-structure prose and
 #     provenance refs are not this class). Test-file fixtures exempt
 #     (the ticket-key carve-out).
+#   - internal-usage wording (built-in): the semantic scrub's target
+#     set — phrases that pin the public repo to internal infrastructure
+#     or practice (possessive mirror ownership, the LAN topology, the
+#     internal verification practice, internal incident references, the
+#     promotion-workflow asides). Scoped to the revealing framing, NOT
+#     the product feature (the feature stays, the internal usage goes).
+#     Test-file fixtures exempt (the ticket-key carve-out).
 #   - denylist (LOCAL, never committed): `leak-denylist` at the repo
 #     root — one `<regex> # <reason>` per line, case-insensitive ERE,
 #     the scanignore format. It names what must never appear in the
@@ -108,11 +119,43 @@ TICKET_RE='(^|[^A-Za-z0-9_])(LIA-[0-9]+)([^0-9A-Za-z_]|$)'
 PLAN_PAREN_RE='\(phase[- ]?[0-9]'
 PLAN_CO_RE='phase[- ]?[0-9][A-Za-z0-9 ,:;-]*plan([^A-Za-z0-9]|$)|plan([^A-Za-z0-9]|$)[A-Za-z0-9 ,:;-]*phase[- ]?[0-9]'
 
+# The internal-usage wording class — phrases that pin the public repo to
+# internal infrastructure or practice (the semantic scrub's target set):
+# possessive ownership of the mirrors, the LAN topology, the internal
+# verification practice, internal incident references, the promotion
+# workflow, the nightly process. Scoped to the revealing FRAMING, not the
+# product feature: GiteaClient, the LIAISELY_GITEA_* env-var names, "a
+# Gitea mirror" as a feature term, and test fixtures with placeholder
+# hosts are NOT this class (the scrub's scope law — the feature stays,
+# the internal usage goes). No \b anywhere (busybox grep); matched
+# case-insensitively at match time (grep -i).
+W_OUR_MIRROR_RE='(^|[^A-Za-z0-9_])our[- _]mirrors?([^0-9A-Za-z_]|$)'
+W_LAN_LOCAL_RE='(^|[^A-Za-z0-9_])lan[- ]local([^0-9A-Za-z_]|$)'
+W_VERIFIED_LIVE_RE='verified[ ]live[ ]on[ ]the[ ](mirror|instance|server|host|box)'
+W_MIRROR_PR_INCIDENT_RE='mirror[- ]pr[- ]incident'
+W_OPERATOR_HAND_RE='operator.s[ ]hand'
+W_NIGHTLY_LOOP_RE='nightly[ ]loop[ ]actually[ ]works'
+W_INTERNAL_MIRROR_RE='(^|[^A-Za-z0-9_])internal[ ]mirrors?([^0-9A-Za-z_]|$)'
+
 TMPD=$(mktemp -d "${TMPDIR:-/tmp}/leak-check.XXXXXX") || exit 2
 DENY_TMP="$TMPD/deny"
 WORK_TMP="$TMPD/work"
+WORDING_TMP="$TMPD/wording"
 trap 'rm -rf "$TMPD"' EXIT INT TERM
 : > "$DENY_TMP"
+# The wording patterns are built-in (committed guardrails, like the
+# ticket-key shape) — loaded once into a pattern file for grep -f. None
+# of them self-match this script's own text (the regex character classes
+# break the literal); the tree scan still exempts this file as belt.
+printf '%s\n' \
+	"$W_OUR_MIRROR_RE" \
+	"$W_LAN_LOCAL_RE" \
+	"$W_VERIFIED_LIVE_RE" \
+	"$W_MIRROR_PR_INCIDENT_RE" \
+	"$W_OPERATOR_HAND_RE" \
+	"$W_NIGHTLY_LOOP_RE" \
+	"$W_INTERNAL_MIRROR_RE" \
+	>"$WORDING_TMP"
 
 findings=0
 deny_loaded=0
@@ -176,6 +219,9 @@ check_line() {
 	fi
 	if [ "$key_exempt" != yes ] && { printf '%s\n' "$line" | grep -Eiq "$PLAN_PAREN_RE" || printf '%s\n' "$line" | grep -Eiq "$PLAN_CO_RE"; }; then
 		report "$where" "plan-phase reference — a plan's phase number is internal bookkeeping (the \"(phase N)\" suffix or the \"Phase N of the <plan>\" form); it rides on the board's task thread, not here"
+	fi
+	if [ "$key_exempt" != yes ] && [ -s "$WORDING_TMP" ] && printf '%s\n' "$line" | grep -Eiq -f "$WORDING_TMP"; then
+		report "$where" "internal-usage wording — a phrase that pins the public repo to internal infrastructure or practice (the semantic scrub's target set); reword to describe the feature, not the internal usage (the matched text is not echoed)"
 	fi
 	if [ "$deny_loaded" = 1 ] && [ -s "$DENY_TMP" ] && printf '%s\n' "$line" | grep -Eiq -f "$DENY_TMP"; then
 		report "$where" "denylist match — a private name (see leak-denylist for the recorded reason; the match is never echoed)"
@@ -309,6 +355,33 @@ text)
 	check_blob "text" "$WORK_TMP"
 	finish
 	;;
+wording)
+	# The internal-usage wording class over the TRACKED tree: the scrub's
+	# target is the tree STATE, not just a diff's added lines, so this is
+	# a whole-tree gate. Test files are exempt (the fixture carve-out — a
+	# fixture phrase is data); this script is exempt (the patterns live
+	# here; none self-match, the carve-out is belt against a grep-version
+	# quirk). The matched text is NEVER echoed (the masking law — a phrase
+	# must not round-trip through the gate's own output); a finding names
+	# the file:line + the class. Exit law as always: 0 clean, 1 findings.
+	git ls-files >"$TMPD/wfiles" 2>/dev/null || {
+		echo "leak-check: git ls-files failed (exit 2)" >&2
+		exit 2
+	}
+	while IFS= read -r f; do
+		[ -n "$f" ] || continue
+		is_test_file "$f" && continue
+		[ "$f" = "leak-check.sh" ] && continue
+		[ -f "$f" ] || continue
+		if grep -nEif "$WORDING_TMP" "$f" >"$TMPD/wmatches" 2>/dev/null; then
+			while IFS= read -r m; do
+				ln=${m%%:*}
+				report "$f:$ln" "internal-usage wording — a phrase that pins the public repo to internal infrastructure or practice; reword to describe the feature, not the internal usage (the matched text is not echoed)"
+			done <"$TMPD/wmatches"
+		fi
+	done <"$TMPD/wfiles"
+	finish
+	;;
 selftest)
 	# The drill (the supply-chain gate's idiom — a gate that cannot
 	# bite is a false green): a planted key MUST fail, clean text MUST
@@ -350,6 +423,28 @@ selftest)
 		fail=1
 	else
 		echo "selftest: planted parenthesized phase ref — red (ok)"
+	fi
+
+	# 1c. The internal-usage wording class: a planted phrase MUST fail
+	#     (text mode), and the product-feature terms MUST stay green (the
+	#     scrub's scope law — the linter bites on the internal usage, not
+	#     the feature). The planted phrase is built at runtime (this file's
+	#     law: a literal internal-usage phrase in this non-test file would
+	#     be a finding against this script's own tree scan; "our %s" + the
+	#     argument carry no contiguous phrase).
+	printf 'we verify on our %s\n' "mirrors" >"$WORK_TMP"
+	if "$SELF" text "$WORK_TMP" >/dev/null 2>&1; then
+		echo "selftest FAILED: a planted internal-usage phrase passed the text gate (false green)" >&2
+		fail=1
+	else
+		echo "selftest: planted internal-usage phrase — red (ok)"
+	fi
+	printf 'GiteaClient, LIAISELY_GITEA_URL, LIAISELY_GITEA_TOKEN, a Gitea mirror\n' >"$WORK_TMP"
+	if ! "$SELF" text "$WORK_TMP" >/dev/null 2>&1; then
+		echo "selftest FAILED: a product-feature term was flagged (the linter bites on the feature)" >&2
+		fail=1
+	else
+		echo "selftest: product-feature terms — green (ok)"
 	fi
 
 	# 2. Clean text: green.
@@ -426,7 +521,7 @@ selftest)
 	exit 0
 	;;
 *)
-	echo "usage: leak-check.sh pr <N> | range <base> <head> | text [file] | selftest" >&2
+	echo "usage: leak-check.sh pr <N> | range <base> <head> | text [file] | wording | selftest" >&2
 	exit 2
 	;;
 esac

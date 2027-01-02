@@ -44,12 +44,12 @@ COMMITS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --public-remote)  PUBLIC_REMOTE="${2:-}";  shift 2 ;;
-    --source-remote)  SOURCE_REMOTE="${2:-}";  shift 2 ;;
-    --title)          TITLE="${2:-}";          shift 2 ;;
-    --body-file)      BODY_FILE="${2:-}";      shift 2 ;;
-    --base-ref)       BASE_REF="${2:-}";       shift 2 ;;
-    --branch)         BRANCH="${2:-}";         shift 2 ;;
+    --public-remote)  [[ $# -ge 2 ]] || die "missing value for $1" 2; PUBLIC_REMOTE="$2"; shift 2 ;;
+    --source-remote)  [[ $# -ge 2 ]] || die "missing value for $1" 2; SOURCE_REMOTE="$2"; shift 2 ;;
+    --title)          [[ $# -ge 2 ]] || die "missing value for $1" 2; TITLE="$2"; shift 2 ;;
+    --body-file)      [[ $# -ge 2 ]] || die "missing value for $1" 2; BODY_FILE="$2"; shift 2 ;;
+    --base-ref)       [[ $# -ge 2 ]] || die "missing value for $1" 2; BASE_REF="$2"; shift 2 ;;
+    --branch)         [[ $# -ge 2 ]] || die "missing value for $1" 2; BRANCH="$2"; shift 2 ;;
     --dry-run)        DRY_RUN=1;               shift ;;
     -h|--help)        usage; exit 0 ;;
     -*)               die "unknown option: $1" 2 ;;
@@ -66,6 +66,9 @@ git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git repository" 2
 git diff --quiet && git diff --cached --quiet || die "the working tree is dirty — commit or stash first" 2
 
 ORIG_BRANCH=$(git rev-parse --abbrev-ref HEAD) || die "cannot resolve the current branch" 2
+# A detached HEAD has no branch to restore to (the restore path would
+# leave the operator on the promotion branch) — refuse up front.
+[[ "$ORIG_BRANCH" != "HEAD" ]] || die "detached HEAD — check out a branch first" 2
 
 # Fetch both remotes.
 git fetch --quiet "$PUBLIC_REMOTE" "$BASE_REF" || die "fetch of $PUBLIC_REMOTE/$BASE_REF failed" 2
@@ -75,8 +78,13 @@ git fetch --quiet "$SOURCE_REMOTE"             || die "fetch of $SOURCE_REMOTE f
 PICK=()
 for arg in "${COMMITS[@]}"; do
   if [[ "$arg" == *..* ]]; then
-    while read -r sha; do PICK+=("$sha"); done < <(git rev-list --reverse "$arg") \
-      || die "cannot expand range $arg" 2
+    # Capture FIRST, then iterate: a `|| die` on the process substitution's
+    # while loop binds to the LOOP, not to rev-list — a bad range would
+    # silently promote fewer commits than requested (the contract says
+    # fail-clean). A range that expands to zero commits is also an error.
+    range_out=$(git rev-list --reverse "$arg") || die "cannot expand range $arg" 2
+    [[ -n "$range_out" ]] || die "range $arg expands to zero commits" 2
+    while read -r sha; do PICK+=("$sha"); done <<< "$range_out"
   else
     git rev-parse --verify --quiet "${arg}^{commit}" >/dev/null || die "not a commit: $arg" 2
     PICK+=("$arg")
@@ -98,7 +106,7 @@ git checkout --quiet -b "$BRANCH" "$PUBLIC_BASE" || die "cannot create branch $B
 # Cherry-pick each commit; on conflict, abort and restore — never leave a mess.
 for sha in "${PICK[@]}"; do
   if ! git cherry-pick "$sha" >/dev/null 2>&1; then
-    echo "promote: cherry-pick conflict at $sha — aborting, restoring $ORIG_BRANCH" >&2
+    echo "promote: cherry-pick conflict or empty at $sha (already applied?) — aborting, restoring $ORIG_BRANCH" >&2
     git cherry-pick --abort >/dev/null 2>&1 || true
     restore
     exit 1
@@ -152,11 +160,19 @@ git push --quiet --set-upstream "$PUBLIC_REMOTE" "$BRANCH" || { echo "promote: p
 
 if [[ -n "$BODY_FILE" ]]; then
   gh pr create --base "$BASE_REF" --head "$BRANCH" --title "$TITLE" --body-file "$BODY_FILE" \
-    || { echo "promote: pr create failed" >&2; exit 1; }
+    || { echo "promote: pr create failed — branch $BRANCH is on $PUBLIC_REMOTE (no PR opened); restoring $ORIG_BRANCH" >&2; restore; exit 1; }
 else
+  # The ship law requires a Scope: line on every PR body. The default body
+  # derives it from the promotion's own diff — a promotion's scope is
+  # exactly the files its commits touch (an empty diff leaves the bare,
+  # default-scope form).
+  scope_files=$(git diff --name-only "$PUBLIC_BASE" HEAD | tr '\n' ' ')
+  scope_files="${scope_files% }"
   gh pr create --base "$BASE_REF" --head "$BRANCH" --title "$TITLE" \
-    --body "Promotes the listed commits. Bar green at $HEAD_SHA." \
-    || { echo "promote: pr create failed" >&2; exit 1; }
+    --body "Promotes the listed commits. Bar green at $HEAD_SHA.
+
+Scope: ${scope_files}" \
+    || { echo "promote: pr create failed — branch $BRANCH is on $PUBLIC_REMOTE (no PR opened); restoring $ORIG_BRANCH" >&2; restore; exit 1; }
 fi
 
 # Leave the operator where they started; the promotion branch lives on the public remote.
