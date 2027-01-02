@@ -54,9 +54,10 @@ func TestMigrateV32StaleWindow(t *testing.T) {
 	// v39, the note entity PR 1; v40, the board's GitHub repo binding;
 	// v41, the working-memory field; v42, the structured done-evidence;
 	// v43, the Gitea observation's fact-repo column; v44, the
-	// scheduled-wake declaration LIA-1467).
-	if SchemaVersion != 44 {
-		t.Fatalf("SchemaVersion = %d, want 44", SchemaVersion)
+	// scheduled-wake declaration LIA-1467; v45, the forge-side
+	// review-request dedupe column LIA-1475).
+	if SchemaVersion != 45 {
+		t.Fatalf("SchemaVersion = %d, want 45", SchemaVersion)
 	}
 	var window int64
 	if err := raw.QueryRowContext(ctx,

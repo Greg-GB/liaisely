@@ -140,6 +140,13 @@ type Pull struct {
 	// rides the PR — the gate reads it here, and the row's labels
 	// too. Same per-sweep GET — no new read.
 	Labels []string
+	// RequestedReviewers is the set of reviewers the PR shows as
+	// requested (the forge-side review request: the forge
+	// logins as the forge lists them. nil = the field was absent from
+	// the response (not observed — the engine preserves the stored
+	// set); an empty non-nil set = observed with no reviewers
+	// requested. Same per-sweep GET — no new read.
+	RequestedReviewers []string
 }
 
 // Rate is the slice of the X-RateLimit-* headers the poller acts on
@@ -191,6 +198,9 @@ type pullBody struct {
 	Labels       []struct {
 		Name string `json:"name"`
 	} `json:"labels"`
+	RequestedReviewers []struct {
+		Login string `json:"login"`
+	} `json:"requested_reviewers"`
 }
 
 // CheckRun is one check run of a commit's status (design §9): the slice
@@ -251,19 +261,33 @@ func (c *Client) GetPull(ctx context.Context, repo string, ref int) (*Pull, Rate
 		for _, l := range pb.Labels {
 			labels = append(labels, l.Name)
 		}
+		// The reviewer set: nil in = nil out (the field
+		// absent is the not-observed signal — the engine preserves the
+		// stored anchor); present = the observed logins, logins the
+		// forge did not name dropped.
+		var reviewers []string
+		if pb.RequestedReviewers != nil {
+			reviewers = make([]string, 0, len(pb.RequestedReviewers))
+			for _, rr := range pb.RequestedReviewers {
+				if rr.Login != "" {
+					reviewers = append(reviewers, rr.Login)
+				}
+			}
+		}
 		return &Pull{
-			Number:       pb.Number,
-			State:        pb.State,
-			Merged:       pb.Merged,
-			MergedAt:     pb.MergedAt,
-			MergeSHA:     sha,
-			HeadSHA:      pb.Head.SHA,
-			ChangedFiles: pb.ChangedFiles,
-			Additions:    pb.Additions,
-			Deletions:    pb.Deletions,
-			Mergeable:    pb.Mergeable,
-			UpdatedAt:    pb.UpdatedAt,
-			Labels:       labels,
+			Number:             pb.Number,
+			State:              pb.State,
+			Merged:             pb.Merged,
+			MergedAt:           pb.MergedAt,
+			MergeSHA:           sha,
+			HeadSHA:            pb.Head.SHA,
+			ChangedFiles:       pb.ChangedFiles,
+			Additions:          pb.Additions,
+			Deletions:          pb.Deletions,
+			Mergeable:          pb.Mergeable,
+			UpdatedAt:          pb.UpdatedAt,
+			Labels:             labels,
+			RequestedReviewers: reviewers,
 		}, rate, nil
 	case http.StatusUnauthorized:
 		return nil, rate, &PollError{Class: model.PRErrorUnauthorized, PR: ref}

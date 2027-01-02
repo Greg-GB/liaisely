@@ -641,6 +641,11 @@ func (p *Poller) check(ctx context.Context, r store.PRArtifactRef) {
 		// the row's board labels (the poller applies its configured
 		// label name; the engine reports only booleans).
 		rep.NoAutoPRLabel = hasLabel(pr.Labels, p.noAutoLabel)
+		// The forge-side review request: the requested
+		// reviewers as THIS sweep sees them — the engine diffs the set
+		// against the stored anchor and wakes each newly added
+		// registered board agent once.
+		rep.RequestedReviewers = pr.RequestedReviewers
 		if t, terr := store.GetTaskByBoardKey(ctx, p.db, r.Board, r.Task); terr != nil {
 			p.log.Warn("github poller: row label read", "board", r.Board, "task", r.Task, "err", terr)
 		} else if t != nil {

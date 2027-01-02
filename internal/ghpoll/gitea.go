@@ -74,6 +74,15 @@ type giteaPullBody struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 	ChangedFiles int       `json:"changed_files"`
 	Mergeable    *bool     `json:"mergeable"`
+	// RequestedReviewers — the forge-side review request:
+	// the PR's requested reviewers as the instance lists them (the
+	// user objects carry login; live-verified on the instance
+	// 2027-01-02). nil = the field was absent (not observed — the
+	// engine preserves the stored anchor); present = the observed set
+	// (possibly empty).
+	RequestedReviewers []struct {
+		Login string `json:"login"`
+	} `json:"requested_reviewers"`
 }
 
 // GetPull fetches one PR's observed state from the Gitea instance —
@@ -119,18 +128,32 @@ func (c *GiteaClient) GetPull(ctx context.Context, repo string, ref int) (*Pull,
 		for _, l := range pb.Labels {
 			labels = append(labels, l.Name)
 		}
+		// The reviewer set: nil in = nil out (the field
+		// absent is the not-observed signal); present = the observed
+		// logins (the instance's user objects carry login; empty logins
+		// drop — nothing to wake).
+		var reviewers []string
+		if pb.RequestedReviewers != nil {
+			reviewers = make([]string, 0, len(pb.RequestedReviewers))
+			for _, rr := range pb.RequestedReviewers {
+				if rr.Login != "" {
+					reviewers = append(reviewers, rr.Login)
+				}
+			}
+		}
 		return &Pull{
-			Number:       num,
-			State:        pb.State,
-			Merged:       pb.Merged,
-			MergedAt:     pb.MergedAt,
-			MergeSHA:     pb.MergeSHA,
-			HeadSHA:      pb.Head.SHA,
-			ChangedFiles: pb.ChangedFiles,
-			Mergeable:    pb.Mergeable,
-			UpdatedAt:    pb.UpdatedAt,
-			Body:         pb.Body,
-			Labels:       labels,
+			Number:             num,
+			State:              pb.State,
+			Merged:             pb.Merged,
+			MergedAt:           pb.MergedAt,
+			MergeSHA:           pb.MergeSHA,
+			HeadSHA:            pb.Head.SHA,
+			ChangedFiles:       pb.ChangedFiles,
+			Mergeable:          pb.Mergeable,
+			UpdatedAt:          pb.UpdatedAt,
+			Body:               pb.Body,
+			Labels:             labels,
+			RequestedReviewers: reviewers,
 		}, rate, nil
 	case http.StatusUnauthorized:
 		return nil, rate, &PollError{Class: model.PRErrorUnauthorized, PR: ref}
@@ -210,6 +233,11 @@ func (p *Poller) checkGitea(ctx context.Context, r store.PRArtifactRef, repo str
 		// The late-hold faces (M14), mirrored from check():
 		// the label's appearance on both faces as THIS sweep sees it.
 		rep.NoAutoPRLabel = hasLabel(pr.Labels, p.noAutoLabel)
+		// The forge-side review request: the requested
+		// reviewers as THIS sweep sees them — the engine diffs the set
+		// against the stored anchor and wakes each newly added
+		// registered board agent once.
+		rep.RequestedReviewers = pr.RequestedReviewers
 		if t, terr := store.GetTaskByBoardKey(ctx, p.db, r.Board, r.Task); terr != nil {
 			p.log.Warn("gitea observation: row label read", "board", r.Board, "task", r.Task, "err", terr)
 		} else if t != nil {
