@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // gitea_test.go — the Gitea client's pins (LIA-1453 skeleton): the
-// field mapping over the LIVE-verified PR shape (the mirror's first PR's
-// merged JSON, 2026-12-31), the open-PR face, the auth-scheme law
+// field mapping over a live-verified Gitea PR shape, the open-PR face, the auth-scheme law
 // (Gitea's "token", not GitHub's Bearer), and the classification law
 // (the GitHub client's, byte-for-byte).
 package ghpoll
@@ -19,8 +18,8 @@ import (
 	"github.com/Greg-GB/liaisely/internal/model"
 )
 
-// mergedGiteaBody is the mirror's first PR's live-verified merged shape (the
-// fields the fact path reads; the instance's full JSON carries far
+// mergedGiteaBody is a live-verified merged Gitea PR shape (the
+// fields the fact path reads; a full Gitea PR JSON carries far
 // more — head.repo alone dwarfs this).
 const mergedGiteaBody = `{"number":1,"index":1,"state":"closed","merged":true,"merged_at":"2026-12-31T12:46:37-05:00","merge_commit_sha":"d09bdf675893f537476316efacd1dbf83173ac23","head":{"sha":"ef8814f1e5bac73cd10e36b628e31ffbdc5f34f6"},"labels":[{"name":"no-auto"}],"body":"task LIA-1443","updated_at":"2026-12-31T17:46:38Z","changed_files":7,"mergeable":false}`
 
